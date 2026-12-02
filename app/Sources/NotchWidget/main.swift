@@ -19,8 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let finance = FinanceSource()
     private var financeSummary: FinanceSummary?
-    private let agentsSource = AgentsSource()
-    private var agentsSummary: AgentsSummary?
     private let weather = WeatherSource()
     private var weatherSummary: WeatherSummary?
     private let newsSource = NewsSource()
@@ -64,7 +62,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         container.addSubview(carousel)
         container.onHoverChange = { [weak self] hovering in self?.hoverChanged(hovering) }
         carousel.onCardClick = { [weak self] id in self?.acknowledge(id) }
-        carousel.onAgentClick = { [weak self] id in self?.ackAgent(id) }
         carousel.onNewsVote = { [weak self] id, direction in self?.voteNews(id, direction) }
         carousel.onNewsReason = { [weak self] id, key in self?.pickReason(id, key) }
         carousel.onNewsReasonEdit = { [weak self] id in self?.enterReasonMode(id) }
@@ -95,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["NOTCH_MOCK"] == "1" {
             mockMode = true
             // SYNTHETIC ONLY. This repo is public. Never paste real names,
-            // meeting titles, holdings, figures, agent branches, or ranking
+            // meeting titles, holdings, figures, or ranking
             // reasons here — the secret scanner cannot catch plain profile text.
             let mock: [MeetingCard] = [
                 MeetingCard(id: "m1", title: "Daily RJ", time: "10:00 – 10:30 · in 3m", sender: "Rafael J.", urgency: .now),
@@ -112,12 +109,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ], series: [1_180_000, 1_192_000, 1_188_000, 1_205_000, 1_210_000, 1_202_000,
                             1_221_000, 1_218_000, 1_229_000, 1_224_000, 1_231_000, 1_240_000,
                             1_236_000, 1_247_000, 1_231_000, 1_234_567])
-            let nowMs = Date().timeIntervalSince1970 * 1000
-            agentsSummary = AgentsSummary(asOf: nil, count: 3, needsAttention: [
-                .init(id: "wt1", label: "acme-web", detail: "main", engine: "claude", state: "review", since: nowMs - 320_000),
-                .init(id: "wt2", label: "toolkit", detail: "fix-migration", engine: "codex", state: "interrupted", since: nowMs - 1_500_000),
-                .init(id: "wt3", label: "demo-app", detail: "release", engine: "claude", state: "finished", since: nowMs - 60_000),
-            ])
             weatherSummary = WeatherSummary(tempC: 24.6, feelsC: 25.9, code: 3, maxC: 29.6, minC: 17.8, place: "São Paulo",
                 hourly: [.init(label: "15h", tempC: 26, code: 1), .init(label: "17h", tempC: 24, code: 2),
                          .init(label: "19h", tempC: 21, code: 3), .init(label: "21h", tempC: 19, code: 61),
@@ -189,7 +180,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// summaries exist. Preserves the current page index when still valid.
     private func rebuildPages() {
         var pages: [PageContent] = [.meetings(lastCards)]
-        if let a = agentsSummary { pages.append(.agents(a)) }
         if let n = newsSummary {
             pages.append(.news(n, votes: NewsSource.effectiveVotes(n, overlay: newsVotes),
                                opened: NewsSource.effectiveOpens(n, opens: newsOpens)))
@@ -205,7 +195,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshExternal() {
         guard !mockMode else { return }
         financeSummary = finance.load()
-        agentsSummary = agentsSource.load()
         newsSummary = newsSource.load()
         rebuildPages()
     }
@@ -295,16 +284,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.weatherSummary = summary
             self.rebuildPages()
         }
-    }
-
-    /// Acknowledge an agent worktree: record it (the emitter stops flagging it)
-    /// and drop it from the current view immediately.
-    private func ackAgent(_ id: String) {
-        AgentsSource.acknowledge(id)
-        guard let s = agentsSummary else { return }
-        let remaining = s.needsAttention.filter { $0.id != id }
-        agentsSummary = AgentsSummary(asOf: s.asOf, count: remaining.count, needsAttention: remaining)
-        rebuildPages()
     }
 
     // MARK: mock news
@@ -447,7 +426,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pageHeight(_ page: PageContent) -> CGFloat {
         switch page {
         case .meetings(let cards): return CarouselPanelView.panelHeight(meetingCards: cards.count)
-        case .agents(let a): return CarouselPanelView.agentsHeight(a.needsAttention.count)
         case .news(let n, _, _): return CarouselPanelView.newsHeight(n, width: expandedWidth)
         case .weather: return CarouselPanelView.weatherHeight
         case .finance(let f): return CarouselPanelView.financeHeight(f)

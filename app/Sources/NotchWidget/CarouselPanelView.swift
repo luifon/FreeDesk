@@ -5,7 +5,6 @@ import QuartzCore
 enum PageContent {
     case meetings([MeetingCard])
     case finance(FinanceSummary)
-    case agents(AgentsSummary)
     case news(NewsSummary, votes: [String: NewsVoteState], opened: Set<String>)
     case weather(WeatherSummary)
     case simple(kicker: String, title: String, meta: String)
@@ -15,7 +14,6 @@ enum PageContent {
         switch self {
         case .meetings: return "meetings"
         case .finance: return "finance"
-        case .agents: return "agents"
         case .news: return "news"
         case .weather: return "weather"
         case .simple: return "simple"
@@ -76,7 +74,6 @@ final class CarouselPanelView: NSView {
         let c = max(1, min(3, n))
         return headerH + CGFloat(c) * cardH + CGFloat(c - 1) * cardGap + dotsH
     }
-    static func agentsHeight(_ n: Int) -> CGFloat { headerH + CGFloat(max(1, min(4, n))) * 52 + dotsH }
     static func financeHeight(_ s: FinanceSummary) -> CGFloat {
         var h: CGFloat = headerH + 34 + 22 + dotsH   // header + NW + liquid + dots
         if s.deltaAbs != nil { h += 28 }
@@ -98,8 +95,6 @@ final class CarouselPanelView: NSView {
 
     var onCardClick: ((String) -> Void)?
     private var cardHits: [(rect: NSRect, id: String)] = []
-    var onAgentClick: ((String) -> Void)?
-    private var agentHits: [(rect: NSRect, id: String)] = []
 
     /// `(itemId, direction)` — the caller applies toggle semantics.
     var onNewsVote: ((String, Int) -> Void)?
@@ -218,7 +213,6 @@ final class CarouselPanelView: NSView {
         if let e = newsReasonEditHits.first(where: { $0.rect.contains(p) }) { onNewsReasonEdit?(e.id); return }
         if let hit = newsOpenHits.first(where: { $0.rect.contains(p) }) { onNewsOpen?(hit.id, hit.url); return }
         if let hit = cardHits.first(where: { $0.rect.contains(p) }) { onCardClick?(hit.id); return }
-        if let hit = agentHits.first(where: { $0.rect.contains(p) }) { onAgentClick?(hit.id); return }
         if reasonRowID != nil { onNewsReasonDismiss?() }
     }
 
@@ -321,14 +315,13 @@ final class CarouselPanelView: NSView {
         Theme.bg.setFill()
         bottomRounded(bounds, radius: cornerRadius).fill()
         guard !pages.isEmpty else { return }
-        cardHits.removeAll(); agentHits.removeAll()
+        cardHits.removeAll()
         newsRowHits.removeAll(); newsOpenHits.removeAll(); newsVoteHits.removeAll()
         newsReasonHits.removeAll(); newsReasonEditHits.removeAll()
 
         switch pages[index] {
         case .meetings(let cards): tag("NEXT MEETINGS"); drawMeetings(cards)
         case .finance(let s): tag("NET WORTH"); drawFinance(s)
-        case .agents(let a): tag("AGENTS", right: a.count == 0 ? nil : "\(a.count) need you"); drawAgents(a)
         case .news(let n, let votes, let opened):
             tag("NEWS", right: Self.newsHeaderRight(n)); drawNews(n, votes: votes, opened: opened)
         case .weather(let w): tag("WEATHER", right: w.place); drawWeather(w)
@@ -369,36 +362,6 @@ final class CarouselPanelView: NSView {
         text(truncate(card.title, w, Theme.mono(13, .semibold)), NSPoint(x: x, y: r.maxY - 24), Theme.mono(13, .semibold), u.cardInk)
         text(card.time, NSPoint(x: x, y: r.maxY - 42), Theme.mono(11), u.cardSubtext)
         if hasSender { text(truncate("with \(card.sender)", w, Theme.mono(10)), NSPoint(x: x, y: r.minY + 10), Theme.mono(10), u.cardSubtext) }
-    }
-
-    private func drawAgents(_ s: AgentsSummary) {
-        let c = content()
-        if s.needsAttention.isEmpty { text("All agents clear", NSPoint(x: c.minX, y: bounds.maxY - 60), Theme.mono(13), Theme.faint); return }
-        var top = bounds.maxY - Self.headerH
-        for it in s.needsAttention.prefix(4) {
-            let r = NSRect(x: c.minX, y: top - 46, width: c.width, height: 46)
-            drawAgentTile(it, r); agentHits.append((r, it.id))
-            top -= 52
-        }
-    }
-
-    private func drawAgentTile(_ it: AgentsSummary.Item, _ r: NSRect) {
-        tile(r)
-        // avatar chip + engine mark
-        let av = NSRect(x: r.minX + 8, y: r.midY - 15, width: 30, height: 30)
-        Theme.surface2.setFill(); NSBezierPath(roundedRect: av, xRadius: 9, yRadius: 9).fill()
-        let b = NSBezierPath(roundedRect: av.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9); b.lineWidth = 1; Theme.border.setStroke(); b.stroke()
-        if let icon = Icons.engine(it.engine) {
-            icon.draw(in: NSRect(x: av.midX - 8.5, y: av.midY - 8.5, width: 17, height: 17))
-        }
-        let x = r.minX + 48
-        text(truncate(it.label, r.width - 130, Theme.mono(13, .semibold)), NSPoint(x: x, y: r.maxY - 22), Theme.mono(13, .semibold), Theme.ink)
-        // branch chip + ago
-        var sx = x
-        if !it.detail.isEmpty { sx = chip(it.detail, at: NSPoint(x: x, y: r.minY + 9)) + 6 }
-        text(ago(it.since), NSPoint(x: sx, y: r.minY + 11), Theme.mono(10), Theme.faint)
-        // state pill
-        pill(it.state, color: stateColor(it.state), rightOf: r)
     }
 
     // MARK: news
@@ -769,24 +732,6 @@ final class CarouselPanelView: NSView {
         a.draw(at: NSPoint(x: r.minX + (r.width - a.size().width) / 2, y: r.minY + 2))
     }
 
-    private func pill(_ s: String, color: NSColor, rightOf r: NSRect) {
-        let f = Theme.mono(9.5, .semibold); let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: color])
-        let sz = a.size(); let padX: CGFloat = 7
-        let pr = NSRect(x: r.maxX - 12 - sz.width - padX * 2, y: r.midY - 9, width: sz.width + padX * 2, height: 18)
-        color.withAlphaComponent(0.14).setFill(); NSBezierPath(roundedRect: pr, xRadius: 5, yRadius: 5).fill()
-        let b = NSBezierPath(roundedRect: pr, xRadius: 5, yRadius: 5); b.lineWidth = 1; color.withAlphaComponent(0.4).setStroke(); b.stroke()
-        a.draw(at: NSPoint(x: pr.minX + padX, y: pr.midY - sz.height / 2))
-    }
-
-    private func stateColor(_ state: String) -> NSColor {
-        switch state {
-        case "needs approval": return Theme.down
-        case "finished": return Theme.ok
-        case "review": return Theme.warn
-        default: return Theme.faint
-        }
-    }
-
     private func drawMover(_ m: FinanceSummary.Mover, at y: CGFloat, width: CGFloat, x: CGFloat) {
         text(truncate(m.name, 70, Theme.mono(11)), NSPoint(x: x, y: y), Theme.mono(11), Theme.ink)
         let up = m.deltaAbs >= 0; let col = up ? Theme.ok : Theme.down
@@ -931,14 +876,6 @@ final class CarouselPanelView: NSView {
         let f = NumberFormatter(); f.numberStyle = .currency; f.locale = Locale(identifier: "pt_BR"); f.maximumFractionDigits = 0
         return f.string(from: NSNumber(value: v)) ?? "—"
     }
-    private func ago(_ ms: Double?) -> String {
-        guard let ms else { return "" }
-        let secs = Int(Date().timeIntervalSince1970 - ms / 1000)
-        if secs < 60 { return "now" }
-        let m = secs / 60
-        return m < 60 ? "\(m)m" : "\(m / 60)h\(m % 60)m"
-    }
-
     private func bottomRounded(_ r: NSRect, radius: CGFloat) -> NSBezierPath {
         let rad = min(radius, r.width / 2, r.height / 2)
         let p = NSBezierPath()
