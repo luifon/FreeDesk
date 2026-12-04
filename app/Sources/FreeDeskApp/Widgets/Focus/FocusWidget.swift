@@ -1,0 +1,458 @@
+import AppKit
+import Combine
+import FreeDeskCore
+import UserNotifications
+
+/// The focus timer widget (W4): the cycle of the Home focus timer (25-minute
+/// focus, 5-minute break, 15-minute break after every 4th focus of the day;
+/// lengths from `widgets.focus` in `config.json`). At the end of a phase
+/// FreeDesk shows a notification and plays a sound, and the next phase waits
+/// for Start. The tile shows the phase and the remaining time; the panel has
+/// Start / Pause, Reset and Skip break, and the count of focus sessions
+/// finished today. The rules are in `FreeDeskCore` (`FocusTimer`).
+///
+/// The state is saved in `focus.json` after every change, with the end time
+/// of a running phase, so a running timer continues through a FreeDesk
+/// restart; a phase that ended while FreeDesk was not running is reported
+/// when FreeDesk starts. The host makes this widget at start
+/// (`WidgetRegistry.background`), so a phase end is reported also when no
+/// Dock shows the focus tile.
+///
+/// With `FREEDESK_MOCK=1` the state is in `focus.mock.json` (the real state
+/// is not touched) and `FREEDESK_MOCK_FOCUS_MINUTE_SECONDS=<n>` makes each
+/// configured minute last `n` seconds, to check phase ends quickly.
+@MainActor
+final class FocusWidget: BuiltInWidgetProvider {
+    let id = BuiltInWidget.focus.rawValue
+    static let panelWidth: CGFloat = 300
+    /// The mock's panel height; a longer text makes the panel taller.
+    static let minPanelHeight: CGFloat = 200
+
+    private(set) var state: FocusTimerState
+    private(set) var cycle = FocusCycle(settings: FocusSettings())
+    private var store: FocusStore?
+    private let alerts = FocusAlerts()
+    // Read in `deinit`, which is not isolated to the main actor. The host
+    // keeps each widget for the life of the app, so `deinit` runs on the
+    // main thread in practice.
+    private nonisolated(unsafe) var timer: Timer?
+    private nonisolated(unsafe) var observers: [(NotificationCenter, NSObjectProtocol)] = []
+
+    private let tileSubject = PassthroughSubject<Void, Never>()
+    /// Publishes when the state or the shown time changes; the open panel
+    /// redraws.
+    let stateChanged = PassthroughSubject<Void, Never>()
+
+    private lazy var face = FocusTileFace(widget: self)
+    var tileFace: TileFace { face }
+    var tileChanged: AnyPublisher<Void, Never> { tileSubject.eraseToAnyPublisher() }
+
+    init() {
+        state = FocusTimer.initial(cycle: cycle, day: FocusTimer.dayKey(Date()))
+        let changed: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.systemTimeChanged() }
+        }
+        let local = NotificationCenter.default
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers = [
+            (local, local.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main, using: changed)),
+            (local, local.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main, using: changed)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: changed)),
+        ]
+    }
+
+    deinit {
+        timer?.invalidate()
+        for (center, token) in observers { center.removeObserver(token) }
+    }
+
+    func configure(_ config: FreeDeskConfig, mock: Bool) {
+        var secondsPerMinute: TimeInterval = 60
+        if mock, let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_FOCUS_MINUTE_SECONDS"] {
+            if let n = Int(raw), (1...60).contains(n) {
+                secondsPerMinute = TimeInterval(n)
+            } else {
+                freedeskLog("focus: FREEDESK_MOCK_FOCUS_MINUTE_SECONDS \"\(raw)\" is not a number from 1 to 60")
+            }
+        }
+        cycle = FocusCycle(settings: config.widgets.focus, secondsPerMinute: secondsPerMinute)
+        if store == nil { load(mock: mock) }
+        refresh()
+    }
+
+    func makePanel() -> WidgetPanelSource { FocusPanelSource(widget: self) }
+
+    // MARK: Actions
+
+    /// Start: the current phase runs. Also used by the quick action
+    /// `focus-start` (W7).
+    func start() {
+        alerts.requestPermissionIfNeeded()
+        apply(FocusTimer.start(state, now: Date()))
+    }
+
+    func pause() { apply(FocusTimer.pause(state, now: Date())) }
+    func reset() { apply(FocusTimer.reset(state, cycle: cycle)) }
+    func skipBreak() { apply(FocusTimer.skipBreak(state, cycle: cycle)) }
+
+    func startOrPause() { state.isRunning ? pause() : start() }
+
+    // MARK: State
+
+    private func load(mock: Bool) {
+        let folder = FreeDeskPaths.standard.supportDirectory
+        let store = FocusStore(url: folder.appendingPathComponent(mock ? "focus.mock.json" : FocusStore.fileName))
+        self.store = store
+        switch store.load() {
+        case .missing:
+            state = FocusTimer.initial(cycle: cycle, day: FocusTimer.dayKey(Date()))
+        case .loaded(let saved):
+            state = saved
+        case .unreadable(let reason, let keptAt):
+            freedeskLog("focus: \(store.url.lastPathComponent) cannot be read (\(reason)); "
+                        + (keptAt.map { "kept as \($0.lastPathComponent); " } ?? "")
+                        + "the timer starts from a stopped focus phase")
+            state = FocusTimer.initial(cycle: cycle, day: FocusTimer.dayKey(Date()))
+        }
+    }
+
+    private func apply(_ next: FocusTimerState) {
+        if next != state {
+            state = next
+            save()
+        }
+        refresh()
+    }
+
+    private func save() {
+        guard let store else { return }
+        do { try store.save(state) } catch { freedeskLog("focus: cannot save \(store.url.lastPathComponent): \(error)") }
+    }
+
+    private func systemTimeChanged() {
+        NSTimeZone.resetSystemTimeZone()
+        refresh()
+    }
+
+    /// Brings the state to the current time (a phase end, a new day, a new
+    /// configured length), reports a phase end, redraws, and schedules the
+    /// next update.
+    private func refresh() {
+        timer?.invalidate()
+        timer = nil
+        let now = Date()
+        let (next, end) = FocusTimer.update(state, now: now, cycle: cycle)
+        if next != state {
+            state = next
+            save()
+        }
+        if let end { alerts.phaseEnded(end, now: now) }
+        tileSubject.send()
+        stateChanged.send()
+
+        let fire = FocusTimer.nextUpdate(state, now: now)
+        let t = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        t.tolerance = 0.05
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    // MARK: Display
+
+    /// The time the tile and the panel show.
+    var clockText: String { FocusText.clock(state.remaining(at: Date())) }
+
+    /// `running until 14:25`, `paused`, `waits for Start`.
+    var statusText: String {
+        if let endsAt = state.endsAt {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            return "running until \(f.string(from: endsAt))"
+        }
+        return state.isUntouched ? "waits for Start" : "paused"
+    }
+
+    /// The color of the phase name: Home's colors, red for a focus phase and
+    /// green for a break.
+    static func color(_ phase: FocusPhase) -> NSColor {
+        phase.isBreak ? NSColor(hex: 0x73e9ac) : NSColor(hex: 0xff8386)
+    }
+
+    /// The color of the remaining time: bright while the timer runs, faint
+    /// while it is stopped.
+    var clockColor: NSColor { state.isRunning ? Theme.ink : Theme.faint }
+}
+
+/// The notification and the sound at the end of a phase.
+///
+/// macOS asks for permission to show notifications when the timer is first
+/// started (not at FreeDesk's start). Without permission, or when FreeDesk
+/// does not run from its app bundle, only the sound plays; the tile and the
+/// panel show the next phase in every case.
+@MainActor
+final class FocusAlerts: NSObject, UNUserNotificationCenterDelegate {
+    private static let notificationId = "freedesk.focus.phase-end"
+    private var sound: NSSound?
+    private var asked = false
+
+    /// `UNUserNotificationCenter` stops the process when the program has no
+    /// bundle identifier (a binary run outside `FreeDesk.app`).
+    private var center: UNUserNotificationCenter? {
+        Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
+    }
+
+    override init() {
+        super.init()
+        center?.delegate = self
+    }
+
+    func requestPermissionIfNeeded() {
+        guard !asked, let center else { return }
+        asked = true
+        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+            if let error { freedeskLog("focus: notification permission request failed: \(error.localizedDescription)") }
+            else if !granted { freedeskLog("focus: notifications are not allowed; phase ends play only the sound") }
+        }
+    }
+
+    func phaseEnded(_ end: FocusPhaseEnd, now: Date) {
+        let text = FocusText.notification(end, now: now)
+        freedeskLog("focus: \(text.title). \(text.body)")
+        playSound()
+        guard let center else { return }
+        let content = UNMutableNotificationContent()
+        content.title = text.title
+        content.body = text.body
+        // The sound is played by FreeDesk, so it also plays when
+        // notifications are not allowed; the notification has none.
+        let request = UNNotificationRequest(identifier: Self.notificationId, content: content, trigger: nil)
+        center.add(request) { error in
+            if let error { freedeskLog("focus: notification not shown: \(error.localizedDescription)") }
+        }
+    }
+
+    private func playSound() {
+        // "Glass" is a macOS system sound (/System/Library/Sounds).
+        sound?.stop()
+        sound = NSSound(named: NSSound.Name("Glass"))
+        if sound?.play() != true { freedeskLog("focus: the sound \"Glass\" cannot be played") }
+    }
+
+    // Show the notification also while FreeDesk is the active app.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+}
+
+/// The Dock tile: the phase name in the phase color and the remaining time,
+/// as in the approved mock. The width fits the longest phase name, so the
+/// Dock row does not move when the phase changes.
+@MainActor
+final class FocusTileFace: TileFace {
+    private unowned let widget: FocusWidget
+
+    init(widget: FocusWidget) { self.widget = widget }
+
+    static let labelFont = WidgetTileView.labelFont
+    static let valueFont = WidgetTileView.valueFont
+    static let width: CGFloat = {
+        let label = FocusPhase.allCases.map { PanelDrawing.width($0.name.uppercased(), labelFont) * 1.08 }.max() ?? 0
+        return ceil(max(label, PanelDrawing.width("000:00", valueFont))) + 16
+    }()
+
+    var tileWidth: CGFloat { Self.width }
+
+    var toolTip: String? {
+        "\(widget.state.phase.name) · \(widget.statusText) · \(FocusText.doneToday(widget.state.done))"
+    }
+
+    func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
+        Theme.surface.setFill(); shape.fill()
+        shape.lineWidth = open ? 2 : 1
+        (open || hovering ? Theme.amber : Theme.border).setStroke()
+        shape.stroke()
+
+        let phase = widget.state.phase
+        PanelDrawing.text(phase.name.uppercased(), NSPoint(x: 8, y: bounds.midY + 2), Self.labelFont,
+                          FocusWidget.color(phase), kern: 0.7)
+        PanelDrawing.text(widget.clockText, NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
+    }
+}
+
+/// The panel's content for one opening.
+@MainActor
+final class FocusPanelSource: WidgetPanelSource {
+    let widgetId: String
+    let view: NSView & WidgetPanelContent
+    var title: String { "Focus" }
+    var headerRight: String? { nil }
+    var fixedSize: NSSize? {
+        let bodyW = FocusWidget.panelWidth - PanelChromeView.padX * 2
+        let wanted = PanelDrawing.dockHeaderHeight + PanelChromeView.padTop
+            + view.preferredHeight(width: bodyW) + PanelChromeView.padBottom
+        return NSSize(width: FocusWidget.panelWidth, height: max(FocusWidget.minPanelHeight, ceil(wanted)))
+    }
+    var drawsOwnHeader: Bool { false }
+    var onViewReplaced: (() -> Void)?
+    var onOpenedURL: (() -> Void)?
+    var onFreeTextEditing: ((Bool) -> Void)?
+    var surfaceFrame: () -> NSRect = { .zero }
+
+    init(widget: FocusWidget) {
+        widgetId = widget.id
+        view = FocusPanelView(widget: widget)
+    }
+
+    func refresh() { view.needsDisplay = true }
+    func endReasonMode() {}
+}
+
+/// The panel body, as in the approved mock: the remaining time in large
+/// type, the buttons (Start or Pause, Reset, and Skip break during a break),
+/// the phase with its state and the count of the day, and the cycle.
+final class FocusPanelView: NSView, WidgetPanelContent {
+    private unowned let widget: FocusWidget
+    private var subscription: AnyCancellable?
+
+    static let clockFont = Theme.mono(34, .light)
+    static let buttonFont = Theme.mono(11)
+    static let statusFont = Theme.mono(11)
+    static let noteFont = Theme.mono(10)
+    static let buttonH: CGFloat = 22
+    static let buttonGap: CGFloat = 6
+
+    private enum Control { case startPause, reset, skipBreak }
+    private struct Button { let control: Control; let label: String; let rect: NSRect; let enabled: Bool }
+    private var buttons: [Button] = []
+    private var hover: Control?
+    private var trackingArea: NSTrackingArea?
+
+    init(widget: FocusWidget) {
+        self.widget = widget
+        super.init(frame: .zero)
+        subscription = widget.stateChanged.sink { [weak self] in self?.needsDisplay = true }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private var clockH: CGFloat { ceil(Self.clockFont.boundingRectForFont.height) }
+    private var statusH: CGFloat { ceil(Self.statusFont.boundingRectForFont.height) }
+    private var noteH: CGFloat { ceil(Self.noteFont.boundingRectForFont.height) }
+
+    private func noteLines(_ width: CGFloat) -> [String] {
+        PanelDrawing.wrapped(FocusText.cycle(widget.cycle), width: width, font: Self.noteFont, maxLines: 3)
+    }
+
+    func preferredHeight(width: CGFloat) -> CGFloat {
+        buttonsY + Self.buttonH + 12 + (statusH + 4) * 2 + 4 + CGFloat(noteLines(width).count) * (noteH + 2)
+    }
+
+    private var buttonsY: CGFloat { 4 + clockH + 8 }
+
+    private func buttonWidth(_ label: String) -> CGFloat { ceil(PanelDrawing.width(label, Self.buttonFont)) + 20 }
+
+    private func layoutButtons(y: CGFloat) -> [Button] {
+        let s = widget.state
+        var items: [(Control, String, Bool)] = [
+            (.startPause, s.isRunning ? "Pause" : "Start", true),
+            (.reset, "Reset", !s.isUntouched),
+        ]
+        if s.phase.isBreak { items.append((.skipBreak, "Skip break", true)) }
+        let total = items.reduce(0) { $0 + buttonWidth($1.1) } + Self.buttonGap * CGFloat(items.count - 1)
+        var x = floor((bounds.width - total) / 2)
+        return items.map { control, label, enabled in
+            let w = buttonWidth(label)
+            defer { x += w + Self.buttonGap }
+            return Button(control: control, label: label, rect: NSRect(x: x, y: y, width: w, height: Self.buttonH), enabled: enabled)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w = bounds.width
+        let s = widget.state
+        PanelDrawing.centerText(widget.clockText, cx: w / 2, y: 4, Self.clockFont, widget.clockColor)
+
+        buttons = layoutButtons(y: buttonsY)
+        for b in buttons { drawButton(b, hover: hover == b.control && b.enabled) }
+        var y = buttonsY + Self.buttonH + 12
+
+        // "<Phase> · <state>", the phase name in its color; then the count.
+        let status = NSMutableAttributedString(string: s.phase.name, attributes: [
+            .font: Self.statusFont, .foregroundColor: FocusWidget.color(s.phase)])
+        status.append(NSAttributedString(string: " · \(widget.statusText)", attributes: [
+            .font: Self.statusFont, .foregroundColor: Theme.muted]))
+        let ss = status.size()
+        status.draw(at: NSPoint(x: max(0, (w - ss.width) / 2), y: y))
+        y += statusH + 4
+        PanelDrawing.centerText(FocusText.doneToday(s.done), cx: w / 2, y: y, Self.statusFont, Theme.muted)
+        y += statusH + 8
+
+        for line in noteLines(w) {
+            PanelDrawing.centerText(line, cx: w / 2, y: y, Self.noteFont, Theme.faint)
+            y += noteH + 2
+        }
+    }
+
+    private func drawButton(_ b: Button, hover: Bool) {
+        let r = b.rect
+        let fill = hover ? Theme.amber.withAlphaComponent(0.08) : NSColor(hex: 0x1b1b1b)
+        fill.setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
+        let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5); path.lineWidth = 1
+        (hover ? Theme.amber : Theme.border2).setStroke(); path.stroke()
+        let ink = b.enabled ? (hover ? Theme.amber : Theme.ink) : Theme.faint
+        let a = NSAttributedString(string: b.label, attributes: [.font: Self.buttonFont, .foregroundColor: ink])
+        let size = a.size()
+        a.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = trackingArea { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        trackingArea = t
+    }
+
+    override func mouseMoved(with e: NSEvent) { updateHover(convert(e.locationInWindow, from: nil)) }
+
+    override func mouseExited(with e: NSEvent) {
+        hover = nil
+        NSCursor.arrow.set()
+        needsDisplay = true
+    }
+
+    private func updateHover(_ p: NSPoint) {
+        let hit = buttons.first { $0.rect.contains(p) && $0.enabled }?.control
+        if hit != hover {
+            hover = hit
+            needsDisplay = true
+        }
+        (hit != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard let b = buttons.first(where: { $0.rect.contains(p) }), b.enabled else { return }
+        MainActor.assumeIsolated {
+            switch b.control {
+            case .startPause: widget.startOrPause()
+            case .reset: widget.reset()
+            case .skipBreak: widget.skipBreak()
+            }
+        }
+        // The buttons change (Start or Pause, Skip break); the hover follows
+        // the pointer at its current place.
+        buttons = layoutButtons(y: buttonsY)
+        updateHover(p)
+    }
+}

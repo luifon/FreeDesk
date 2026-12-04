@@ -59,10 +59,12 @@ final class WidgetHost {
     }
 
     /// Gives the configuration to every built-in widget, now and to the ones
-    /// made later.
+    /// made later. The first call also makes the widgets that work without a
+    /// tile (`WidgetRegistry.background`).
     func configureBuiltIns(_ config: FreeDeskConfig, mock: Bool) {
         builtInConfig = (config, mock)
         for w in builtIns.values { w.configure(config, mock: mock) }
+        for id in WidgetRegistry.background where builtIns[id] == nil { _ = builtIn(id) }
     }
 
     /// The built-in widget with `id`, made on first use; `nil` when no W

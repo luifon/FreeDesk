@@ -62,7 +62,13 @@ enum WidgetRegistry {
     static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [
         BuiltInWidget.system.rawValue: { SystemStatusWidget() },
         BuiltInWidget.clocks.rawValue: { ClocksWidget() },
+        BuiltInWidget.focus.rawValue: { FocusWidget() },
     ]
+
+    /// Built-in widgets that the host makes at start and not only when a
+    /// tile asks for them, because they do work while no Dock shows them
+    /// (the focus timer reports a phase end in every workspace).
+    static let background: Set<String> = [BuiltInWidget.focus.rawValue]
 
     static func has(_ id: String) -> Bool { factories[id] != nil }
 }
