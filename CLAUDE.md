@@ -14,6 +14,8 @@ earlier work on it.
 - Synthetic data for screenshots: start the binary with `FREEDESK_MOCK=1`;
   add `FREEDESK_MOCK_EXPAND=1` and `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
   to open a page.
+  `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the meeting urgency and
+  `FREEDESK_MOCK_CONTROLS=recording-pt` the dictation state (`docs/notch.md`).
 
 ## Doing the work
 

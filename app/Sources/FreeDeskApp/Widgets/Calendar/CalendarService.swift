@@ -235,6 +235,16 @@ final class CalendarService {
         meetingAfterWindow = nil
     }
 
+    /// Switches to synthetic data for `FREEDESK_MOCK=1`, once: the notch and
+    /// the calendar widget share it. `FREEDESK_MOCK_CALENDAR` sets the time
+    /// of the next meeting (`CalendarMockData.Scenario`).
+    func useMockFromEnvironment() {
+        guard mock == nil else { return }
+        let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_CALENDAR"] ?? ""
+        let scenario = CalendarMockData.Scenario(rawValue: raw) ?? .twelveMinutes
+        useMock(CalendarMockData.make(now: now(), scenario: scenario, days: days))
+    }
+
     /// Switches to synthetic data for `FREEDESK_MOCK=1`.
     func useMock(_ data: CalendarMockData) {
         mock = data

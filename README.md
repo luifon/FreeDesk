@@ -4,11 +4,12 @@ A macOS desktop app built for Nucleus: a notch bar now, and a Dock
 replacement with workspaces and widgets in later parts.
 
 The notch bar sits in the menu bar around the camera cutout. It shows the
-next meeting and colors itself by how close the meeting is: blue when far,
-amber inside 15 minutes, red inside 5 minutes or while the meeting is live.
-It flashes red and black once a meeting is 5 minutes away or less, until you
-click its card. Hover over it to open a panel below the notch with pages for
-meetings, news, weather and finance.
+next meeting with its calendar's color, and its background shows how close
+the meeting is: black when far, amber at 15 minutes or less, red at 5 minutes
+or less and while the meeting is live. A red bar flashes until you click the
+meeting's card. While a dictation runs, the bar shows the recording state.
+Hover over it to open a panel below the notch with pages for meetings, news,
+weather and finance. Details: `docs/notch.md`.
 
 Meeting data comes from EventKit, so FreeDesk reads every calendar in the
 macOS Calendar app (iCloud, Google, Exchange, CalDAV, local) without setup per

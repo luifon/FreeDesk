@@ -50,11 +50,7 @@ final class CalendarWidget: BuiltInWidgetProvider {
 
     func configure(_ config: FreeDeskConfig, mock: Bool) {
         if mock {
-            if service.mock == nil {
-                let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_CALENDAR"] ?? ""
-                let scenario = CalendarMockData.Scenario(rawValue: raw) ?? .twelveMinutes
-                service.useMock(CalendarMockData.make(now: Date(), scenario: scenario, days: service.days))
-            }
+            service.useMockFromEnvironment()
         } else {
             service.setColorsFile(config.widgets.calendar.colorsFile)
             service.overrides = config.widgets.calendar.calendars

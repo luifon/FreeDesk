@@ -14,9 +14,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isExpanded = false
     private var meetingCount = 0
 
-    private var lastCards: [MeetingCard] = []
+    private var lastCards: [NotchMeetingCard] = []
+    /// Shown in the bar instead of a meeting ("No calendar access").
+    private var barMessage: String?
+    /// The dictation state (W8), shown in the bar while it is not idle.
+    private var dictation: DictationPhase = .idle
+    private var dictationSubscription: AnyCancellable?
+    /// Updates the elapsed time in the bar once a second while recording.
+    private var recordingTimer: Timer?
     private var acknowledged: Set<String> = []
     private var flashTimer: Timer?
+    private var flashBright = false
 
     /// File-fed widgets (news, weather, finance and every `widgets.custom`
     /// entry) and the Dock tiles and panels that show them.
@@ -31,7 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var feedbackEditorOpen = false
     private var mockMode = false
 
-    private let expandedWidth: CGFloat = 470
+    /// The approved mock's notch panel width.
+    private let expandedWidth: CGFloat = 566
     private let barExtra: CGFloat = 2            // bottom edge hangs below the notch
     private var bandHeight: CGFloat { geo.topInset + barExtra }
 
@@ -96,28 +105,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyCollapsedFrame()
         openSettingsFromEnvironment()
 
+        startDictationState()
+
         if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1" {
             mockMode = true
-            // SYNTHETIC ONLY. This repo is public. Never paste real names,
-            // meeting titles, holdings, figures, or ranking
-            // reasons here — the secret scanner cannot catch plain profile text.
-            let mock: [MeetingCard] = [
-                MeetingCard(id: "m1", title: "Daily RJ", time: "10:00 – 10:30 · in 3m", sender: "Rafael J.", urgency: .now),
-                MeetingCard(id: "m2", title: "Client sync — a longer title that should truncate", time: "11:00 – 11:45 · in 12m", sender: "Marina Alves", urgency: .soon),
-                MeetingCard(id: "m3", title: "Design review", time: "15:00 – 15:30 · in 5h", sender: "", urgency: .calm),
-            ]
-            meetingCount = mock.count
-            lastCards = mock
+            // Synthetic meetings (`CalendarMockData`, the same data as the
+            // calendar widget; `FREEDESK_MOCK_CALENDAR` sets the time of the
+            // next meeting) and synthetic widget files. SYNTHETIC ONLY: this
+            // repo is public.
+            CalendarService.shared.useMockFromEnvironment()
             MainActor.assumeIsolated {
                 widgetLibrary.inject(MockWidgets.documents(), widgets: MockWidgets.widgets)
                 NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil)
                 showWidgetStripFromEnvironment()
             }
-            rebuildPages()
-            bandView.apply(BandState(left: "Daily RJ", right: "in 3m", urgency: .now))
-            lastCards = mock
-            applyCollapsedFrame()
-            updateFlash()
+            updateCalendarUse()
             if ProcessInfo.processInfo.environment["FREEDESK_MOCK_EXPAND"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self else { return }
@@ -309,25 +311,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh()
     }
 
-    /// The notch band and the meetings page from the service's stored
-    /// events. Without the meetings page, or without access, the band shows
+    /// The notch bar and the meetings page from the service's stored
+    /// events. Without the meetings page, or without access, the bar shows
     /// no meeting ("No calendar access" when access was refused).
     private func refresh() {
-        guard !mockMode else { return }
-        let access = CalendarService.shared.access
+        let service = CalendarService.shared
+        let access = service.access
         if notchShowsMeetings && access == .granted {
-            let state = meetings.state()
-            bandView.apply(state.band)
-            meetingCount = state.cards.count
-            lastCards = state.cards
+            lastCards = meetings.cards(now: service.now())
+            barMessage = nil
         } else {
             lastCards = []
-            meetingCount = 0
-            bandView.apply(BandState(left: notchShowsMeetings && access == .denied ? "No calendar access" : "",
-                                     right: "", urgency: .calm))
+            barMessage = notchShowsMeetings && access == .denied ? "No calendar access" : nil
         }
+        meetingCount = lastCards.count
+        // Acknowledgements of meetings that are no longer listed are dropped.
+        acknowledged.formIntersection(lastCards.map(\.id))
+        carousel.acknowledged = acknowledged
         rebuildPages()
-        if isExpanded { setExpanded(true, force: true) } else { applyCollapsedFrame() }
+        updateBar()
+        if isExpanded { setExpanded(true, force: true) }
+    }
+
+    // MARK: bar
+
+    /// Follows the dictation state of the controls (W8).
+    private func startDictationState() {
+        MainActor.assumeIsolated {
+            dictationSubscription = ControlsCenter.shared.phase
+                .removeDuplicates()
+                .sink { [weak self] phase in self?.dictationChanged(phase) }
+        }
+    }
+
+    private func dictationChanged(_ phase: DictationPhase) {
+        dictation = phase
+        if phase.isRecording {
+            if recordingTimer == nil {
+                let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateBar() }
+                RunLoop.main.add(t, forMode: .common)
+                recordingTimer = t
+            }
+        } else {
+            recordingTimer?.invalidate()
+            recordingTimer = nil
+        }
+        updateBar()
+    }
+
+    /// Shows the current bar state and resizes the collapsed bar to it.
+    private func updateBar() {
+        guard bandView != nil else { return }
+        let state = NotchBarState.make(dictation: dictation, next: lastCards.first, showsMeetings: notchShowsMeetings,
+                                       message: barMessage, now: Date())
+        bandView.apply(state)
+        if !isExpanded { applyCollapsedFrame() }
         updateFlash()
     }
 
@@ -408,35 +446,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func acknowledge(_ id: String) {
         acknowledged.insert(id)
+        carousel.acknowledged = acknowledged
         updateFlash()
     }
 
+    /// The bar and the red cards flash (the mock's brightness step, 1-second
+    /// period) while a red meeting is not acknowledged.
     private func updateFlash() {
-        let triggering = lastCards.first { $0.urgency == .now && !acknowledged.contains($0.id) }
-        if triggering != nil {
+        let cardFlashes = lastCards.contains { $0.flashes && !acknowledged.contains($0.id) }
+        if cardFlashes || bandView.state.flashes(acknowledged: acknowledged) {
             if flashTimer == nil {
-                flashTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                    self?.bandView.flashDark.toggle()
+                let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    self.flashBright.toggle()
+                    self.bandView.flashBright = self.flashBright && self.bandView.state.flashes(acknowledged: self.acknowledged)
+                    self.carousel.flashBright = self.flashBright
                 }
+                RunLoop.main.add(t, forMode: .common)
+                flashTimer = t
             }
         } else {
             flashTimer?.invalidate()
             flashTimer = nil
-            bandView.flashDark = false
+            flashBright = false
+            bandView.flashBright = false
+            carousel.flashBright = false
         }
+        if !bandView.state.flashes(acknowledged: acknowledged) { bandView.flashBright = false }
     }
 
     // MARK: text-hugging collapsed size
 
     private func flankWidths() -> (left: CGFloat, right: CGFloat) {
-        let pad = CollapsedBandView.textPad, minFlank: CGFloat = 40
-        return (max(minFlank, textWidth(bandView.leftText) + pad * 2),
-                max(minFlank, textWidth(bandView.rightText) + pad * 2))
-    }
-
-    private func textWidth(_ s: String) -> CGFloat {
-        let f = NSFont(name: "JetBrains Mono", size: 11) ?? .monospacedSystemFont(ofSize: 11, weight: .medium)
-        return (s as NSString).size(withAttributes: [.font: f]).width
+        CollapsedBandView.flankWidths(bandView.state)
     }
 
     private func applyCollapsedFrame() {

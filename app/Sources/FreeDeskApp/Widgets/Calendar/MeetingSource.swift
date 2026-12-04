@@ -1,79 +1,48 @@
 import AppKit
 import FreeDeskCore
 
-/// One meeting.
-struct Meeting {
-    let id: String
-    let title: String
-    let start: Date
-    let end: Date
-    let sender: String
-}
-
-/// A meeting rendered as a card in the expanded panel.
-struct MeetingCard {
-    let id: String
-    let title: String
-    let time: String        // "10:00 – 10:30 · in 14m"
-    let sender: String
-    let urgency: Urgency
-}
-
-/// What the collapsed band shows.
-struct BandState {
-    let left: String
-    let right: String
-    let urgency: Urgency
-}
-
-/// The notch's meetings: the next meetings and the collapsed band, read
-/// through `CalendarService` (the reader the calendar widget uses too). The
-/// color thresholds and the countdown text come from `MeetingUrgencyRules`
-/// in FreeDeskCore.
+/// The notch's meetings: the cards of the meetings page, read through
+/// `CalendarService` (the reader the calendar widget uses too), with the
+/// calendar names and colors of `CalendarService.appearance()`. The cards
+/// and their colors are built in FreeDeskCore (`NotchMeetings`).
 final class MeetingSource {
     private let service = CalendarService.shared
 
-    var rules = MeetingUrgencyRules()
+    /// The next meetings at the time `now`: upcoming or running, within 18
+    /// hours, all-day events left out.
+    func cards(now: Date) -> [NotchMeetingCard] {
+        let end = now.addingTimeInterval(18 * 3600)
+        return NotchMeetings.cards(events: service.events(from: now.addingTimeInterval(-86400), to: end),
+                                   now: now, days: service.days, rules: service.rules,
+                                   appearance: service.appearance())
+    }
+}
 
-    private lazy var hm: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
-    }()
+/// The App-side colors of `MeetingPalette`.
+enum MeetingColors {
+    static func ns(_ c: HexColor) -> NSColor { CalendarStyle.color(c) }
 
-    /// The band and the cards at one time `now`, from one slice of the
-    /// service's stored events.
-    func state(now: Date = Date()) -> (band: BandState, cards: [MeetingCard]) {
-        let next = nextMeetings(now: now)
-        let cards = next.map { m in
-            MeetingCard(id: m.id, title: m.title,
-                        time: "\(hm.string(from: m.start)) – \(hm.string(from: m.end)) · \(countdown(m, now: now))",
-                        sender: m.sender, urgency: urgency(for: m, now: now))
+    static func background(_ u: MeetingUrgency, on surface: MeetingSurface) -> NSColor {
+        ns(MeetingPalette.background(u, on: surface))
+    }
+
+    static func ink(_ u: MeetingUrgency) -> NSColor { ns(MeetingPalette.ink(u)) }
+
+    /// Secondary text (the people line) on each background, from the
+    /// approved mock.
+    static func secondary(_ u: MeetingUrgency) -> NSColor {
+        switch u {
+        case .calm: return CalendarStyle.faint
+        case .soon: return CalendarStyle.onAmberSecondary
+        case .now: return CalendarStyle.onRedSecondary
         }
-        guard let first = next.first else {
-            return (BandState(left: "No meetings", right: "", urgency: .calm), cards)
-        }
-        return (BandState(left: shortTitle(first.title), right: countdown(first, now: now), urgency: urgency(for: first, now: now)), cards)
     }
 
-    /// The next `limit` meetings: upcoming or currently running, within 18h,
-    /// skipping all-day events.
-    func nextMeetings(limit: Int = 3, now: Date = Date()) -> [Meeting] {
-        guard let end = Calendar.current.date(byAdding: .hour, value: 18, to: now) else { return [] }
-        return service.events(from: now.addingTimeInterval(-3600), to: end)
-            .filter { !$0.isAllDay && $0.end > now }
-            .sorted(by: CalendarSelection.order)
-            .prefix(limit)
-            .map { Meeting(id: $0.id, title: $0.displayTitle, start: $0.start, end: $0.end, sender: $0.organizerName ?? "") }
+    /// The calendar-colored text (time, calendar name) on each background.
+    static func calendarText(_ c: HexColor, _ u: MeetingUrgency, on surface: MeetingSurface) -> NSColor {
+        ns(MeetingPalette.calendarText(c, urgency: u, on: surface))
     }
 
-    func urgency(for m: Meeting, now: Date = Date()) -> Urgency {
-        rules.urgency(start: m.start, end: m.end, now: now)
-    }
-
-    private func countdown(_ m: Meeting, now: Date) -> String {
-        rules.countdown(start: m.start, end: m.end, now: now)
-    }
-
-    private func shortTitle(_ s: String, max: Int = 16) -> String {
-        s.count <= max ? s : String(s.prefix(max - 1)) + "…"
-    }
+    /// The recording text: the mock's `#ff5b4f`.
+    static let recording = NSColor(hex: 0xff5b4f)
 }

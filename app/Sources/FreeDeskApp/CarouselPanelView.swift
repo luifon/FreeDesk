@@ -1,9 +1,10 @@
 import AppKit
+import FreeDeskCore
 import QuartzCore
 
 /// A page in the expanded carousel.
 enum PageContent {
-    case meetings([MeetingCard])
+    case meetings([NotchMeetingCard])
     /// A file-fed widget (`widgets.custom` with the `notch` surface). Its
     /// binder owns the content view that the carousel places between the
     /// page arrows.
@@ -34,13 +35,13 @@ final class CarouselPanelView: NSView {
     var cornerRadius: CGFloat = 18
 
     static let headerH: CGFloat = 54   // header bar and a gap before the content
-    static let cardH: CGFloat = 64
-    static let cardGap: CGFloat = 10
+    static let cardH: CGFloat = 62
+    static let cardGap: CGFloat = 8
     static let dotsH: CGFloat = 28
     static let arrowZone: CGFloat = 44
 
     static func panelHeight(meetingCards n: Int) -> CGFloat {
-        let c = max(1, min(3, n))
+        let c = max(1, min(NotchMeetings.maxCards, n))
         return headerH + CGFloat(c) * cardH + CGFloat(c - 1) * cardGap + dotsH
     }
 
@@ -49,8 +50,16 @@ final class CarouselPanelView: NSView {
         headerH + binder.view.preferredHeight(width: width - arrowZone * 2) + dotsH
     }
 
+    /// A click on a flashing meeting card acknowledges it: its flash and
+    /// the bar's flash stop.
     var onCardClick: ((String) -> Void)?
     private var cardHits: [(rect: NSRect, id: String)] = []
+    /// Meetings acknowledged by a click; they no longer flash.
+    var acknowledged: Set<String> = [] { didSet { if acknowledged != oldValue { needsDisplay = true } } }
+    /// The bright step of the flash of red meeting cards.
+    var flashBright = false { didSet { if flashBright != oldValue { needsDisplay = true } } }
+    private var hoveredCard: String?
+    private var pointerTA: NSTrackingArea?
     /// Fired after the visible page changed, so the panel can resize to it.
     var onPageChange: (() -> Void)?
 
@@ -97,7 +106,11 @@ final class CarouselPanelView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        [leftTA, rightTA].forEach { if let t = $0 { removeTrackingArea(t) } }
+        [leftTA, rightTA, pointerTA].forEach { if let t = $0 { removeTrackingArea(t) } }
+        let all = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                 owner: self, userInfo: ["cards": true])
+        addTrackingArea(all)
+        pointerTA = all
         let z = Self.arrowZone
         let l = NSTrackingArea(rect: NSRect(x: 0, y: 0, width: z, height: bounds.height),
                                options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: ["side": "left"])
@@ -106,11 +119,23 @@ final class CarouselPanelView: NSView {
         addTrackingArea(l); addTrackingArea(r)
         leftTA = l; rightTA = r
     }
+    override func mouseMoved(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let id = cardHits.first { $0.rect.contains(p) }?.id
+        guard id != hoveredCard else { return }
+        hoveredCard = id
+        if hoveredArrow == nil { (id == nil ? NSCursor.arrow : NSCursor.pointingHand).set() }
+        needsDisplay = true
+    }
     override func mouseEntered(with e: NSEvent) {
         guard let s = e.trackingArea?.userInfo?["side"] as? String, pages.count > 1 else { return }
         hoveredArrow = (s == "left") ? .left : .right; NSCursor.pointingHand.set(); needsDisplay = true
     }
     override func mouseExited(with e: NSEvent) {
+        if e.trackingArea?.userInfo?["cards"] != nil {
+            if hoveredCard != nil { hoveredCard = nil; NSCursor.arrow.set(); needsDisplay = true }
+            return
+        }
         guard e.trackingArea?.userInfo?["side"] != nil else { return }
         hoveredArrow = nil; NSCursor.arrow.set(); needsDisplay = true
     }
@@ -150,7 +175,9 @@ final class CarouselPanelView: NSView {
         cardHits.removeAll()
 
         switch page {
-        case .meetings(let cards): tag("NEXT MEETINGS"); drawMeetings(cards)
+        case .meetings(let cards):
+            tag("MEETINGS", right: cards.isEmpty ? nil : "next \(min(NotchMeetings.maxCards, cards.count))")
+            drawMeetings(cards)
         case .widget(let b): tag(b.title.uppercased(), right: b.headerRight)
         case .simple(let k, let t, let m): tag(k.uppercased()); drawSimple(t, m)
         }
@@ -164,36 +191,67 @@ final class CarouselPanelView: NSView {
 
     // MARK: Pages
 
-    private func drawMeetings(_ cards: [MeetingCard]) {
+    private func drawMeetings(_ cards: [NotchMeetingCard]) {
         let c = content()
         if cards.isEmpty {
             PanelDrawing.text("No meetings in the next 18h", NSPoint(x: c.minX, y: bounds.maxY - 60), Theme.mono(13), Theme.faint)
             return
         }
         var top = bounds.maxY - Self.headerH
-        for card in cards.prefix(3) {
+        for card in cards.prefix(NotchMeetings.maxCards) {
             let r = NSRect(x: c.minX, y: top - Self.cardH, width: c.width, height: Self.cardH)
-            drawMeetingCard(card, r); cardHits.append((r, card.id))
+            drawMeetingCard(card, r)
+            // Only a flashing card reacts to a click (it acknowledges it).
+            if card.flashes && !acknowledged.contains(card.id) { cardHits.append((r, card.id)) }
             top -= Self.cardH + Self.cardGap
         }
     }
 
-    private func drawMeetingCard(_ card: MeetingCard, _ r: NSRect) {
+    /// A meeting card as in the approved mock: a 3-point line in the
+    /// calendar's color at the left; the title, and the calendar name at the
+    /// right; the time and countdown; the invited people. The calendar name
+    /// and the time are in the calendar's color in every state (moved toward
+    /// the text color only as far as contrast needs, `MeetingPalette`). The
+    /// urgency is the background: dark when calm, amber at 15 minutes or
+    /// less, red at 5 minutes or less and while live (flashing until
+    /// acknowledged).
+    private func drawMeetingCard(_ card: NotchMeetingCard, _ r: NSRect) {
         let u = card.urgency
-        u.cardBackground.setFill(); NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11).fill()
-        if u.showsCardBorder {   // neutral: blue border
-            let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
-            b.lineWidth = 1; Theme.border.setStroke(); b.stroke()
-            u.borderColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: r.minX + 10, y: r.minY + 12, width: 3, height: r.height - 24), xRadius: 2, yRadius: 2).fill()
-        }
-        let x = r.minX + (u.showsCardBorder ? 26 : 18); let w = r.width - x - 16
-        let titleFont = Theme.mono(13, .semibold)
-        PanelDrawing.text(PanelDrawing.truncate(card.title, w, titleFont), NSPoint(x: x, y: r.maxY - 24), titleFont, u.cardInk)
-        PanelDrawing.text(card.time, NSPoint(x: x, y: r.maxY - 42), Theme.mono(11), u.cardSubtext)
-        if !card.sender.isEmpty {
-            PanelDrawing.text(PanelDrawing.truncate("with \(card.sender)", w, Theme.mono(10)), NSPoint(x: x, y: r.minY + 10),
-                              Theme.mono(10), u.cardSubtext)
+        var fill = MeetingColors.background(u, on: .card)
+        let flashing = card.flashes && !acknowledged.contains(card.id)
+        if flashing && flashBright { fill = CalendarStyle.flashed(fill) }
+        let shape = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
+        fill.setFill(); shape.fill()
+
+        NSGraphicsContext.saveGraphicsState()
+        shape.addClip()
+        MeetingColors.ns(card.color).setFill()
+        NSRect(x: r.minX, y: r.minY, width: 3, height: r.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let hovered = flashing && hoveredCard == card.id
+        shape.lineWidth = hovered ? 2 : 1
+        (hovered ? Theme.amber : (u == .calm ? Theme.border : fill)).setStroke()
+        shape.stroke()
+
+        let ink = MeetingColors.ink(u)
+        let accent = MeetingColors.calendarText(card.color, u, on: .card)
+        let x = r.minX + 13, right = r.maxX - 10
+        let nameFont = Theme.mono(10)
+        let nameW = min(PanelDrawing.width(card.calendarName, nameFont), (right - x) * 0.4)
+        let name = PanelDrawing.truncate(card.calendarName, nameW + 1, nameFont)
+        PanelDrawing.text(name, NSPoint(x: right - PanelDrawing.width(name, nameFont), y: r.maxY - 21), nameFont, accent)
+
+        let titleFont = Theme.mono(12.5, .semibold)
+        let titleW = right - x - nameW - 10
+        PanelDrawing.text(PanelDrawing.truncate(card.title, titleW, titleFont), NSPoint(x: x, y: r.maxY - 23), titleFont, ink)
+        let timeFont = Theme.mono(11)
+        PanelDrawing.text(PanelDrawing.truncate(card.timeLine, right - x, timeFont), NSPoint(x: x, y: r.maxY - 40),
+                          timeFont, accent)
+        if let people = card.people {
+            let f = Theme.mono(10)
+            PanelDrawing.text(PanelDrawing.truncate(people, right - x, f), NSPoint(x: x, y: r.minY + 7), f,
+                              MeetingColors.secondary(u))
         }
     }
 

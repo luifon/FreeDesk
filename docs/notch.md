@@ -1,0 +1,90 @@
+# Notch
+
+The notch bar is one black bar across the top of the built-in display, the
+camera cutout included. It shows the next meeting, or the dictation state
+while a dictation runs. Hover over it to open the panel below it; the panel has
+one page per entry of
+`notch.pages` in `config.json` (meetings, news, weather, finance, and any
+file-fed widget with the `notch` surface).
+
+The look follows the Nucleus terminal and tiles style of the approved mock:
+JetBrains Mono, a near-black panel, amber header tags and amber page dots.
+
+## Bar
+
+| State | Left side | Right side | Background |
+|---|---|---|---|
+| Next meeting more than 15 minutes away | calendar-color line, title | calendar name · countdown, in the calendar color | black |
+| 15 minutes or less | same | same | amber |
+| 5 minutes or less, or live | same | same | red, flashing until acknowledged |
+| Dictation recording | `● REC pt` in red | elapsed time `00:12` in red | black |
+| Dictation transcribing | `dictation pt` | `transcribing…` | black |
+| No meeting in the next 18 hours | `no more meetings` | | black |
+| Calendars access refused | `No calendar access` | | black |
+
+The title is cut to 16 characters and the calendar name to 12. The bar is as
+wide as its text. A recording is shown before the meeting, on black, so the
+red text stays readable; when the dictation ends, the bar shows the meeting
+again.
+
+## Meetings page
+
+Up to four cards: the next timed meetings that have not ended, within 18
+hours. A meeting that is in two calendars has one card per calendar, as in
+the calendar widget. Each card shows:
+
+- a 3-point line at the left in the calendar's color;
+- the title, and the calendar's name at the right;
+- the start and end time and the countdown (`10:00 – 10:30 · in 12m`);
+- up to three invited people (`with Ana Example, Ben Sample +2`), the
+  organizer first and you left out.
+
+The background is the urgency: dark when calm, amber at 15 minutes or less,
+red at 5 minutes or less and while live. A red card flashes (the bright
+step of the mock, a 1-second period) together with the bar. Click a
+flashing card to acknowledge the meeting: its flash and the bar's flash
+stop. Only flashing cards react to a click; they show an amber border and the
+pointer cursor on hover.
+
+## Calendar colors
+
+The bar and the cards take names and colors from the same source as the
+calendar widget (`CalendarAppearance`): `widgets.calendar.calendars` in
+`config.json`, else the colors file in `widgets.calendar.colorsFile`, else
+the calendar's own color in the Calendar app, else blue (`#4d9fff`).
+
+The line uses the calendar's color unchanged in every state. The time text
+and the calendar name use the calendar's color too, but a color with a
+contrast ratio below 3:1 against the background (WCAG 2, level for interface
+text) is moved toward the state's text color (light on black and red, dark
+brown on amber) only as far as needed to reach 3:1. A yellow calendar on the
+amber background, for example, is shown as a darker yellow-brown.
+
+| Name | Value |
+|---|---|
+| amber background | `#e6b72e` |
+| red background | `#d24b3b` |
+| calm card | `#151517` |
+| calm bar | `#000000` |
+| recording text | `#ff5b4f` |
+
+## Mock data
+
+`FREEDESK_MOCK=1` shows synthetic meetings (the calendar widget's
+`CalendarMockData`) and synthetic news, weather and finance pages.
+
+- `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the next meeting to 2
+  hours away (calm), 12 minutes (amber), 3 minutes (red) or started 5
+  minutes ago (red, live). The default is `12m`.
+- `FREEDESK_MOCK_CONTROLS=<recording-pt|recording-en|transcribing>` shows a
+  dictation state in the bar (see `controls.md`).
+- `FREEDESK_MOCK_EXPAND=1` opens the panel; `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
+  selects its page.
+
+## Code
+
+- `FreeDeskCore/Notch/NotchMeetings.swift`: the cards, the bar state, the
+  palette and the contrast rule (unit tests in `NotchMeetingsTests.swift`).
+- `FreeDeskApp/Widgets/Calendar/MeetingSource.swift`: reads the events
+  through `CalendarService`.
+- `FreeDeskApp/CollapsedBandView.swift`, `CarouselPanelView.swift`: drawing.

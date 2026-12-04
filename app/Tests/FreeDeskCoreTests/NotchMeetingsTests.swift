@@ -1,0 +1,184 @@
+import Foundation
+import Testing
+@testable import FreeDeskCore
+
+private let utc: Calendar = {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = TimeZone(identifier: "UTC")!
+    return c
+}()
+private let days = CalendarDays(calendar: utc)
+/// 2027-01-15 10:00:00 UTC.
+private let t0 = utc.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 10))!
+
+private func event(_ id: String, start: TimeInterval, minutes: Double = 30, calendar: String = "Work",
+                   title: String = "Example meeting", allDay: Bool = false,
+                   people: [CalendarPerson] = []) -> CalendarEvent {
+    let s = t0.addingTimeInterval(start)
+    return CalendarEvent(id: id, title: title, start: s, end: s.addingTimeInterval(minutes * 60), isAllDay: allDay,
+                         calendar: calendar, attendees: people)
+}
+
+private let look = CalendarAppearance(
+    file: CalendarColors.parse(Data(##"{ "Work": "#78aaff", "Team": "#f4be52" }"##.utf8)).colors,
+    overrides: [CalendarOverride(title: "team@example.com", name: "Team", color: "#f4be52")],
+    own: ["Personal": HexColor(hex: "#34c759")!])
+
+@Suite("Notch meeting colors")
+struct NotchColorTests {
+    @Test("Contrast ratio matches WCAG 2 for black and white")
+    func contrast() {
+        let black = HexColor(hex: "#000")!, white = HexColor(hex: "#fff")!
+        #expect(abs(black.contrast(with: white) - 21) < 0.01)
+        #expect(abs(white.contrast(with: white) - 1) < 0.001)
+    }
+
+    @Test("A readable calendar color is kept unchanged on the calm card")
+    func calmKeepsColor() {
+        let blue = HexColor(hex: "#78aaff")!
+        #expect(MeetingPalette.calendarText(blue, urgency: .calm, on: .card) == blue)
+        #expect(MeetingPalette.calendarText(blue, urgency: .calm, on: .bar) == blue)
+    }
+
+    @Test("Every calendar color reaches the minimum contrast in every state", arguments: [
+        "#78aaff", "#f4be52", "#73e9ac", "#e6b72e", "#d24b3b", "#ffffff", "#000000", "#6c6a63", "#ff9500",
+    ])
+    func everyStateReadable(hex: String) {
+        let c = HexColor(hex: hex)!
+        for u in [MeetingUrgency.calm, .soon, .now] {
+            for s in [MeetingSurface.bar, .card] {
+                let text = MeetingPalette.calendarText(c, urgency: u, on: s)
+                #expect(text.contrast(with: MeetingPalette.background(u, on: s)) >= MeetingPalette.minimumTextContrast,
+                        "\(hex) \(u) \(s)")
+            }
+        }
+    }
+
+    @Test("On amber, a yellow calendar is darkened toward the amber ink, not replaced")
+    func amberKeepsHue() {
+        let yellow = HexColor(hex: "#f4be52")!
+        let text = MeetingPalette.calendarText(yellow, urgency: .soon, on: .card)
+        #expect(text != yellow)
+        #expect(text != MeetingPalette.onAmber)
+        #expect(text.red > text.blue)   // still a yellow-brown, not grey or blue
+    }
+
+    @Test("Urgency sets the background; the calm bar is black and the calm card dark")
+    func backgrounds() {
+        #expect(MeetingPalette.background(.calm, on: .bar) == HexColor(hex: "#000000"))
+        #expect(MeetingPalette.background(.calm, on: .card) == HexColor(hex: "#151517"))
+        #expect(MeetingPalette.background(.soon, on: .bar) == HexColor(hex: "#e6b72e"))
+        #expect(MeetingPalette.background(.now, on: .card) == HexColor(hex: "#d24b3b"))
+    }
+}
+
+@Suite("Notch meeting cards")
+struct NotchCardTests {
+    @Test("Cards: next timed meetings, ended and all-day left out, at most four, calendar order")
+    func selection() {
+        let events = [
+            event("ended", start: -3600),
+            event("allday", start: 0, minutes: 1440, allDay: true),
+            event("c", start: 3 * 3600),
+            event("a", start: 12 * 60),
+            event("live", start: -10 * 60),
+            event("b", start: 2 * 3600),
+            event("d", start: 4 * 3600),
+        ]
+        let cards = NotchMeetings.cards(events: events, now: t0, days: days, appearance: look)
+        #expect(cards.map(\.id) == ["live", "a", "b", "c"])
+    }
+
+    @Test("Each copy of a meeting in two calendars gets its own card with its calendar's name and color")
+    func copies() {
+        let events = [event("w", start: 600, calendar: "Work"), event("t", start: 600, calendar: "team@example.com")]
+        let cards = NotchMeetings.cards(events: events, now: t0, days: days, appearance: look)
+        #expect(cards.map(\.calendarName) == ["Work", "Team"])
+        #expect(cards.map(\.color) == [HexColor(hex: "#78aaff")!, HexColor(hex: "#f4be52")!])
+    }
+
+    @Test("Card urgency, countdown and time line at the agreed thresholds")
+    func urgency() {
+        let e = [event("m", start: 0)]
+        func card(_ secondsBefore: TimeInterval) -> NotchMeetingCard {
+            NotchMeetings.cards(events: e, now: t0.addingTimeInterval(-secondsBefore), days: days, appearance: look)[0]
+        }
+        #expect(card(16 * 60).urgency == .calm)
+        #expect(card(12 * 60).urgency == .soon)
+        #expect(card(12 * 60).timeLine == "10:00 – 10:30 · in 12m")
+        #expect(card(3 * 60).urgency == .now)
+        #expect(card(3 * 60).flashes)
+        #expect(!card(12 * 60).flashes)
+        #expect(card(-4 * 60).countdown == "live")
+        #expect(card(-4 * 60).urgency == .now)
+    }
+
+    @Test("A calendar without a configured color uses its own color, else the fallback blue")
+    func colorFallback() {
+        let events = [event("p", start: 600, calendar: "Personal"), event("x", start: 700, calendar: "Other")]
+        let cards = NotchMeetings.cards(events: events, now: t0, days: days, appearance: look)
+        #expect(cards.map(\.color) == [HexColor(hex: "#34c759")!, .fallback])
+    }
+
+    @Test("People line: three names, then +N; address before the @ when there is no name")
+    func people() {
+        let p = [CalendarPerson(name: "Ana Example"), CalendarPerson(email: "ben@example.com"),
+                 CalendarPerson(name: " "), CalendarPerson(name: "Chloe Test"), CalendarPerson(name: "Dev Placeholder")]
+        #expect(NotchMeetings.peopleLine(p) == "with Ana Example, ben, Chloe Test +1")
+        #expect(NotchMeetings.peopleLine([CalendarPerson(name: "Ana Example")]) == "with Ana Example")
+        #expect(NotchMeetings.peopleLine([]) == nil)
+    }
+}
+
+@Suite("Notch bar")
+struct NotchBarTests {
+    let next = NotchMeetingCard(id: "m1", title: "Design review with a long title", calendarName: "Team calendar long",
+                                color: HexColor(hex: "#78aaff")!, span: "10:00 – 10:30", countdown: "in 3m",
+                                people: nil, urgency: .now)
+
+    @Test("Meeting: short title at the left, calendar name and countdown at the right, urgency and color")
+    func meeting() {
+        let s = NotchBarState.make(dictation: .idle, next: next, showsMeetings: true, message: nil, now: t0)
+        #expect(s.kind == .meeting)
+        #expect(s.left == "Design review w…")
+        #expect(s.right == "Team calend… · in 3m")
+        #expect(s.urgency == .now)
+        #expect(s.calendarColor == HexColor(hex: "#78aaff"))
+        #expect(s.flashes(acknowledged: []))
+        #expect(!s.flashes(acknowledged: ["m1"]))
+    }
+
+    @Test("Recording comes before the meeting, on the black bar, with the elapsed time")
+    func recording() {
+        let s = NotchBarState.make(dictation: .recording(.pt, since: t0.addingTimeInterval(-12)), next: next,
+                                   showsMeetings: true, message: nil, now: t0)
+        #expect(s.kind == .recording)
+        #expect(s.left == "● REC pt")
+        #expect(s.right == "00:12")
+        #expect(s.urgency == .calm)
+        #expect(!s.flashes(acknowledged: []))
+    }
+
+    @Test("Transcribing after the recording stops")
+    func transcribing() {
+        let s = NotchBarState.make(dictation: .transcribing(.en, since: t0), next: nil, showsMeetings: true,
+                                   message: nil, now: t0)
+        #expect(s.kind == .transcribing)
+        #expect(s.left == "dictation en")
+        #expect(s.right == "transcribing…")
+    }
+
+    @Test("Messages and the empty bar")
+    func messages() {
+        #expect(NotchBarState.make(dictation: .idle, next: nil, showsMeetings: true, message: nil, now: t0).left
+                == "no more meetings")
+        let denied = NotchBarState.make(dictation: .idle, next: next, showsMeetings: true, message: "No calendar access", now: t0)
+        #expect(denied.kind == .message && denied.left == "No calendar access" && denied.urgency == .calm)
+        #expect(NotchBarState.make(dictation: .idle, next: nil, showsMeetings: false, message: nil, now: t0).kind == .empty)
+    }
+
+    @Test("Elapsed time format", arguments: [(0.0, "00:00"), (12.0, "00:12"), (75.0, "01:15"), (3723.0, "1:02:03")])
+    func elapsed(seconds: Double, text: String) {
+        #expect(NotchBarState.elapsed(since: t0, now: t0.addingTimeInterval(seconds)) == text)
+    }
+}

@@ -1,61 +1,90 @@
 import AppKit
+import FreeDeskCore
 
-/// The collapsed bar: one solid rounded shape filling its window, with the
-/// meeting title on the left flank and the countdown on the right, positioned
-/// around the notch gap. The window itself is sized to hug this content, so the
-/// bar is snug rather than a fixed wide slab. The camera cutout stays physically
-/// black inside it. Calm is pure black to be seamless with the notch.
+/// The collapsed bar: one solid shape filling its window, with text on both
+/// sides of the notch gap (`NotchBarState`). The window is sized to the text
+/// (`flankWidths`).
+///
+/// - Meeting: at the left a 3-point line in the calendar's color and the
+///   title; at the right the calendar name and the countdown in the
+///   calendar's color. The background is the urgency: black when calm (the
+///   color of the camera housing), amber at 15 minutes or less, red at 5
+///   minutes or less and while live; red flashes (the mock's brightness
+///   step) until the meeting is acknowledged.
+/// - Recording: "● REC pt" and the elapsed time in red on black.
+/// - Transcribing, messages: light text on black.
 final class CollapsedBandView: NSView {
-    var urgency: Urgency = .calm { didSet { needsDisplay = true } }
-    var leftText = "No meetings"
-    var rightText = ""
-    var cornerRadius: CGFloat = 11
+    private(set) var state = NotchBarState(kind: .empty, left: "", right: "")
+    var cornerRadius: CGFloat = 11 { didSet { needsDisplay = true } }
 
     /// Where the notch gap sits inside this view, in local coordinates.
     var gapMinX: CGFloat = 0 { didSet { needsDisplay = true } }
     var gapWidth: CGFloat = 0
 
-    /// When true, the bar fills black regardless of urgency — the app toggles
-    /// this to flash a ≤5-minute meeting red↔black.
-    var flashDark = false { didSet { needsDisplay = true } }
+    /// The bright step of the ≤5-minute flash.
+    var flashBright = false { didSet { if flashBright != oldValue { needsDisplay = true } } }
 
-    /// Padding between text and the notch / outer edge — the app uses this to
-    /// size the window to the text.
+    /// Padding between text and the notch / outer edge.
     static let textPad: CGFloat = 14
+    /// The calendar-color line before the title, and the space after it.
+    static let lineWidth: CGFloat = 3
+    static let lineGap: CGFloat = 7
+    static let font = Theme.mono(11)
+    static let boldFont = Theme.mono(11, .semibold)
 
     override var isFlipped: Bool { false }
 
-    func apply(_ state: BandState) {
-        leftText = state.left
-        rightText = state.right
-        urgency = state.urgency
+    func apply(_ state: NotchBarState) {
+        guard state != self.state else { return }
+        self.state = state
         needsDisplay = true
     }
 
+    /// The widths of the left and right sides for `state`, the padding
+    /// included.
+    static func flankWidths(_ state: NotchBarState, minimum: CGFloat = 40) -> (left: CGFloat, right: CGFloat) {
+        let f = state.kind == .recording ? boldFont : font
+        var left = width(state.left, f)
+        if state.kind == .meeting { left += lineWidth + lineGap }
+        return (max(minimum, ceil(left) + textPad * 2), max(minimum, ceil(width(state.right, f)) + textPad * 2))
+    }
+
+    private static func width(_ s: String, _ f: NSFont) -> CGFloat {
+        (s as NSString).size(withAttributes: [.font: f]).width
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        (flashDark ? NSColor.black : urgency.flankColor).setFill()
+        let u = state.urgency
+        var fill = MeetingColors.background(u, on: .bar)
+        if flashBright && state.flashes(acknowledged: []) { fill = CalendarStyle.flashed(fill) }
+        fill.setFill()
         bottomRounded(bounds, radius: cornerRadius).fill()
 
-        // Calm is black; give it a thin colored edge (blue) so it isn't a dead
-        // slab. Only when collapsed (cornerRadius > 0); when expanded it flows
-        // into the panel and an outline would cut across the middle.
-        if urgency == .calm && cornerRadius > 0 {
-            let stroke = bottomRounded(bounds.insetBy(dx: 1, dy: 1), radius: max(1, cornerRadius - 1))
-            stroke.lineWidth = 1.5
-            urgency.borderColor.setStroke()
-            stroke.stroke()
+        let ink: NSColor, accent: NSColor, f: NSFont
+        switch state.kind {
+        case .recording:
+            (ink, accent, f) = (MeetingColors.recording, MeetingColors.recording, Self.boldFont)
+        case .meeting:
+            let c = state.calendarColor ?? .fallback
+            (ink, accent, f) = (MeetingColors.ink(u), MeetingColors.calendarText(c, u, on: .bar), Self.font)
+        case .transcribing, .message, .empty:
+            (ink, accent, f) = (MeetingColors.ink(.calm), CalendarStyle.muted, Self.font)
         }
 
         let h = bounds.height
-        let font = NSFont(name: "JetBrains Mono", size: 11)
-            ?? .monospacedSystemFont(ofSize: 11, weight: .medium)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: urgency.inkColor]
-
-        let l = NSAttributedString(string: leftText, attributes: attrs)
+        let l = NSAttributedString(string: state.left, attributes: [.font: f, .foregroundColor: ink])
         let ls = l.size()
-        l.draw(at: NSPoint(x: gapMinX - Self.textPad - ls.width, y: h / 2 - ls.height / 2))
+        let lx = gapMinX - Self.textPad - ls.width
+        l.draw(at: NSPoint(x: lx, y: h / 2 - ls.height / 2))
+        if state.kind == .meeting, let c = state.calendarColor {
+            // The line keeps the calendar's own color in every state.
+            MeetingColors.ns(c).setFill()
+            let lineH: CGFloat = 16
+            NSBezierPath(roundedRect: NSRect(x: lx - Self.lineGap - Self.lineWidth, y: h / 2 - lineH / 2,
+                                             width: Self.lineWidth, height: lineH), xRadius: 1.5, yRadius: 1.5).fill()
+        }
 
-        let r = NSAttributedString(string: rightText, attributes: attrs)
+        let r = NSAttributedString(string: state.right, attributes: [.font: f, .foregroundColor: accent])
         let rs = r.size()
         r.draw(at: NSPoint(x: gapMinX + gapWidth + Self.textPad, y: h / 2 - rs.height / 2))
     }
