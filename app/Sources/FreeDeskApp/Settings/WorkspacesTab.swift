@@ -16,20 +16,10 @@ struct WorkspacesTab: View {
             }
             ForEach(model.issues("workspaces"), id: \.self) { FieldMessage(text: $0.message) }
             HStack {
-                Button("Add workspace") { addWorkspace() }.buttonStyle(FDButtonStyle())
+                Button("Add workspace") { model.addWorkspace() }.buttonStyle(FDButtonStyle())
             }
             Note(text: "Names, shortcuts, apps and widgets can be changed here or in config.json; each change appears in the other at once. The id stays the same when the name changes: saved layouts refer to it.")
         }
-    }
-
-    private func addWorkspace() {
-        let ids = Set(model.draft.workspaces.map(\.id))
-        var n = model.draft.workspaces.count + 1
-        while ids.contains("workspace-\(n)") { n += 1 }
-        let used = Set(model.draft.workspaces.compactMap { try? Hotkey.parse($0.shortcut) })
-        let shortcut = (1...9).map { "cmd+opt+\($0)" }.first { (try? Hotkey.parse($0)).map { !used.contains($0) } ?? false } ?? ""
-        model.draft.workspaces.append(Workspace(id: "workspace-\(n)", name: "Workspace \(n)", shortcut: shortcut,
-                                                apps: ["com.apple.finder"], widgets: ["workspace"]))
     }
 }
 
@@ -50,8 +40,8 @@ private struct WorkspaceCard: View {
                 IconButton(symbol: "arrow.up", help: "Move up") { move(-1) }.disabled(index == 0)
                 IconButton(symbol: "arrow.down", help: "Move down") { move(1) }
                     .disabled(index == model.draft.workspaces.count - 1)
-                IconButton(symbol: "trash", help: "Remove this workspace", destructive: true) {
-                    model.draft.workspaces.remove(at: index)
+                IconButton(symbol: "trash", help: "Remove this workspace and its saved layout", destructive: true) {
+                    model.removeWorkspace(at: index)
                 }
                 .disabled(model.draft.workspaces.count <= 1)
             }

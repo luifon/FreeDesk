@@ -61,6 +61,9 @@ final class SettingsModel: ObservableObject {
     private var saving = false
     private var saveWork: DispatchWorkItem?
     private var subscription: AnyCancellable?
+    /// Workspaces removed in `draft`; their saved layouts are deleted after
+    /// the removal is written.
+    private var removedWorkspaces: Set<String> = []
 
     init(app: AppConfig) {
         self.app = app
@@ -120,6 +123,7 @@ final class SettingsModel: ObservableObject {
             base = draft
             draftIssues = []
             lastSaved = Date()
+            retireRemovedLayouts()
         case .merged(let merged):
             applyingFile = true
             draft = merged
@@ -128,6 +132,7 @@ final class SettingsModel: ObservableObject {
             draftIssues = []
             lastSaved = Date()
             lastReload = Date()
+            retireRemovedLayouts()
         case .invalid(let issues):
             draftIssues = issues
         case .conflict(let paths):
@@ -164,6 +169,7 @@ final class SettingsModel: ObservableObject {
         applyingFile = false
         base = app.active
         draftIssues = []
+        removedWorkspaces = []
     }
 
     private func storeChanged(_ state: AppConfig.ConfigState, _ origin: AppConfig.Origin) {
@@ -195,6 +201,39 @@ final class SettingsModel: ObservableObject {
         base = state.active
         lastReload = Date()
         if sink.issues.isEmpty { scheduleSave() } else { draftIssues = sink.issues }
+    }
+
+    // MARK: Workspaces
+
+    /// Adds a workspace with an id that no workspace and no saved layout uses.
+    func addWorkspace() {
+        let id = ConfigIds.newWorkspaceId(config: draft, layouts: app.layouts.active)
+        let used = Set(draft.workspaces.compactMap { try? Hotkey.parse($0.shortcut) })
+        let shortcut = (1...9).map { "cmd+opt+\($0)" }
+            .first { (try? Hotkey.parse($0)).map { !used.contains($0) } ?? false } ?? ""
+        var n = draft.workspaces.count + 1
+        let names = Set(draft.workspaces.map { $0.name.lowercased() })
+        while names.contains("workspace \(n)") { n += 1 }
+        draft.workspaces.append(Workspace(id: id, name: "Workspace \(n)", shortcut: shortcut,
+                                          apps: ["com.apple.finder"], widgets: ["workspace"]))
+    }
+
+    /// Removes a workspace. Its saved layout is deleted after the removal is
+    /// written, so a later workspace can never show it.
+    func removeWorkspace(at index: Int) {
+        guard draft.workspaces.indices.contains(index) else { return }
+        removedWorkspaces.insert(draft.workspaces[index].id)
+        draft.workspaces.remove(at: index)
+    }
+
+    private func retireRemovedLayouts() {
+        let gone = removedWorkspaces.filter { id in !base.workspaces.contains { $0.id == id } }
+        removedWorkspaces.subtract(gone)
+        let layouts = app.layouts.active
+        guard gone.contains(where: { layouts.layout(for: $0) != nil }) else { return }
+        var updated = layouts
+        for id in gone { updated.remove(workspace: id) }
+        saveLayouts(updated, base: layouts)
     }
 
     // MARK: Layouts
