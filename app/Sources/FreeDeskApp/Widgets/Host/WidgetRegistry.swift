@@ -1,0 +1,65 @@
+import AppKit
+import Combine
+import FreeDeskCore
+
+/// A widget whose data FreeDesk reads itself (the W parts), as opposed to a
+/// file-fed widget (`widgets.custom`). The widget host asks the registry for
+/// it by id when a workspace's `widgets` list or `dock.appWidgets` names it.
+@MainActor
+protocol BuiltInWidgetProvider: AnyObject {
+    var id: String { get }
+    /// The active configuration, at start and after every change. `mock` is
+    /// true with `FREEDESK_MOCK=1` (synthetic data only).
+    func configure(_ config: FreeDeskConfig, mock: Bool)
+    /// Draws the Dock tile.
+    var tileFace: TileFace { get }
+    /// Publishes when the tile must be drawn again (content or width).
+    var tileChanged: AnyPublisher<Void, Never> { get }
+    /// The content of a panel that is opening.
+    func makePanel() -> WidgetPanelSource
+}
+
+/// The drawing of a built-in widget's tile. `WidgetTileView` keeps the
+/// click, hover and open-panel handling and calls the face to draw.
+@MainActor
+protocol TileFace: AnyObject {
+    var tileWidth: CGFloat { get }
+    var toolTip: String? { get }
+    /// Draws the whole tile (background, border, content) in `bounds`.
+    func drawTile(in bounds: NSRect, hovering: Bool, open: Bool)
+}
+
+/// What a panel above a Dock tile shows. `WidgetPanelBinder` is the source
+/// of file-fed widgets; built-in widgets give their own.
+@MainActor
+protocol WidgetPanelSource: AnyObject {
+    var widgetId: String { get }
+    var view: NSView & WidgetPanelContent { get }
+    var title: String { get }
+    var headerRight: String? { get }
+    /// A fixed panel size from the approved mock; `nil` sizes the panel to
+    /// its content.
+    var fixedSize: NSSize? { get }
+    /// The content draws its own header row; the panel then draws only its
+    /// background and border.
+    var drawsOwnHeader: Bool { get }
+    var onViewReplaced: (() -> Void)? { get set }
+    var onOpenedURL: (() -> Void)? { get set }
+    var onFreeTextEditing: ((Bool) -> Void)? { get set }
+    var surfaceFrame: () -> NSRect { get set }
+    func refresh()
+    func endReasonMode()
+}
+
+extension WidgetPanelBinder: WidgetPanelSource {
+    var fixedSize: NSSize? { nil }
+    var drawsOwnHeader: Bool { false }
+}
+
+/// The built-in widgets. Each W part adds one line.
+@MainActor
+enum WidgetRegistry {
+    static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [:]
+
+    static func has(_ id: String) -> Bool { factories[id] != nil }
+}

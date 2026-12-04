@@ -140,10 +140,14 @@ protocol WidgetPanelContent: NSView {
     func preferredHeight(width: CGFloat) -> CGFloat
     /// A click landed on the surrounding panel, outside this view.
     func surroundingClicked()
+    /// Esc: returns true when the content used it (for example to close a
+    /// details box); the panel closes otherwise.
+    func handleCancel() -> Bool
 }
 
 extension WidgetPanelContent {
     func surroundingClicked() {}
+    func handleCancel() -> Bool { false }
 }
 
 /// Colors of the approved mock that the notch did not use before the Dock

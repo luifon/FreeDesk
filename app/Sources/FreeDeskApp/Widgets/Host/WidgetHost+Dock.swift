@@ -3,8 +3,9 @@ import FreeDeskCore
 
 /// The widget host fills the Dock's widget slots (`DockWidgetSlots`, P3):
 /// one tile per file-fed widget id in the workspace's `widgets` list and per
-/// app in `dock.appWidgets`. Built-in widget ids (W parts) are not handled
-/// here yet; the Dock shows its placeholder for them.
+/// app in `dock.appWidgets`, for file-fed widgets and for the built-in
+/// widgets in `WidgetRegistry`. The Dock shows its placeholder for an id
+/// that neither knows.
 extension WidgetHost: DockWidgetTileProvider {
     func dockTile(for widgetId: String, context: DockTileContext) -> NSView? {
         guard servesDock(widgetId) else { return nil }

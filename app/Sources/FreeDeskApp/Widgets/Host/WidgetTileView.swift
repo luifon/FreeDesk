@@ -44,6 +44,8 @@ final class WidgetTileView: NSView {
     var isOpen = false { didSet { if isOpen != oldValue { needsDisplay = true } } }
     /// The app of an app tile is running (a dot under the tile).
     var isAppRunning = false { didSet { if isAppRunning != oldValue { needsDisplay = true } } }
+    /// A built-in widget draws the tile itself; `content` is not used then.
+    var face: TileFace? { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
 
     var onClick: ((WidgetTileView) -> Void)?
     /// A right click (the Dock shows the app's menu on an app tile).
@@ -76,6 +78,7 @@ final class WidgetTileView: NSView {
 
     /// The width of the tile for its content.
     var preferredWidth: CGFloat {
+        if let face { return face.tileWidth }
         switch content {
         case .text(let label, let value, _):
             return textWidth(label: label, value: value)
@@ -102,6 +105,11 @@ final class WidgetTileView: NSView {
     // MARK: Draw
 
     override func draw(_ dirtyRect: NSRect) {
+        if let face {
+            face.drawTile(in: bounds, hovering: hovering, open: isOpen)
+            drawRunningDot()
+            return
+        }
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
         Theme.surface.setFill(); path.fill()
@@ -120,6 +128,10 @@ final class WidgetTileView: NSView {
             drawIcon(glyph: glyph, label: label, color: PanelDrawing.color(level))
         }
 
+        drawRunningDot()
+    }
+
+    private func drawRunningDot() {
         if isAppRunning {
             Theme.muted.setFill()
             NSBezierPath(ovalIn: NSRect(x: bounds.midX - 2, y: 1, width: 4, height: 4)).fill()

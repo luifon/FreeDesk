@@ -25,6 +25,12 @@ final class WidgetHost {
     /// Called when a tile's width changes (the Dock lays its row out again).
     var onTileWidthChanged: (() -> Void)?
 
+    /// Built-in widgets (`WidgetRegistry`), made when a tile first asks for
+    /// one, and their subscriptions.
+    private var builtIns: [String: BuiltInWidgetProvider] = [:]
+    private var builtInSubscriptions: [String: AnyCancellable] = [:]
+    private var builtInConfig: (config: FreeDeskConfig, mock: Bool)?
+
     init(library: WidgetLibrary) {
         self.library = library
         subscription = library.changes.sink { [weak self] id in
@@ -36,6 +42,31 @@ final class WidgetHost {
                 MainActor.assumeIsolated { self?.updateRunningDots() }
             })
         }
+    }
+
+    /// Gives the configuration to every built-in widget, now and to the ones
+    /// made later.
+    func configureBuiltIns(_ config: FreeDeskConfig, mock: Bool) {
+        builtInConfig = (config, mock)
+        for w in builtIns.values { w.configure(config, mock: mock) }
+    }
+
+    /// The built-in widget with `id`, made on first use; `nil` when no W
+    /// part registered it.
+    func builtIn(_ id: String) -> BuiltInWidgetProvider? {
+        if let w = builtIns[id] { return w }
+        guard let make = WidgetRegistry.factories[id] else { return nil }
+        let w = make()
+        if let c = builtInConfig { w.configure(c.config, mock: c.mock) }
+        builtIns[id] = w
+        builtInSubscriptions[id] = w.tileChanged.sink { [weak self] in
+            MainActor.assumeIsolated { self?.builtInChanged(id) }
+        }
+        return w
+    }
+
+    private func builtInChanged(_ id: String) {
+        for t in liveTiles where t.widgetId == id { update(t) }
     }
 
     /// A tile for `widgetId`. `appBundleId` makes it an app tile: a double
@@ -57,6 +88,7 @@ final class WidgetHost {
         }
         tiles[ObjectIdentifier(t)] = WeakTile(view: t)
         activators[ObjectIdentifier(t)] = activate
+        t.face = builtIn(widgetId)?.tileFace
         update(t)
         t.setFrameSize(NSSize(width: t.preferredWidth, height: WidgetTileView.height))
         return t
@@ -75,9 +107,9 @@ final class WidgetHost {
     }
 
     /// True for a configured file-fed widget whose surfaces include the
-    /// Dock.
+    /// Dock, and for a registered built-in widget.
     func servesDock(_ widgetId: String) -> Bool {
-        library.widget(widgetId)?.surfaces.contains(.dock) == true
+        library.widget(widgetId)?.surfaces.contains(.dock) == true || WidgetRegistry.has(widgetId)
     }
 
     /// The Dock removed `tile` from its row.
@@ -94,6 +126,23 @@ final class WidgetHost {
     }
 
     private func update(_ t: WidgetTileView) {
+        if let face = t.face {
+            t.toolTip = face.toolTip
+            t.needsDisplay = true
+        } else {
+            updateFileTile(t)
+        }
+        if let bundle = t.appBundleId {
+            t.isAppRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
+        }
+        t.isOpen = machine.openTile == key(t)
+        if abs(t.frame.width - t.preferredWidth) > 0.5 {
+            t.setFrameSize(NSSize(width: t.preferredWidth, height: WidgetTileView.height))
+            onTileWidthChanged?()
+        }
+    }
+
+    private func updateFileTile(_ t: WidgetTileView) {
         let state = library.states[t.widgetId]
         t.content = TileContent.of(state, widgetId: t.widgetId)
         if let d = state?.document, WidgetFreshness.isStale(d, now: Date()), let asOf = d.asOf {
@@ -108,14 +157,6 @@ final class WidgetHost {
         } else {
             t.toolTip = nil
         }
-        if let bundle = t.appBundleId {
-            t.isAppRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
-        }
-        t.isOpen = machine.openTile == key(t)
-        if abs(t.frame.width - t.preferredWidth) > 0.5 {
-            t.setFrameSize(NSSize(width: t.preferredWidth, height: WidgetTileView.height))
-            onTileWidthChanged?()
-        }
     }
 
     private func updateRunningDots() {
@@ -123,8 +164,8 @@ final class WidgetHost {
     }
 
     private func widgetChanged(_ id: String) {
-        for t in liveTiles where t.widgetId == id { update(t) }
-        if let p = panel, p.binder.widgetId == id { p.refresh() }
+        for t in liveTiles where t.widgetId == id && t.face == nil { update(t) }
+        if let p = panel, p.binder.widgetId == id, !WidgetRegistry.has(id) { p.refresh() }
     }
 
     // MARK: Clicks
@@ -151,8 +192,9 @@ final class WidgetHost {
 
     private func openPanel(for tile: WidgetTileView) {
         closePanel(notifyMachine: false)
-        let binder = WidgetPanelBinder(widgetId: tile.widgetId, surface: .dock, library: library)
-        let p = WidgetPanelWindow(binder: binder, anchor: tile)
+        let source: WidgetPanelSource = builtIn(tile.widgetId)?.makePanel()
+            ?? WidgetPanelBinder(widgetId: tile.widgetId, surface: .dock, library: library)
+        let p = WidgetPanelWindow(binder: source, anchor: tile)
         p.onClose = { [weak self] in self?.panelClosedFromOutside() }
         panel = p
         p.show()
@@ -199,7 +241,7 @@ final class WidgetHost {
 /// header text), the content view below it.
 @MainActor
 final class WidgetPanelWindow: NSPanel {
-    let binder: WidgetPanelBinder
+    let binder: WidgetPanelSource
     weak var anchor: WidgetTileView?
     var onClose: (() -> Void)?
 
@@ -220,7 +262,7 @@ final class WidgetPanelWindow: NSPanel {
     static let maxHeight: CGFloat = 560
     static let gapAboveDock: CGFloat = 12
 
-    init(binder: WidgetPanelBinder, anchor: WidgetTileView) {
+    init(binder: WidgetPanelSource, anchor: WidgetTileView) {
         self.binder = binder
         self.anchor = anchor
         super.init(contentRect: NSRect(x: 0, y: 0, width: 360, height: 200),
@@ -247,6 +289,7 @@ final class WidgetPanelWindow: NSPanel {
     /// Esc when the panel is the key window.
     override func cancelOperation(_ sender: Any?) {
         guard !editingFreeText else { return }
+        if binder.view.handleCancel() { return }
         dismissFromInside()
     }
 
@@ -290,9 +333,15 @@ final class WidgetPanelWindow: NSPanel {
     func layoutPanel() {
         chrome.title = binder.title
         chrome.headerRight = binder.headerRight
-        let w = Self.width(for: binder.view)
-        let bodyW = w - PanelChromeView.padX * 2
-        let wanted = PanelDrawing.dockHeaderHeight + PanelChromeView.padTop + binder.view.preferredHeight(width: bodyW) + PanelChromeView.padBottom
+        chrome.drawsHeader = !binder.drawsOwnHeader
+        let w: CGFloat, wanted: CGFloat
+        if let size = binder.fixedSize {
+            (w, wanted) = (size.width, size.height)
+        } else {
+            w = Self.width(for: binder.view)
+            let bodyW = w - PanelChromeView.padX * 2
+            wanted = PanelDrawing.dockHeaderHeight + PanelChromeView.padTop + binder.view.preferredHeight(width: bodyW) + PanelChromeView.padBottom
+        }
         guard let anchor, let tileWindow = anchor.window else {
             freedeskLog("widgets: panel \(binder.widgetId): its tile is not in a window")
             return
@@ -301,7 +350,7 @@ final class WidgetPanelWindow: NSPanel {
         let screen = tileWindow.screen ?? NSScreen.main
         let visible = screen?.frame ?? tileRect
         let bottom = max(tileWindow.frame.maxY, tileRect.maxY) + Self.gapAboveDock
-        let h = min(max(120, wanted), Self.maxHeight, visible.maxY - bottom - 40)
+        let h = min(max(120, wanted), binder.fixedSize?.height ?? Self.maxHeight, visible.maxY - bottom - 40)
         var x = tileRect.midX - w / 2
         x = max(visible.minX + 8, min(visible.maxX - w - 8, x))
         let frame = NSRect(x: x, y: bottom, width: w, height: h)
@@ -334,6 +383,7 @@ final class WidgetPanelWindow: NSPanel {
         if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, event.keyCode == 53, !self.editingFreeText else { return event }
+                if self.binder.view.handleCancel() { return nil }
                 self.dismissFromInside()
                 return nil
             }
@@ -411,6 +461,9 @@ final class PanelChromeView: NSView {
 
     var title = "" { didSet { needsDisplay = true } }
     var headerRight: String? { didSet { needsDisplay = true } }
+    /// False when the content draws its own header (it then fills the
+    /// panel inside the border).
+    var drawsHeader = true { didSet { if drawsHeader != oldValue { needsLayout = true; needsDisplay = true } } }
     private weak var content: NSView?
 
     override var isFlipped: Bool { false }
@@ -425,6 +478,10 @@ final class PanelChromeView: NSView {
 
     override func layout() {
         super.layout()
+        guard drawsHeader else {
+            content?.frame = bounds.insetBy(dx: 1, dy: 1)
+            return
+        }
         content?.frame = NSRect(x: Self.padX, y: Self.padBottom, width: bounds.width - Self.padX * 2,
                                 height: bounds.height - PanelDrawing.dockHeaderHeight - Self.padTop - Self.padBottom)
     }
@@ -435,6 +492,6 @@ final class PanelChromeView: NSView {
         Theme.bg.setFill(); path.fill()
         path.lineWidth = 1
         Theme.border2.setStroke(); path.stroke()
-        PanelDrawing.dockHeader(title, right: headerRight, in: bounds)
+        if drawsHeader { PanelDrawing.dockHeader(title, right: headerRight, in: bounds) }
     }
 }
