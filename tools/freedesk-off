@@ -44,6 +44,98 @@ LOG_DIR="$HOME/Library/Logs/FreeDesk"
 # 5 a value did not read back, 6 the Dock did not restart, 7 the backup
 # could not be deleted after a checked restore.
 # ---------------------------------------------------------------------------
+# --- Restarting the macOS Dock -------------------------------------------
+# Same rules as LaunchdDockRestarter in FreeDesk (DockRestart.swift):
+# a running Dock is stopped only by launchd's own restart (kickstart -k),
+# only when `launchctl print` lists the job; when launchd refuses and the
+# old Dock still runs, it is kept and the restart fails; a restart counts
+# only when a new Dock still runs 2 s later; when no Dock runs, start it
+# with launchctl kickstart, then launchctl bootstrap, then open -a Dock.
+# FREEDESK_TEST_DOCK_RESTART=refuse|no-service|stop-and-refuse|no-dock
+# simulates launchctl failures for live checks (see DockRestart.swift).
+DOCK_SERVICE="gui/$(id -u)/com.apple.Dock.agent"
+DOCK_PLIST=/System/Library/LaunchAgents/com.apple.Dock.plist
+TEST_DOCK="${FREEDESK_TEST_DOCK_RESTART:-}"
+
+DOCK_OPEN_RAN=0
+dock_pid() {
+  if [ "$TEST_DOCK" = no-dock ] && [ "$DOCK_OPEN_RAN" = 0 ]; then return 0; fi
+  pgrep -x -U "$(id -u)" Dock | head -1 || true
+}
+
+# launchctl with the test switch applied.
+dock_launchctl() {
+  case "$TEST_DOCK:$1:${2:-}" in
+    refuse:kickstart:-k) echo "simulated failure (FREEDESK_TEST_DOCK_RESTART=refuse)"; return 1 ;;
+    no-service:print:*) echo "simulated: could not find service"; return 113 ;;
+    stop-and-refuse:kickstart:-k) killall Dock 2>/dev/null; echo "simulated failure"; return 1 ;;
+    stop-and-refuse:kickstart:*|stop-and-refuse:bootstrap:*) echo "simulated failure"; return 1 ;;
+    no-dock:kickstart:*|no-dock:bootstrap:*) echo "simulated failure (FREEDESK_TEST_DOCK_RESTART=no-dock)"; return 1 ;;
+  esac
+  launchctl "$@" 2>&1
+}
+
+# True when process $1 still is the Dock after 2 seconds.
+dock_stays() { sleep 2; kill -0 "$1" 2>/dev/null && [ "$(dock_pid)" = "$1" ]; }
+
+# Prints the id of a Dock process other than $1, waiting up to 5 seconds.
+wait_new_dock() {
+  local pid
+  for _ in $(seq 1 50); do
+    pid="$(dock_pid)"
+    if [ -n "$pid" ] && [ "$pid" != "${1:-}" ]; then echo "$pid"; return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# Starts the Dock when none runs; $1 says why. Fails when every way failed.
+start_dock() {
+  local pid out errors="$1"
+  pid="$(dock_pid)"
+  if [ -n "$pid" ] && dock_stays "$pid"; then return 0; fi
+  out="$(dock_launchctl kickstart "$DOCK_SERVICE")"
+  if pid="$(wait_new_dock)" && dock_stays "$pid"; then echo "macOS Dock: started with launchctl kickstart (pid $pid)"; return 0; fi
+  errors="$errors; launchctl kickstart: ${out:-no Dock kept running}"
+  out="$(dock_launchctl bootstrap "gui/$(id -u)" "$DOCK_PLIST")"
+  if pid="$(wait_new_dock)" && dock_stays "$pid"; then echo "macOS Dock: started with launchctl bootstrap (pid $pid)"; return 0; fi
+  errors="$errors; launchctl bootstrap: ${out:-no Dock kept running}"
+  DOCK_OPEN_RAN=1
+  out="$(open -a Dock 2>&1)"
+  if pid="$(wait_new_dock)" && dock_stays "$pid"; then echo "macOS Dock: started with open -a Dock (pid $pid)"; return 0; fi
+  errors="$errors; open -a Dock: ${out:-no Dock kept running}"
+  echo "error: NO DOCK PROCESS RUNS and it could not be started: $errors" >&2
+  return 1
+}
+
+restart_dock() {
+  local before pid out
+  before="$(dock_pid)"
+  if ! out="$(dock_launchctl print "$DOCK_SERVICE")"; then
+    if [ -n "$before" ]; then
+      echo "error: launchctl print $DOCK_SERVICE failed ($(echo "$out" | head -1)); the running Dock (pid $before) was not stopped" >&2
+      return 1
+    fi
+    start_dock "launchctl print failed and no Dock process runs"
+    return $?
+  fi
+  if ! out="$(dock_launchctl kickstart -k "$DOCK_SERVICE")"; then
+    pid="$(dock_pid)"
+    if [ -n "$pid" ] && dock_stays "$pid"; then
+      if [ "$pid" != "$before" ]; then
+        echo "macOS Dock: launchctl kickstart -k failed ($(echo "$out" | head -1)), but a new Dock process runs (pid $pid)"
+        return 0
+      fi
+      echo "error: launchctl kickstart -k failed ($(echo "$out" | head -1)); the running Dock (pid $pid) was kept and has not read the restored settings" >&2
+      return 1
+    fi
+    start_dock "launchctl kickstart -k failed ($(echo "$out" | head -1)) and no Dock process runs"
+    return $?
+  fi
+  if pid="$(wait_new_dock "$before")" && dock_stays "$pid"; then return 0; fi
+  start_dock "no new Dock process kept running after launchctl kickstart -k"
+}
+
 restore_locked() {
   if [ ! -f "$BACKUP" ]; then
     local delay
@@ -151,25 +243,8 @@ restore_locked() {
     echo "test domain $DOCK_DOMAIN: settings restored and checked; no Dock restart"
     return 0
   fi
-  # launchd restarts the Dock (kickstart -k). killall alone can leave the
-  # Mac without a Dock: after many restarts the Dock exits with status 1
-  # and launchd does not start it again. killall only when launchd does
-  # not know the job; a plain kickstart when no new Dock appears in 3 s.
-  local service="gui/$(id -u)/com.apple.Dock.agent"
-  before="$(pgrep -x -U "$(id -u)" Dock | head -1 || true)"
-  if ! launchctl kickstart -k "$service" 2>/dev/null; then
-    killall Dock 2>/dev/null
-    case $? in 0|1) ;; *) echo "error: launchctl kickstart and killall Dock failed" >&2; return 6 ;; esac
-  fi
-  for i in $(seq 1 100); do
-    after="$(pgrep -x -U "$(id -u)" Dock | head -1 || true)"
-    [ -n "$after" ] && [ "$after" != "$before" ] && break
-    [ "$i" = 30 ] && launchctl kickstart "$service" 2>/dev/null
-    sleep 0.1
-  done
-  if [ -z "$after" ] || [ "$after" = "$before" ]; then
-    echo "error: no new Dock process within 10 seconds" >&2; return 6
-  fi
+  restart_dock || return 6
+  after="$(dock_pid)"
 
   rm -f "$BACKUP"
   if [ -e "$BACKUP" ]; then
@@ -179,6 +254,12 @@ restore_locked() {
   echo "macOS Dock: settings restored from the backup and checked; Dock restarted (pid $after)"
   return 0
 }
+
+# Restarts the macOS Dock only, with the rules above (for checks).
+if [ "${1:-}" = "--restart-dock" ]; then
+  if restart_dock; then echo "macOS Dock: restarted (pid $(dock_pid))"; exit 0; fi
+  exit 6
+fi
 
 if [ "${1:-}" = "--restore-locked" ]; then
   restore_locked

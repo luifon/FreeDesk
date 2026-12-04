@@ -20,11 +20,11 @@ extension WidgetHost: DockWidgetTileProvider {
         return t
     }
 
-    /// Starts filling the Dock's slots. When a placed tile's width changes,
-    /// the Dock asks for its tiles again (the slot API has no relayout that
-    /// keeps the views).
+    /// Starts filling the Dock's slots. When a placed tile's width changes
+    /// (the host resizes the tile view itself), the Dock lays its row out
+    /// again and keeps the tile views.
     func attachToDock() {
-        onTileWidthChanged = { NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil) }
+        onTileWidthChanged = { NotificationCenter.default.post(name: DockWidgetSlots.tileWidthsChanged, object: nil) }
         DockWidgetSlots.provider = self
     }
 }

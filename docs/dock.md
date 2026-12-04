@@ -84,10 +84,15 @@ and `right`), and a close and a minimize button (red and yellow; they show
 their symbol under the pointer). A click on a card brings that window
 forward: it is restored when minimized, made the app's main window, raised,
 and the app activated (through `AXFrontmost` when macOS refuses the
-activation). The panel closes 250 ms after the pointer leaves both the item
-and the panel, on any click in the Dock, when the Dock scrolls sideways and
-when the Dock hides. After a click on an item, its preview opens again only
-when the pointer leaves the item and comes back. More cards than the display
+activation). A click on the item of an app with several windows opens the
+panel at once, or keeps it open, instead of bringing every window forward;
+for an app with one window or none, the click brings the app forward and
+closes the panel. The panel closes 250 ms after the pointer leaves both the
+item and the panel, on any other click in FreeDesk, when the Dock that holds
+the item scrolls sideways, and when that Dock hides (full screen, auto-hide)
+or its display goes away; a Dock on another display does not close it. After
+a click that brought an app forward, its preview opens again only when the
+pointer leaves the item and comes back. More cards than the display
 holds: the cards become smaller (down to 110 points) and the row then
 scrolls sideways.
 
@@ -97,23 +102,35 @@ scrolls sideways.
   window (`CGWindowListCopyWindowInfo`) by the window id from the private
   `_AXUIElementGetWindow` (declared in `app/Sources/FreeDeskPrivateApi`,
   copied from AeroSpace with its MIT notice), or by frame and title when that
-  call fails. Accessibility lists only windows of the current macOS Space
-  and minimized windows, so windows on other Spaces are not shown. Without
-  Accessibility (or when the app does not answer within 0.3 s), the cards
-  come from the window server's on-screen windows only, without close,
-  minimize or window choice; a click activates the app.
+  call fails; ids that a window names exactly are reserved before that
+  fallback, so two windows snapped to the same frame never share an image.
+  Accessibility lists only windows of the current macOS Space and minimized
+  windows, so windows on other Spaces are not shown. Each accessibility call
+  waits at most 0.3 s and one listing at most 1 s in total; an app that
+  does not answer in time (or no Accessibility permission) gives the cards
+  from the window server's on-screen windows only, without close, minimize
+  or window choice; a click activates the app. Card actions run on their own
+  queue, so a slow listing does not delay them.
 - **Images.** ScreenCaptureKit (`SCScreenshotManager.captureImage` with
   `SCContentFilter(desktopIndependentWindow:)`), at the card's size times
-  the display scale. FreeDesk captures only when a panel opens, only windows
-  that are on screen, and only when its stored image is older than 2
-  seconds; nothing captures continuously. Images not shown for 2 minutes
+  the display scale. FreeDesk captures only when a panel opens (and for
+  cards that scroll into view), only the cards inside the panel's visible
+  width, only windows that are on screen, only when the stored image is
+  older than 2 seconds, and at most 4 at a time; nothing captures
+  continuously. One batch runs at a time: opening another item or closing
+  the panel cancels it, and a cancelled or older batch stores nothing. Images not shown for 2 minutes
   are removed, at most 40 are kept. A minimized window cannot be captured:
   its card shows the last image FreeDesk captured before it was minimized
   (kept while the window exists), and its display line says `minimized`.
-- **Screen Recording.** Without it FreeDesk does not call ScreenCaptureKit
-  (that would make macOS ask on every hover); the cards show titles from
+- **Screen Recording.** Read on every opening. Without it FreeDesk does not
+  call ScreenCaptureKit (that would make macOS ask on every hover), shows no
+  stored image and deletes the stored images; a capture that finishes after
+  the permission went away is dropped. The cards show titles from
   Accessibility, and the panel says "Screen Recording is needed for images";
-  a click on that line opens the Privacy & Security pane. macOS shows a
+  a click on that line opens the Privacy & Security pane. When macOS refuses
+  a capture although the permission reads as granted, images stay off for
+  60 seconds and are then tried again; images return as soon as the
+  permission does. macOS shows a
   periodic "continue to allow" confirmation to apps that capture the
   screen; FreeDesk cannot turn it off.
 - **Workspaces.** `WindowPreviewSources.workspaces` (set by the workspaces
@@ -161,12 +178,33 @@ Dock's clicks, menus or quit handling. Needs Accessibility.
 
 While FreeDesk runs, the macOS Dock is hidden: FreeDesk sets
 `com.apple.dock` `autohide = true` and `autohide-delay = 1000` and restarts
-the Dock. The restart is `launchctl kickstart -k gui/<uid>/com.apple.Dock.agent`
-(launchd stops and starts the Dock), with a second plain `kickstart` when no
-new Dock process appears within 3 seconds; `killall Dock` is used only when
-launchd does not know that job. With `killall Dock` alone, after many
-restarts in one night the Dock exited with status 1 and launchd did not
-start it again, so the Mac had no Dock process. Before the first change it saves the earlier values of `autohide`,
+the Dock. Without a Dock process the Mac has no ⌘Tab, Mission Control or
+Space switching, so the restart (`LaunchdDockRestarter`, the same rules in
+`freedesk-off`) follows these rules:
+
+- A running Dock is stopped only through launchd's own restart,
+  `launchctl kickstart -k gui/<uid>/com.apple.Dock.agent`, and only after
+  `launchctl print` lists that job. Nothing else stops the Dock.
+- When launchd refuses the restart and the old Dock still runs, it is kept,
+  and the restart fails with launchctl's message. (If a new Dock runs
+  anyway, the restart counts.)
+- A restart counts only when a new Dock process runs and still runs 2
+  seconds later.
+- When no Dock process runs, it is started in this order until one stays
+  running: `launchctl kickstart`, `launchctl bootstrap` of
+  `/System/Library/LaunchAgents/com.apple.Dock.plist`, `open -a Dock`.
+- After a failed restart FreeDesk writes the saved values back without
+  another restart (the running Dock still has them in memory), makes sure a
+  Dock runs, logs the failure, and does not change the macOS Dock again
+  until it starts again (the macOS Dock stays visible). The guard stops
+  after the first failed restart. `freedesk-off` exits with status 6.
+
+`FreeDeskDockGuard restart-dock` and `freedesk-off --restart-dock` restart
+the Dock alone with these rules. `FREEDESK_TEST_DOCK_RESTART` = `refuse`,
+`no-service`, `stop-and-refuse` or `no-dock` simulates launchctl failures
+for checks (`DockRestart.swift` says what each does). With `killall Dock`,
+on 2026-12-04 after about 65 restarts in one night, the Dock exited with
+status 1 and launchd did not start it again. Before the first change it saves the earlier values of `autohide`,
 `autohide-delay` and `autohide-time-modifier` (and which were not set) to
 `~/Library/Application Support/FreeDesk/macos-dock-backup.json`:
 
@@ -254,4 +292,8 @@ are never in this repo. Both commands log to
 - `FREEDESK_DOCK=off`: no Dock (the notch only).
 - `FREEDESK_PREVIEW_TEST=no-screen-recording`: window previews act as if
   Screen Recording were not granted (for checking that state without
-  removing the permission).
+  removing the permission). `FREEDESK_PREVIEW_TEST=toggle-file`: the same
+  while the file `test-no-screen-recording` exists in the support folder (to
+  check the change while FreeDesk runs).
+- `FREEDESK_TEST_DOCK_RESTART`: simulated launchctl failures for the macOS
+  Dock restart (see "The macOS Dock").

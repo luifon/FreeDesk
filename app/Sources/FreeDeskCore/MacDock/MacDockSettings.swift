@@ -308,8 +308,14 @@ public final class MacDockSettings {
     /// only then deletes the backup. Does nothing when there is no backup.
     /// Returns true when it restored. Throws `MacDockError` and keeps the
     /// backup when any step fails.
+    ///
+    /// `restartDock: false` is for the case where restarting the Dock just
+    /// failed and the running Dock still has the saved values in memory
+    /// (launchd refused the restart): the values are written back and
+    /// checked, the Dock is not stopped again, and the backup is deleted;
+    /// the Dock reads the values at its next start.
     @discardableResult
-    public func restore() throws -> Bool {
+    public func restore(restartDock: Bool = true) throws -> Bool {
         guard let backup = try readBackup() else { return false }
         _ = store.synchronize()
         for entry in backup.entries {
@@ -317,7 +323,7 @@ public final class MacDockSettings {
         }
         guard store.synchronize() else { throw MacDockError.syncFailed }
         try verify(backup.entries)
-        try restarter.restartDock()
+        if restartDock { try restarter.restartDock() }
         try FileManager.default.removeItem(at: backupURL)
         log("macOS Dock: settings restored and checked (backup of \(ISO8601DateFormatter().string(from: backup.savedAt)))")
         return true
@@ -415,78 +421,6 @@ public final class CFPreferenceStore: PreferenceStore {
 
     public func synchronize() -> Bool {
         CFPreferencesAppSynchronize(domain)
-    }
-}
-
-/// Restarts the Dock through launchd and waits until a new Dock process
-/// runs (up to 10 seconds).
-///
-/// The restart is `launchctl kickstart -k gui/<uid>/com.apple.Dock.agent`:
-/// launchd stops the Dock and starts it again itself. `killall Dock` alone
-/// is not enough: on 2026-12-04 (macOS 27.2), after about 65 restarts in one
-/// night, the Dock exited with status 1 after `killall` and launchd did not
-/// start it again, which left the Mac without a Dock process (no ⌘Tab,
-/// Mission Control or Space switching) until the job was kickstarted.
-/// `killall` is used only when launchd does not know the Dock job; when no
-/// new Dock process appears within 3 seconds, the job is kickstarted once
-/// more (without `-k`, which only starts a job that does not run).
-public final class LaunchdDockRestarter: DockRestarter {
-    public init() {}
-
-    public static var dockService: String { "gui/\(getuid())/com.apple.Dock.agent" }
-
-    public func restartDock() throws {
-        let before = Self.dockPid()
-        let kick: Int32
-        do { kick = try Self.run("/bin/launchctl", ["kickstart", "-k", Self.dockService]).status } catch {
-            throw MacDockError.dockRestartFailed("launchctl could not run: \(error.localizedDescription)")
-        }
-        if kick != 0 {
-            // launchd does not know the job under this name: stop the Dock
-            // and let launchd start it.
-            let status: Int32
-            do { status = try Self.run("/usr/bin/killall", ["Dock"]).status } catch {
-                throw MacDockError.dockRestartFailed("killall could not run: \(error.localizedDescription)")
-            }
-            // 0: the Dock was stopped. 1: no Dock process was running.
-            guard status == 0 || status == 1 else {
-                throw MacDockError.dockRestartFailed("launchctl kickstart exited with status \(kick), killall Dock with status \(status)")
-            }
-        }
-        if waitForNewDock(before: before, seconds: 3) { return }
-        // No new Dock: ask launchd to start the job (it may have stopped
-        // restarting it).
-        _ = try? Self.run("/bin/launchctl", ["kickstart", Self.dockService])
-        if waitForNewDock(before: before, seconds: 7) { return }
-        throw MacDockError.dockRestartFailed("no new Dock process within 10 seconds")
-    }
-
-    private func waitForNewDock(before: Int32?, seconds: TimeInterval) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if let pid = Self.dockPid(), pid != before { return true }
-            usleep(100_000)
-        }
-        return false
-    }
-
-    /// The process id of the current user's Dock, if one runs.
-    static func dockPid() -> Int32? {
-        guard let out = try? run("/usr/bin/pgrep", ["-x", "-U", String(getuid()), "Dock"]), out.status == 0 else { return nil }
-        return out.output.split(separator: "\n").first.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-    }
-
-    static func run(_ path: String, _ args: [String]) throws -> (status: Int32, output: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }
 

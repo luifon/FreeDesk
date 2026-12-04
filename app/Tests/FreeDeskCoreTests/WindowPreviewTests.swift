@@ -47,6 +47,25 @@ struct WindowPairingTests {
         #expect(w.map(\.windowId) == [602, 601])
     }
 
+    @Test("A fallback never takes an id that another window names exactly (snapped windows)")
+    func exactIdsReserved() {
+        // Two windows snapped to the same bounds; the first has no id, the
+        // second names 501 exactly.
+        let w = WindowPairing.previewWindows(
+            pids: [10],
+            axWindows: [10: [ax(10, 0, id: nil, title: nil, frame: a), ax(10, 1, id: 501, title: nil, frame: a)]],
+            cgWindows: [cg(501, 10, a), cg(502, 10, a)],
+            fallbackTitle: "App")
+        #expect(w.map(\.windowId) == [502, 501])
+        // With no other server window, the first gets no id (no image) rather than 501.
+        let alone = WindowPairing.previewWindows(
+            pids: [10],
+            axWindows: [10: [ax(10, 0, id: nil, title: nil, frame: a), ax(10, 1, id: 501, title: nil, frame: a)]],
+            cgWindows: [cg(501, 10, a)],
+            fallbackTitle: "App")
+        #expect(alone.map(\.windowId) == [nil, 501])
+    }
+
     @Test("Two windows with the same frame and no titles each get their own entry")
     func sameFrameNoReuse() {
         let w = WindowPairing.previewWindows(
@@ -295,5 +314,40 @@ struct PreviewContentTests {
                 == CGSize(width: 296, height: 167))
         #expect(WindowPreviewLayout.captureSize(window: CGSize(width: 400, height: 800), box: box, scale: 2)
                 == CGSize(width: 84, height: 168))
+    }
+}
+
+@Suite("Preview gate, click and visible cards")
+struct PreviewDecisionTests {
+    private let t0 = Date(timeIntervalSinceReferenceDate: 2_000_000)
+
+    @Test("Images follow the preflight; a refusal turns them off for 60 s, then one retry")
+    func gate() {
+        var g = ScreenRecordingGate()
+        #expect(g.allows(preflight: true, now: t0))
+        #expect(!g.allows(preflight: false, now: t0))
+        g.refused(at: t0)
+        #expect(!g.allows(preflight: true, now: t0.addingTimeInterval(59)))
+        #expect(g.allows(preflight: true, now: t0.addingTimeInterval(60)))
+        #expect(!g.allows(preflight: false, now: t0.addingTimeInterval(60)))
+        g.captured()
+        #expect(g.allows(preflight: true, now: t0.addingTimeInterval(61)))
+    }
+
+    @Test("A click shows or keeps the picker for several windows, activates for one or none")
+    func click() {
+        #expect(PreviewClick.decide(pickerOpenForItem: false, windowCount: 3) == .showPicker)
+        #expect(PreviewClick.decide(pickerOpenForItem: true, windowCount: 3) == .keepPicker)
+        #expect(PreviewClick.decide(pickerOpenForItem: true, windowCount: 1) == .activate)
+        #expect(PreviewClick.decide(pickerOpenForItem: false, windowCount: 0) == .activate)
+    }
+
+    @Test("Only cards inside the visible width are captured")
+    func visible() {
+        #expect(WindowPreviewLayout.visibleCards(count: 20, cardWidth: 110, offset: 0, viewWidth: 1480) == 0..<13)
+        #expect(WindowPreviewLayout.visibleCards(count: 20, cardWidth: 110, offset: 118, viewWidth: 236) == 1..<3)
+        #expect(WindowPreviewLayout.visibleCards(count: 20, cardWidth: 110, offset: 111, viewWidth: 236) == 1..<3)
+        #expect(WindowPreviewLayout.visibleCards(count: 3, cardWidth: 150, offset: 0, viewWidth: 466) == 0..<3)
+        #expect(WindowPreviewLayout.visibleCards(count: 0, cardWidth: 150, offset: 0, viewWidth: 466).isEmpty)
     }
 }

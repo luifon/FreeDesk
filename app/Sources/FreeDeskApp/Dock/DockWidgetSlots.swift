@@ -15,6 +15,9 @@ import FreeDeskCore
 /// - The Dock asks for a tile again only when the provider posts
 ///   `DockWidgetSlots.tilesChanged` (or the workspace's widget list changes).
 ///   A tile updates its own content.
+/// - A tile that changes its own width (`setFrameSize`) posts
+///   `DockWidgetSlots.tileWidthsChanged`: the Dock lays the row out again
+///   with the same views (their state, open panels and hover stay).
 /// - With one Dock per display, the Dock asks once per display
 ///   (`DockTileContext.displayId`); a view can only be in one Dock.
 /// - Panels that open above a tile follow it while the Dock scrolls: the
@@ -57,6 +60,9 @@ enum DockWidgetSlots {
 
     /// Post to make every Dock ask the provider for its tiles again.
     static let tilesChanged = Notification.Name("FreeDeskDockWidgetTilesChanged")
+    /// Post after resizing tile views: every Dock lays its row out again and
+    /// keeps the views.
+    static let tileWidthsChanged = Notification.Name("FreeDeskDockWidgetTileWidthsChanged")
     /// Posted when a Dock row scrolls sideways.
     static let dockDidScroll = Notification.Name("FreeDeskDockDidScroll")
 

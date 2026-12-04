@@ -78,6 +78,11 @@ public struct ThumbnailCache<Image> {
         entries[key]?.isMinimized = true
     }
 
+    /// Removes every image (Screen Recording went off).
+    public mutating func removeAll() {
+        entries = [:]
+    }
+
     /// Removes every image of a process (the app quit).
     public mutating func removeAll(pid: Int32) {
         entries = entries.filter { $0.key.pid != pid }

@@ -23,6 +23,12 @@ import FreeDeskCore
 /// On quit (menu, `freedesk-off`, SIGTERM from launchd) it restores the
 /// values. If that restore fails, the backup stays and the guard, which sees
 /// FreeDesk exit, tries again.
+///
+/// When restarting the macOS Dock fails (`LaunchdDockRestarter`: launchd
+/// refused, or no new Dock kept running), FreeDesk writes the saved values
+/// back without another restart, makes sure a Dock process runs, logs the
+/// failure and stops changing the macOS Dock until FreeDesk starts again.
+/// It never retries a failed restart in a loop.
 @MainActor
 final class MacDockManager {
     private let paths: FreeDeskPaths
@@ -34,12 +40,16 @@ final class MacDockManager {
     private var guardReady = false
     private var stopping = false
     private var loggedLockWait = false
+    /// A Dock restart failed: no more changes to the macOS Dock in this run.
+    private(set) var restartFailed = false
+    private let restarter: LaunchdDockRestarter
     private(set) var isActive = false
 
     init(paths: FreeDeskPaths = .standard) {
         self.paths = paths
+        restarter = LaunchdDockRestarter(log: freedeskLog)
         settings = MacDockSettings(supportDirectory: paths.supportDirectory, store: CFPreferenceStore(),
-                                   restarter: LaunchdDockRestarter(), log: freedeskLog)
+                                   restarter: restarter, log: freedeskLog)
         lock = FileLock(url: paths.macDockLock)
     }
 
@@ -65,31 +75,49 @@ final class MacDockManager {
     }
 
     private func check() {
-        guard isActive, guardReady, !stopping else { return }
+        guard isActive, guardReady, !stopping, !restartFailed else { return }
         do { try settings.reapplyIfChanged(ownerPid: getpid()) } catch {
             freedeskLog("macOS Dock: hiding again failed: \(error)")
+            if case MacDockError.dockRestartFailed = error { restartDidFail() }
         }
     }
 
     private func hideNow() {
-        guard isActive, guardReady, !stopping else { return }
+        guard isActive, guardReady, !stopping, !restartFailed else { return }
         do {
             try settings.hide(ownerPid: getpid())
         } catch {
             freedeskLog("macOS Dock: cannot hide the macOS Dock: \(error); restoring")
-            restoreNow()
+            if case MacDockError.dockRestartFailed = error { restartDidFail() } else { restoreNow() }
         }
     }
 
     @discardableResult
     private func restoreNow() -> Bool {
         do {
-            try settings.restore()
+            try settings.restore(restartDock: !restartFailed)
             return true
         } catch {
             freedeskLog("macOS Dock: restore failed: \(error); the backup is kept")
+            if case MacDockError.dockRestartFailed = error { restartDidFail() }
             return false
         }
+    }
+
+    /// A Dock restart failed. Writes the saved values back without stopping
+    /// the Dock again, makes sure a Dock process runs, and stops all further
+    /// changes to the macOS Dock in this run.
+    private func restartDidFail() {
+        guard !restartFailed else { return }
+        restartFailed = true
+        checkTimer?.invalidate()
+        do { try settings.restore(restartDock: false) } catch {
+            freedeskLog("macOS Dock: writing the saved values back failed: \(error); the backup is kept")
+        }
+        do { try restarter.ensureDockRunning() } catch {
+            freedeskLog("macOS Dock: NO DOCK PROCESS RUNS and it could not be started: \(error). Start it with: launchctl kickstart \(restarter.service)")
+        }
+        freedeskLog("macOS Dock: a Dock restart failed; FreeDesk does not change the macOS Dock again until it restarts (the macOS Dock stays visible)")
     }
 
     /// Restores the macOS Dock settings. Called once when FreeDesk quits.

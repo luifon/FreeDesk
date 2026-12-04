@@ -188,3 +188,56 @@ public enum WindowPreviewLayout {
         return CGSize(width: max(1, (window.width * f * scale).rounded()), height: max(1, (window.height * f * scale).rounded()))
     }
 }
+
+extension WindowPreviewLayout {
+    /// The cards that are at least partly inside the row's visible width,
+    /// for a row scrolled by `offset`. Only these are captured.
+    public static func visibleCards(count: Int, cardWidth: CGFloat, offset: CGFloat, viewWidth: CGFloat) -> Range<Int> {
+        guard count > 0, cardWidth > 0 else { return 0..<0 }
+        let step = cardWidth + gap
+        let first = max(0, Int(floor((offset + gap) / step)))
+        let last = min(count - 1, Int(floor((offset + viewWidth - 1) / step)))
+        return first <= last ? first..<(last + 1) : 0..<0
+    }
+}
+
+/// Whether FreeDesk may show and capture window images.
+///
+/// macOS's preflight (`CGPreflightScreenCaptureAccess`) is read on every
+/// opening. When ScreenCaptureKit refuses a capture although the preflight
+/// says yes (the grant was removed while FreeDesk runs), images are off for
+/// `retryAfter` seconds, then one capture is tried again; a later preflight
+/// "no" always wins. While images are off, no stored image may be shown.
+public struct ScreenRecordingGate: Equatable, Sendable {
+    public var refusedAt: Date?
+    public let retryAfter: TimeInterval
+
+    public init(retryAfter: TimeInterval = 60) { self.retryAfter = retryAfter }
+
+    public func allows(preflight: Bool, now: Date) -> Bool {
+        guard preflight else { return false }
+        guard let refusedAt else { return true }
+        return now.timeIntervalSince(refusedAt) >= retryAfter
+    }
+
+    public mutating func refused(at now: Date) { refusedAt = now }
+    public mutating func captured() { refusedAt = nil }
+}
+
+/// What a click on a running app's Dock item does when previews exist.
+/// An app with several windows shows the window picker (the preview panel)
+/// instead of bringing every window forward; an app with one window or
+/// none is brought forward as before.
+public enum PreviewClick: Equatable, Sendable {
+    /// The picker for this item is open: keep it open.
+    case keepPicker
+    /// Open the picker now, without the hover delay.
+    case showPicker
+    /// Bring the app forward and close any picker.
+    case activate
+
+    public static func decide(pickerOpenForItem: Bool, windowCount: Int) -> PreviewClick {
+        if windowCount >= 2 { return pickerOpenForItem ? .keepPicker : .showPicker }
+        return .activate
+    }
+}

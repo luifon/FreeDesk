@@ -14,23 +14,28 @@ struct ListedWindow {
 /// (`CGWindowListCopyWindowInfo`) and from Accessibility
 /// (`kAXWindowsAttribute`), paired by `WindowPairing`.
 ///
-/// Runs on a background queue: an app that does not answer accessibility
-/// requests delays the answer by at most the messaging timeout (0.3 s per
-/// process).
+/// Runs on a background queue. Each accessibility call waits at most 0.3 s,
+/// and one listing has a total budget of 1 second: when it is used up, the
+/// remaining processes (and a process whose window reads were cut off)
+/// count as not answering, and their windows come from the window server.
+/// So an app that stops answering cannot hold the queue for long.
 enum WindowLister {
     struct Listing {
         var windows: [ListedWindow]
         var accessibility: Bool
     }
 
+    static let budget: TimeInterval = 1
+
     static func list(pids: [pid_t], fallbackTitle: String) -> Listing {
+        let deadline = Date().addingTimeInterval(budget)
         let trusted = AXIsProcessTrusted()
         let cg = windowServerWindows(pids: Set(pids))
         var axRecords: [Int32: [AXWindowRecord]] = [:]
         var elements: [Int32: [AXUIElement]] = [:]
         if trusted {
             for pid in pids {
-                guard let (records, list) = accessibilityWindows(pid: pid) else { continue }
+                guard Date() < deadline, let (records, list) = accessibilityWindows(pid: pid, deadline: deadline) else { continue }
                 axRecords[pid] = records
                 elements[pid] = list
             }
@@ -64,8 +69,9 @@ enum WindowLister {
         }
     }
 
-    /// `nil` when the process does not answer.
-    static func accessibilityWindows(pid: pid_t) -> ([AXWindowRecord], [AXUIElement])? {
+    /// `nil` when the process does not answer, or when the budget ends
+    /// before every window was read.
+    static func accessibilityWindows(pid: pid_t, deadline: Date) -> ([AXWindowRecord], [AXUIElement])? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
         var raw: CFTypeRef?
@@ -74,6 +80,10 @@ enum WindowLister {
         guard err == .success, let windows = raw as? [AXUIElement] else { return nil }
         var records: [AXWindowRecord] = []
         for (i, w) in windows.enumerated() {
+            guard Date() < deadline else {
+                freedeskLog("previews: pid \(pid) did not answer within the listing budget; using the window server's list")
+                return nil
+            }
             AXUIElementSetMessagingTimeout(w, 0.3)
             records.append(AXWindowRecord(pid: pid, index: i, windowId: windowId(w),
                                           role: AX.string(w, kAXRoleAttribute),

@@ -15,6 +15,9 @@ import FreeDeskCore
 //       running FreeDesk to release the lock.
 //   FreeDeskDockGuard status [--support <folder>]
 //       Prints whether a backup exists and whether it is valid.
+//   FreeDeskDockGuard restart-dock
+//       Restarts the macOS Dock as FreeDesk does (LaunchdDockRestarter);
+//       exit 1 when it failed. Does not change any setting.
 //
 // Exit codes: 0 restored or nothing to restore, 1 the restore failed (the
 // backup is kept; the message says why), 2 a running FreeDesk holds the
@@ -27,7 +30,7 @@ func log(_ s: String) {
 }
 
 func usage() -> Never {
-    FileHandle.standardError.write(Data("usage: FreeDeskDockGuard watch <pid> | restore [--wait <s>] | status  [--support <folder>]\n".utf8))
+    FileHandle.standardError.write(Data("usage: FreeDeskDockGuard watch <pid> | restore [--wait <s>] | status | restart-dock  [--support <folder>]\n".utf8))
     exit(64)
 }
 
@@ -44,8 +47,9 @@ if let i = args.firstIndex(of: "--wait"), i + 1 < args.count, let s = TimeInterv
 }
 guard let command = args.first else { usage() }
 
+let restarter = LaunchdDockRestarter(log: log)
 let settings = MacDockSettings(supportDirectory: supportDirectory, store: CFPreferenceStore(),
-                               restarter: LaunchdDockRestarter(), log: log)
+                               restarter: restarter, log: log)
 let lock = FileLock(url: supportDirectory.appendingPathComponent(MacDockSettings.lockFileName))
 
 /// Restores the backup if one exists, with up to three attempts. The lock
@@ -66,6 +70,20 @@ let lock = FileLock(url: supportDirectory.appendingPathComponent(MacDockSettings
             log("restore attempt \(attempt) failed: \(error); the backup is kept")
             if case .backupInvalid = error { return 1 }
             if case .backupUnreadable = error { return 1 }
+            if case .dockRestartFailed = error {
+                // Never retry a failed Dock restart: write the values back
+                // without stopping the Dock, and make sure a Dock runs.
+                do {
+                    try settings.restore(restartDock: false)
+                    log("wrote the saved values back without a Dock restart; the Dock reads them at its next start")
+                } catch {
+                    log("writing the saved values back failed: \(error); the backup is kept")
+                }
+                do { try restarter.ensureDockRunning() } catch {
+                    log("NO DOCK PROCESS RUNS and it could not be started: \(error)")
+                }
+                return 1
+            }
         } catch {
             log("restore attempt \(attempt) failed: \(error); the backup is kept")
         }
@@ -106,6 +124,18 @@ case "watch":
 
 case "restore":
     exit(restoreIfNeeded(waitForLock: waitSeconds))
+
+case "restart-dock":
+    // Restarts the macOS Dock the way FreeDesk does (for checks of the
+    // restart, with FREEDESK_TEST_DOCK_RESTART for its failure paths).
+    do {
+        try restarter.restartDock()
+        log("the Dock restarted (pid \(SystemDockProcessControl(environment: [:]).dockPid().map(String.init) ?? "none"))")
+        exit(0)
+    } catch {
+        log("restart failed: \(error)")
+        exit(1)
+    }
 
 case "status":
     do {

@@ -74,6 +74,10 @@ final class DockController {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleRefresh() }
         }
+        // A tile's width changed: lay the row out again with the same views.
+        NotificationCenter.default.addObserver(forName: DockWidgetSlots.tileWidthsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRefresh() }
+        }
         NotificationCenter.default.addObserver(forName: DockWidgetSlots.tilesChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -236,7 +240,7 @@ final class DockController {
                 continue
             }
             let view = dock.itemView(id: app.id, icon: { icon(for: app) }, appearance: appearance(for: app))
-            view.onClick = { [weak self] in self?.click(app.id) }
+            view.onClick = { [weak self, weak view] in self?.click(app.id, anchor: view) }
             view.onRightClick = { [weak self, weak view] event in
                 guard let view else { return }
                 self?.showAppMenu(app.id, event: event, view: view)
@@ -334,12 +338,19 @@ final class DockController {
 
     private func entry(_ id: String) -> DockAppEntry? { content.apps.first { $0.id == id } }
 
-    private func click(_ id: String) {
+    /// A click on an app item. With an anchor (the item's view), a running
+    /// app with several windows shows its window picker (P4 previews)
+    /// instead of bringing every window forward.
+    private func click(_ id: String, anchor: NSView? = nil) {
         guard let app = entry(id) else { return }
-        if app.isRunning {
-            activate(app)
+        guard app.isRunning else { start(app); return }
+        if let anchor {
+            previews.click(entryId: id, anchor: anchor) { [weak self] in
+                guard let self, let current = self.entry(id), current.isRunning else { return }
+                self.activate(current)
+            }
         } else {
-            start(app)
+            activate(app)
         }
     }
 
@@ -682,7 +693,7 @@ final class DisplayDock {
         guard on != fullScreen else { return }
         fullScreen = on
         if on {
-            controller?.previews.dismiss(suppressHovered: false)
+            controller?.previews.dismiss(anchoredIn: window)
             window.orderOut(nil)
             edge?.orderOut(nil)
         } else {
@@ -692,6 +703,7 @@ final class DisplayDock {
     }
 
     func close() {
+        controller?.previews.dismiss(anchoredIn: window)
         window.orderOut(nil)
         edge?.orderOut(nil)
     }
@@ -825,7 +837,7 @@ final class DisplayDock {
         guard autoHide else { return }
         if window.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { return }
         if controller?.previews.isPointerInPanel == true { return }
-        controller?.previews.dismiss(suppressHovered: false)
+        controller?.previews.dismiss(anchoredIn: window)
         window.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.2

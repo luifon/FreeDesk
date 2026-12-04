@@ -66,6 +66,8 @@ struct PreviewActions {
 final class PreviewRootView: NSView {
     var onPointerEnter: (() -> Void)?
     var onPointerExit: (() -> Void)?
+    /// The row of cards scrolled sideways.
+    var onRowScroll: (() -> Void)?
     private let scroll = DockScrollView()
     private let row = NSView()
     private var cards: [PreviewCardView] = []
@@ -83,7 +85,25 @@ final class PreviewRootView: NSView {
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = false
         scroll.documentView = row
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(rowScrolled),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         addSubview(scroll)
+    }
+
+    @objc private func rowScrolled() { onRowScroll?() }
+
+    /// Horizontal scroll position of the row of cards.
+    var rowOffset: CGFloat { scroll.contentView.bounds.origin.x }
+    /// Visible width of the row of cards.
+    var rowViewWidth: CGFloat { scroll.contentView.bounds.width }
+
+    /// Removes every card (and its image).
+    func clear() {
+        cards.forEach { $0.removeFromSuperview() }
+        notes.forEach { $0.removeFromSuperview() }
+        cards = []
+        notes = []
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
@@ -104,10 +124,7 @@ final class PreviewRootView: NSView {
     /// Builds the cards. `images[i]` is the image state of `content.cards[i]`.
     func show(_ content: PreviewContent, images: [PreviewImageState], layout: WindowPreviewLayout.Result,
               actions: PreviewActions) {
-        cards.forEach { $0.removeFromSuperview() }
-        notes.forEach { $0.removeFromSuperview() }
-        cards = []
-        notes = []
+        clear()
         let p = WindowPreviewLayout.padding
         var x: CGFloat = 0
         for (i, card) in content.cards.enumerated() {

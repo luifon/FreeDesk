@@ -23,19 +23,34 @@ enum WindowThumbnailer {
         case other(String)
     }
 
-    /// Screen Recording granted. `FREEDESK_PREVIEW_TEST=no-screen-recording`
-    /// makes FreeDesk act as if it were not, for the live check of that state
-    /// without removing his real permission.
+    /// Screen Recording granted. Test switches, for live checks without
+    /// removing the real permission:
+    /// - `FREEDESK_PREVIEW_TEST=no-screen-recording`: act as if it were off;
+    /// - `FREEDESK_PREVIEW_TEST=toggle-file`: act as if it were off while the
+    ///   file `test-no-screen-recording` exists in FreeDesk's support folder
+    ///   (to check the change from on to off and back while FreeDesk runs).
     static var screenRecordingGranted: Bool {
-        if ProcessInfo.processInfo.environment["FREEDESK_PREVIEW_TEST"] == "no-screen-recording" { return false }
+        switch ProcessInfo.processInfo.environment["FREEDESK_PREVIEW_TEST"] {
+        case "no-screen-recording":
+            return false
+        case "toggle-file":
+            let file = FreeDeskPaths.standard.supportDirectory.appendingPathComponent("test-no-screen-recording")
+            if FileManager.default.fileExists(atPath: file.path) { return false }
+        default:
+            break
+        }
         return CGPreflightScreenCaptureAccess()
     }
 
+    /// At most this many captures run at the same time.
+    static let maxConcurrent = 4
+
     /// Captures the windows that are on screen; returns the images by
     /// window id. A window that is not in ScreenCaptureKit's list (closed
-    /// meanwhile, on another Space) has no entry.
+    /// meanwhile, on another Space) has no entry. Stops early when the
+    /// calling task is cancelled (the panel closed or changed).
     static func capture(_ requests: [Request]) async -> Result<[UInt32: CGImage], Failure> {
-        guard !requests.isEmpty else { return .success([:]) }
+        guard !requests.isEmpty, !Task.isCancelled else { return .success([:]) }
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -45,10 +60,15 @@ enum WindowThumbnailer {
         let byId = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
         var images: [UInt32: CGImage] = [:]
         var lastError: Failure?
-        await withTaskGroup(of: (UInt32, Result<CGImage, Failure>).self) { group in
-            for r in requests {
-                guard let window = byId[r.windowId] else { continue }
+        let jobs = requests.compactMap { r in byId[r.windowId].map { (r, $0) } }
+        await withTaskGroup(of: (UInt32, Result<CGImage, Failure>)?.self) { group in
+            var next = 0
+            func addNext() {
+                guard next < jobs.count else { return }
+                let (r, window) = jobs[next]
+                next += 1
                 group.addTask {
+                    guard !Task.isCancelled else { return nil }
                     let filter = SCContentFilter(desktopIndependentWindow: window)
                     let config = SCStreamConfiguration()
                     config.width = Int(r.pixelSize.width)
@@ -64,11 +84,15 @@ enum WindowThumbnailer {
                     }
                 }
             }
-            for await (id, result) in group {
-                switch result {
-                case .success(let image): images[id] = image
-                case .failure(let f): lastError = f
+            for _ in 0..<maxConcurrent { addNext() }
+            for await item in group {
+                if let (id, result) = item {
+                    switch result {
+                    case .success(let image): images[id] = image
+                    case .failure(let f): lastError = f
+                    }
                 }
+                if !Task.isCancelled { addNext() }
             }
         }
         if images.isEmpty, let lastError { return .failure(lastError) }

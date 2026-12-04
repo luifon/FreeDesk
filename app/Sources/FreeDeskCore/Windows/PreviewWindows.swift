@@ -105,7 +105,10 @@ public struct WindowKey: Hashable, Sendable {
 ///   is paired with the window-server entry of the same id and process.
 /// - An accessibility window without a window id is paired with an unpaired
 ///   layer-0 entry of the same process whose bounds match its frame within
-///   1 point (and whose title matches, when both have one).
+///   1 point (and whose title matches, when both have one). Every id that an
+///   accessibility window names exactly is reserved first, so a fallback
+///   never takes a window that another accessibility window owns (two
+///   windows snapped to the same frame would otherwise share one image).
 /// - Only standard windows and dialogs count (`AXStandardWindow`,
 ///   `AXDialog`); floating palettes, sheets and system dialogs do not.
 ///   Windows smaller than 40 × 40 points do not count.
@@ -146,7 +149,9 @@ public enum WindowPairing {
     }
 
     static func pair(ax: [AXWindowRecord], cg: [CGWindowRecord], pid: Int32, fallbackTitle: String) -> [PreviewWindow] {
-        var used = Set<UInt32>()
+        let cgIds = Set(cg.map(\.windowId))
+        // Exact ids first: reserved before any frame fallback.
+        var used = Set(ax.filter(counts).compactMap(\.windowId).filter(cgIds.contains))
         var out: [PreviewWindow] = []
         for w in ax.sorted(by: { $0.index < $1.index }) {
             guard counts(w) else { continue }
@@ -160,6 +165,8 @@ public enum WindowPairing {
                 }
             }
             if let m = match { used.insert(m.windowId) }
+            // An id that no server window has cannot be captured; keep it
+            // only for the actions (it is unique to this window).
             let id = match?.windowId ?? w.windowId
             out.append(PreviewWindow(pid: pid, windowId: id, axIndex: w.index,
                                      title: nonEmpty(w.title) ?? nonEmpty(match?.title) ?? fallbackTitle,
