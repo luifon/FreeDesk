@@ -45,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var configSubscription: AnyCancellable?
     /// Notch pages from the configuration, in order.
     private var notchPages: [String] = NotchSettings.knownPages
+    /// A feature that reads the calendar is turned on (`usesCalendar`).
+    private var calendarInUse = false
+    /// Calendar access was requested and its observers are set up (once).
+    private var calendarStarted = false
 
     private var openWork: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
@@ -148,20 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        meetings.requestAccess { [weak self] granted in
-            guard let self else { return }
-            if granted {
-                self.refresh()
-                self.meetings.observeChanges { [weak self] in self?.refresh() }
-                self.tick = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-                    self?.refresh()
-                }
-            } else {
-                self.bandView.leftText = "No calendar access"
-                self.applyCollapsedFrame()
-                self.log("calendar access denied")
-            }
-        }
+        updateCalendarUse()
 
         refreshExternal()
         externalTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -204,14 +195,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appConfig.start()
         settings = SettingsWindowController(app: appConfig)
         notchPages = appConfig.active.notch.pages
+        calendarInUse = appConfig.active.usesCalendar
         configSubscription = appConfig.$config
-            .map(\.active.notch.pages)
-            .removeDuplicates()
+            .map { ($0.active.notch.pages, $0.active.usesCalendar) }
+            .removeDuplicates { $0 == $1 }
             .dropFirst()
-            .sink { [weak self] pages in
+            .sink { [weak self] pages, usesCalendar in
                 guard let self else { return }
                 self.notchPages = pages
-                if self.carousel != nil { self.rebuildPages() }
+                self.calendarInUse = usesCalendar
+                guard self.carousel != nil, !self.mockMode else { return }
+                self.updateCalendarUse()
+                self.rebuildPages()
             }
     }
 
@@ -253,7 +248,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         [ .meetings([]) ]
     }
 
+    /// Asks for Calendars access and reads events only while a feature that
+    /// uses them is turned on (the meetings page or a calendar widget). With
+    /// none turned on, nothing is requested and the band shows no meeting.
+    private func updateCalendarUse() {
+        guard calendarInUse else {
+            lastCards = []
+            meetingCount = 0
+            bandView.apply(BandState(left: "", right: "", urgency: .calm))
+            rebuildPages()
+            applyCollapsedFrame()
+            updateFlash()
+            return
+        }
+        guard !calendarStarted else { refresh(); return }
+        calendarStarted = true
+        meetings.requestAccess { [weak self] granted in
+            guard let self else { return }
+            if granted {
+                self.refresh()
+                self.meetings.observeChanges { [weak self] in self?.refresh() }
+                self.tick = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+                    self?.refresh()
+                }
+            } else {
+                if self.calendarInUse {
+                    self.bandView.leftText = "No calendar access"
+                    self.applyCollapsedFrame()
+                }
+                self.log("calendar access denied")
+            }
+        }
+    }
+
     private func refresh() {
+        guard calendarInUse else { return }
         bandView.apply(meetings.snapshot())
         let cards = meetings.meetingCards()
         meetingCount = cards.count
@@ -281,8 +310,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
         }
-        // The panel needs at least one page; meetings has no data condition.
-        if pages.isEmpty { pages = [.meetings(lastCards)] }
+        // The panel needs at least one page. Only selected pages are shown:
+        // when none of them has data, one page says so.
+        if pages.isEmpty {
+            pages = [.simple(kicker: "notch", title: "No data for the selected pages",
+                             meta: notchPages.joined(separator: ", "))]
+        }
         let keep = min(carousel.index, pages.count - 1)
         carousel.pages = pages
         carousel.index = max(0, keep)
