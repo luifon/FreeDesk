@@ -8,6 +8,16 @@ struct WidgetsTab: View {
     @ObservedObject var clock: LocalClock = SystemClock.shared
     private var w: Binding<WidgetSettings> { $model.draft.widgets }
 
+    /// `dock.appWidgets` has `com.spotify.client → spotify`.
+    private var spotifyAsWidget: Binding<Bool> {
+        Binding(
+            get: { model.draft.dock.appWidgets.contains { $0.bundleId == spotifyBundleId && $0.widget == BuiltInWidget.spotify.rawValue } },
+            set: { on in
+                model.draft.dock.appWidgets.removeAll { $0.bundleId == spotifyBundleId }
+                if on { model.draft.dock.appWidgets.append(AppWidget(bundleId: spotifyBundleId, widget: BuiltInWidget.spotify.rawValue)) }
+            })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             TabTitle(text: "Widgets")
@@ -124,6 +134,12 @@ struct WidgetsTab: View {
                 IntField(value: w.focus.longEvery, invalid: model.hasIssue("widgets.focus.longEvery"))
                 Text("focus phases").foregroundStyle(SettingsStyle.muted)
             }
+
+            SectionTitle(text: "Spotify")
+            FieldRow(label: "Spotify shown as") {
+                FDPicker(options: [(true, "widget"), (false, "icon")], selection: spotifyAsWidget, width: 120)
+            }
+            Note(text: "As a widget, the Spotify tile replaces Spotify's Dock icon: a click opens the player, a double click brings Spotify forward. FreeDesk needs the Automation permission for Spotify (Settings › Permissions).")
 
             SectionTitle(text: "Your own widgets")
             Note(text: "Each one reads a file that a local program writes in the FreeDesk widget format, in ~/Library/Application Support/FreeDesk/widgets/.")
