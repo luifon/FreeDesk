@@ -59,7 +59,9 @@ extension WidgetPanelBinder: WidgetPanelSource {
 /// The built-in widgets. Each W part adds one line.
 @MainActor
 enum WidgetRegistry {
-    static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [:]
+    static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [
+        BuiltInWidget.system.rawValue: { SystemStatusWidget() },
+    ]
 
     static func has(_ id: String) -> Bool { factories[id] != nil }
 }

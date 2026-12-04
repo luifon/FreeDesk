@@ -195,7 +195,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] != "1" {
             widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
         }
+        let mock = ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1"
+        widgetHost.configureBuiltIns(appConfig.active, mock: mock)
         widgetHost.attachToDock()
+        appConfig.$config
+            .map(\.active)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] config in
+                MainActor.assumeIsolated { self?.widgetHost.configureBuiltIns(config, mock: mock) }
+            }
+            .store(in: &widgetConfigSubscriptions)
         widgetSubscription = widgetLibrary.changes
             .sink { [weak self] id in
                 MainActor.assumeIsolated { self?.widgetChanged(id) }

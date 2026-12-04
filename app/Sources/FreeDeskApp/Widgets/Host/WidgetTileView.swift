@@ -87,7 +87,7 @@ final class WidgetTileView: NSView {
         case .message(let label, let value, _):
             return textWidth(label: label, value: value)
         case .metrics(let cells):
-            return CGFloat(cells.count) * 28 + CGFloat(max(0, cells.count - 1)) * 4 + 16
+            return Self.metricsWidth(cells.count)
         case .icon:
             return 46
         }
@@ -163,7 +163,20 @@ final class WidgetTileView: NSView {
     }
 
     private func drawMetrics(_ cells: [WidgetMetric]) {
-        var x: CGFloat = 8
+        Self.drawMetricCells(cells, in: bounds)
+        toolTip = cells.map { "\($0.label ?? ""): \($0.value)" }.joined(separator: "\n")
+    }
+
+    /// The tile width for `count` metric cells.
+    static func metricsWidth(_ count: Int) -> CGFloat {
+        CGFloat(count) * 28 + CGFloat(max(0, count - 1)) * 4 + 16
+    }
+
+    /// Draws up to 3 metric cells (28 × 28 points, 4 points apart) from the
+    /// left of `bounds`, vertically centered. Used by `metrics` tiles of
+    /// file-fed widgets and by built-in widgets with the same layout.
+    static func drawMetricCells(_ cells: [WidgetMetric], in bounds: NSRect) {
+        var x: CGFloat = bounds.minX + 8
         let y = bounds.midY - 14
         for cell in cells {
             let r = NSRect(x: x, y: y, width: 28, height: 28)
@@ -178,7 +191,6 @@ final class WidgetTileView: NSView {
             a.draw(at: NSPoint(x: r.midX - s.width / 2, y: r.midY - s.height / 2))
             x += 32
         }
-        toolTip = cells.map { "\($0.label ?? ""): \($0.value)" }.joined(separator: "\n")
     }
 
     /// The mock's colors for metric cells: blue, amber and red tints.
