@@ -113,7 +113,7 @@ struct DictationTab: View {
                 CommandField(command: $model.draft.dictation.command, placeholder: "empty: dictation is off")
             }
             Note(text: "FreeDesk runs \"<command> start\", then \"<command> stop <lang>\" and pastes its output into the focused field. The key that started the recording sets the language; either key stops it. The notch bar shows the recording state.")
-            Note(text: "Option-only hotkeys stop working while another app holds macOS Secure Input (a password field, some terminals); the dictation buttons in the controls widget still work then. If Record does not see a key, another program holds that hotkey; type the hotkey instead.")
+            Note(text: "FreeDesk registers each key as a macOS hotkey. When macOS refuses one, FreeDesk reads it with an event tap (needs Accessibility); the controls panel shows which. Keys on the event tap without ⌘ or ⌃ stop working while another app holds macOS Secure Input (a password field, some terminals); the pt and en buttons in the controls widget still work then. Record does not see a hotkey that FreeDesk or another program already uses; type the hotkey instead.")
         }
     }
 }

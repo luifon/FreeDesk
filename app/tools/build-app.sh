@@ -88,7 +88,7 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>FreeDesk shows your next meetings in the notch and the Dock.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>FreeDesk records audio for dictation while you hold the dictation key.</string>
+  <string>FreeDesk records audio for dictation from one press of a dictation key to the next.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>FreeDesk controls Spotify playback from its Dock widget.</string>
 </dict>

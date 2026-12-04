@@ -129,7 +129,8 @@ name), and exactly one of:
 
 `pt` and `en` hotkeys, and `command`: the program (and arguments) that records
 and transcribes. FreeDesk runs `<command> start`, then `<command> stop <lang>`.
-An empty list turns dictation off.
+An empty list turns dictation off. Details (keys, paste, Secure Input) are in
+`docs/controls.md`.
 
 ### `notch`
 
