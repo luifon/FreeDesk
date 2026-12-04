@@ -1,8 +1,10 @@
 import Foundation
 import FreeDeskCore
 
-/// Synthetic widget documents for `FREEDESK_MOCK=1`: the notch news, weather
-/// and finance pages and one Dock list, without reading any file.
+/// Synthetic widget documents for `FREEDESK_MOCK=1` and `FREEDESK_DEMO=1`: the
+/// notch news, weather and finance pages and the Dock lists "Tasks", "Needs
+/// me" and "Agents", without reading any file. A list button acts as the
+/// producer would answer (`answer(_:removing:)`).
 ///
 /// SYNTHETIC ONLY. This repo is public. Never put real names, holdings,
 /// figures, interests or ranking reasons here; the secret scanner cannot find
@@ -13,10 +15,40 @@ enum MockWidgets {
         CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
         CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
         CustomWidget(id: "tasks", file: "tasks.widget.json", surfaces: [.dock], dismissUntilChanged: true),
+        CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock]),
+        CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
     ]
 
     static func documents(now: Date = Date()) -> [WidgetDocument] {
-        [news(now), weather(now), finance(now), tasks(now)]
+        [news(now), weather(now), finance(now), tasks(now), needsMe(now), agents(now)]
+    }
+
+    /// The document after the producer handled a button of item `itemId`:
+    /// the item is removed and the counts in the tile and the header follow.
+    /// `nil` when the document is not a list or has no such item.
+    static func answer(_ document: WidgetDocument, removing itemId: String) -> WidgetDocument? {
+        guard case .list(var panel) = document.panel, panel.allItems.contains(where: { $0.id == itemId }) else { return nil }
+        for i in panel.groups.indices { panel.groups[i].items.removeAll { $0.id == itemId } }
+        panel.groups.removeAll { $0.items.isEmpty }
+        var next = document
+        let summary = countText(document.id, panel.allItems)
+        panel.header = summary.text
+        next.panel = .list(panel)
+        if case .text(let label, _, _) = document.tile {
+            next.tile = .text(label: label, value: summary.text, level: summary.level)
+        }
+        return next
+    }
+
+    /// The count line of a synthetic list ("2 open · 1 urgent", "1 waiting").
+    private static func countText(_ id: String, _ items: [ListPanel.Item]) -> (text: String, level: WidgetLevel?) {
+        let urgent = items.filter { $0.badge?.level == .bad }.count
+        if id == "agents" {
+            let waiting = items.filter { $0.badge?.text == "waiting" }.count
+            return (waiting > 0 ? "\(waiting) waiting" : "\(items.count) working", waiting > 0 ? .warn : nil)
+        }
+        if items.isEmpty { return ("Nothing open", nil) }
+        return (urgent > 0 ? "\(items.count) open · \(urgent) urgent" : "\(items.count) open", urgent > 0 ? .warn : nil)
     }
 
     static let reasons: [RankedListPanel.Reason] = [
@@ -107,5 +139,51 @@ enum MockWidgets {
                            ]),
                            .init(title: "No date", items: [.init(id: "44", title: "Read the example article", meta: "reading")]),
                        ], note: "Synthetic example data.")))
+    }
+
+    /// "What needs me": tasks and requests from several places, by day.
+    static func needsMe(_ now: Date) -> WidgetDocument {
+        typealias I = ListPanel.Item
+        let buttons = [WidgetItemAction(id: "needs-me.done", label: "Done"), WidgetItemAction(id: "needs-me.snooze", label: "Snooze")]
+        func at(_ minutesAgo: Double) -> Date { now.addingTimeInterval(-minutesAgo * 60) }
+        let items: [ListPanel.Group] = [
+            .init(title: "Today", items: [
+                I(id: "nm1", version: "1", changedAt: at(20), title: "Reply to the design feedback on the onboarding flow",
+                  meta: "mail · Ana Example", badge: .init(text: "urgent", level: .bad), actions: buttons),
+                I(id: "nm2", version: "1", changedAt: at(45), title: "Approve the example pull request",
+                  meta: "acme/widget#12", actions: buttons),
+                I(id: "nm3", version: "1", changedAt: at(90), title: "Book the meeting room for Friday",
+                  meta: "reminder", actions: buttons),
+            ]),
+            .init(title: "This week", items: [
+                I(id: "nm4", version: "1", changedAt: at(600), title: "Write the release notes for version 2.4",
+                  meta: "task", actions: buttons),
+                I(id: "nm5", version: "1", changedAt: at(1500), title: "Renew the example.com domain",
+                  meta: "reminder", actions: buttons),
+            ]),
+        ]
+        return WidgetDocument(id: "needs-me", title: "Needs me", asOf: now, staleAfter: 2 * 86400,
+                              tile: .text(label: "Needs me", value: "5 open · 1 urgent", level: .warn),
+                              panel: .list(ListPanel(header: "5 open · 1 urgent", empty: "Nothing open", groups: items,
+                                                     note: "Synthetic example data.")))
+    }
+
+    /// "Agents": coding sessions that wait for an answer or still work.
+    static func agents(_ now: Date) -> WidgetDocument {
+        typealias I = ListPanel.Item
+        let clear = WidgetItemAction(id: "agents.clear", label: "Clear", dismiss: true)
+        func at(_ minutesAgo: Double) -> Date { now.addingTimeInterval(-minutesAgo * 60) }
+        let items: [I] = [
+            I(id: "ag1", version: "1", changedAt: at(2), title: "example-app · add the export button",
+              meta: "asks a question", badge: .init(text: "waiting", level: .warn), actions: [clear]),
+            I(id: "ag2", version: "1", changedAt: at(6), title: "docs-site · fix the broken links",
+              meta: "finished", badge: .init(text: "waiting", level: .warn), actions: [clear]),
+            I(id: "ag3", version: "1", changedAt: at(1), title: "api-server · write the migration tests",
+              meta: "running for 12 min", badge: .init(text: "working", level: .ok), actions: [clear]),
+        ]
+        return WidgetDocument(id: "agents", title: "Agents", asOf: now, staleAfter: 2 * 86400,
+                              tile: .text(label: "Agents", value: "2 waiting", level: .warn),
+                              panel: .list(ListPanel(header: "2 waiting", empty: "No agent sessions",
+                                                     groups: [.init(items: items)], note: "Synthetic example data.")))
     }
 }

@@ -63,7 +63,7 @@ final class WidgetHost {
     /// tile (`WidgetRegistry.background`).
     func configureBuiltIns(_ config: FreeDeskConfig, mock: Bool) {
         builtInConfig = (config, mock)
-        for w in builtIns.values { w.configure(config, mock: mock) }
+        for w in builtIns.values { w.configure(config, mock: mock && RunMode.usesSyntheticData(widget: w.id)) }
         for id in WidgetRegistry.background where builtIns[id] == nil { _ = builtIn(id) }
     }
 
@@ -74,7 +74,7 @@ final class WidgetHost {
         guard let make = WidgetRegistry.factories[id] else { return nil }
         let w = make()
         (w as? HostAwareWidget)?.host = self
-        if let c = builtInConfig { w.configure(c.config, mock: c.mock) }
+        if let c = builtInConfig { w.configure(c.config, mock: c.mock && RunMode.usesSyntheticData(widget: id)) }
         builtIns[id] = w
         builtInSubscriptions[id] = w.tileChanged.sink { [weak self] in
             MainActor.assumeIsolated { self?.builtInChanged(id) }

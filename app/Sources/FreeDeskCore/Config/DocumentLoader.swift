@@ -28,7 +28,8 @@ extension ConfigDocument {
 extension FreeDeskConfig: ConfigDocument {
     public static let fileName = "config.json"
     public static var migrator: ConfigMigrator { .standard }
-    public static var initial: FreeDeskConfig { .defaults }
+    /// Demo mode starts with the synthetic demo configuration.
+    public static var initial: FreeDeskConfig { DemoMode.isOn ? DemoMode.config : .defaults }
     public static func validate(_ document: FreeDeskConfig) -> [ConfigIssue] { ConfigValidator.validate(document) }
 }
 

@@ -221,7 +221,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private func processes() -> [Int32: String] {
         let own = getpid()
         var out: [Int32: String] = [:]
-        for p in runningApps.snapshot() where p.pid != own {
+        for p in RunMode.filterForDemo(runningApps.snapshot(), config: config) where p.pid != own {
             if let key = WorkspaceAppKey.key(for: p, settings: config.dock) { out[p.pid] = key }
         }
         return out

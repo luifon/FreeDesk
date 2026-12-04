@@ -119,7 +119,7 @@ final class DockController {
     }
 
     private func refresh() {
-        processes = runningApps.snapshot()
+        processes = RunMode.filterForDemo(runningApps.snapshot(), config: config)
         content = DockModel.build(workspace: workspace, settings: config.dock, processes: processes,
                                   ownPid: getpid(), disabledWidgets: config.widgets.disabledWidgets,
                                   appName: { SystemCatalog.isInstalled($0) ? SystemCatalog.appName($0) : nil })

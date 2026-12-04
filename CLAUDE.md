@@ -16,6 +16,8 @@ earlier work on it.
   to open a page.
   `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the meeting urgency and
   `FREEDESK_MOCK_CONTROLS=recording-pt` the dictation state (`docs/notch.md`).
+- Recordings for other people: `tools/freedesk-demo start|step|stop`
+  (`docs/demo.md`): synthetic data, a separate demo folder, only demo apps.
 
 ## Doing the work
 

@@ -238,11 +238,42 @@ final class CalendarService {
     /// Switches to synthetic data for `FREEDESK_MOCK=1`, once: the notch and
     /// the calendar widget share it. `FREEDESK_MOCK_CALENDAR` sets the time
     /// of the next meeting (`CalendarMockData.Scenario`).
+    ///
+    /// `FREEDESK_MOCK_CALENDAR=steps` (for a recorded demo) starts with the
+    /// next meeting in 2 hours; each SIGUSR1 (`pkill -USR1 -x FreeDesk`)
+    /// moves it to the next of `CalendarMockData.Scenario.steps` (12
+    /// minutes: amber; 3 minutes: red with the notch flash; started), and
+    /// after the last one back to the first.
     func useMockFromEnvironment() {
         guard mock == nil else { return }
         let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_CALENDAR"] ?? ""
+        if raw == "steps" {
+            useMock(CalendarMockData.make(now: now(), scenario: CalendarMockData.Scenario.steps[0], days: days))
+            startStepSignal()
+            return
+        }
         let scenario = CalendarMockData.Scenario(rawValue: raw) ?? .twelveMinutes
         useMock(CalendarMockData.make(now: now(), scenario: scenario, days: days))
+    }
+
+    private var stepIndex = 0
+    private var stepSignal: DispatchSourceSignal?
+
+    private func startStepSignal() {
+        signal(SIGUSR1, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.nextStep()
+        }
+        source.resume()
+        stepSignal = source
+    }
+
+    private func nextStep() {
+        let steps = CalendarMockData.Scenario.steps
+        stepIndex = (stepIndex + 1) % steps.count
+        freedeskLog("calendar: mock step \(steps[stepIndex].rawValue)")
+        useMock(CalendarMockData.make(now: now(), scenario: steps[stepIndex], days: days))
     }
 
     /// Switches to synthetic data for `FREEDESK_MOCK=1`.

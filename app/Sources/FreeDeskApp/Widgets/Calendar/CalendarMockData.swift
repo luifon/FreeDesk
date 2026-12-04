@@ -8,7 +8,9 @@ import FreeDeskCore
 /// - `12m` (default): it starts in 12 minutes (amber);
 /// - `3m`: in 3 minutes (red, flashing);
 /// - `live`: it started 5 minutes ago (red, flashing, "live");
-/// - `later`: in 2 hours (calm).
+/// - `later`: in 2 hours (calm);
+/// - `steps`: `later` first; each SIGUSR1 moves to the next state
+///   (`Scenario.steps`, `CalendarService.useMockFromEnvironment`).
 ///
 /// SYNTHETIC ONLY. This repo is public: invented titles, people and
 /// example.com addresses.
@@ -24,6 +26,9 @@ struct CalendarMockData {
 
     enum Scenario: String {
         case twelveMinutes = "12m", threeMinutes = "3m", live, later
+
+        /// The order of `FREEDESK_MOCK_CALENDAR=steps`: calm, amber, red, live.
+        static let steps: [Scenario] = [.later, .twelveMinutes, .threeMinutes, .live]
 
         var nextStartOffset: TimeInterval {
             switch self {

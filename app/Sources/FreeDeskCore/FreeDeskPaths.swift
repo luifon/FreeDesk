@@ -20,9 +20,19 @@ public struct FreeDeskPaths: Sendable, Equatable {
         legacyDirectory = appSupport.appendingPathComponent("NotchWidget", isDirectory: true)
     }
 
-    /// Paths for the current user's home folder.
+    /// The paths of demo mode (`DemoMode`): both folders are inside
+    /// `<support folder>/demo/`, so nothing outside it is read or written.
+    public init(demoHome home: URL) {
+        let normal = FreeDeskPaths(home: home)
+        supportDirectory = normal.supportDirectory.appendingPathComponent(DemoMode.folderName, isDirectory: true)
+        legacyDirectory = supportDirectory.appendingPathComponent("legacy", isDirectory: true)
+    }
+
+    /// Paths for the current user's home folder; the demo folder in demo
+    /// mode (`FREEDESK_DEMO=1`).
     public static var standard: FreeDeskPaths {
-        FreeDeskPaths(home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        return DemoMode.isOn ? FreeDeskPaths(demoHome: home) : FreeDeskPaths(home: home)
     }
 
     // MARK: FreeDesk's own files

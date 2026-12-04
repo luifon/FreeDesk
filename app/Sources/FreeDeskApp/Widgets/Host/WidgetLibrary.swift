@@ -101,6 +101,10 @@ final class WidgetLibrary {
 
     func widget(_ id: String) -> CustomWidget? { widgets.first { $0.id == id } }
 
+    /// True in mock and demo mode: every list button is answered by the
+    /// synthetic producer, so none is shown as not configured.
+    var answersEveryAction: Bool { injected }
+
     /// Shows `documents` instead of files (`FREEDESK_MOCK=1`). Nothing is
     /// read from or written to the widgets folder afterwards.
     func inject(_ documents: [WidgetDocument], widgets: [CustomWidget]) {
@@ -274,6 +278,10 @@ final class WidgetLibrary {
             saveDismissals()
             changes.send(id)
         }
+        if injected {
+            if !dismisses { answerInjected(action, item: item, widget: id) }
+            return
+        }
         let failed: (String) -> Void = { [weak self] message in
             guard let self else { return }
             if dismisses { self.undoDismissal(id, item.id) }
@@ -291,6 +299,24 @@ final class WidgetLibrary {
             failed("\"\(actionId)\" is not defined in config.json")
         case .command(let argv):
             run(argv, label: action.label, widget: id, item: item.id, onFailure: failed)
+        }
+    }
+
+    /// Mock and demo mode: no command runs and no outbox is written. The
+    /// item shows the button as running for a moment, then the synthetic
+    /// producer's answer replaces the document (`MockWidgets.answer`).
+    private func answerInjected(_ action: WidgetItemAction, item: ListPanel.Item, widget id: String) {
+        setStatus(id, item.id, .running(actionLabel: action.label))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.itemStatus[id]?[item.id] = nil
+                if case .valid(let document, _) = self.states[id],
+                   let next = MockWidgets.answer(document, removing: item.id) {
+                    self.states[id] = .valid(next, warnings: [])
+                }
+                self.changes.send(id)
+            }
         }
     }
 

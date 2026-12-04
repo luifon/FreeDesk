@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         startDictationState()
 
-        if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1" {
+        if RunMode.usesSyntheticData {
             mockMode = true
             // Synthetic meetings (`CalendarMockData`, the same data as the
             // calendar widget; `FREEDESK_MOCK_CALENDAR` sets the time of the
@@ -206,10 +206,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func startWidgets() {
         widgetLibrary = WidgetLibrary()
         widgetHost = WidgetHost(library: widgetLibrary)
-        if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] != "1" {
+        if !RunMode.usesSyntheticData {
             widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
         }
-        let mock = ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1"
+        let mock = RunMode.usesSyntheticData
         widgetHost.configureBuiltIns(appConfig.active, mock: mock)
         widgetHost.attachToDock()
         appConfig.$config
@@ -572,7 +572,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().setFrame(frame, display: true)
-        }, completionHandler: { [weak self] in self?.layoutBandAndCarousel(in: frame) })
+        }, completionHandler: { [weak self] in
+            self?.layoutBandAndCarousel(in: frame)
+            // A shorter page can leave the pointer outside the panel without
+            // a mouseExited; the panel would then stay open.
+            self?.container.syncHoverWithPointer()
+        })
     }
 
     private func layoutBandAndCarousel(in frame: NSRect) {

@@ -13,6 +13,9 @@ import FreeDeskCore
 /// Environment:
 /// - `FREEDESK_MOCK=1`: the Dock shows, but the macOS Dock settings and other
 ///   apps' windows are not changed.
+/// - `FREEDESK_DEMO=1` (`DemoMode`): synthetic data, but the macOS Dock is
+///   hidden and workspaces move the windows of the apps the demo
+///   configuration names.
 /// - `FREEDESK_MACOS_DOCK=keep`: do not hide the macOS Dock.
 /// - `FREEDESK_DOCK=off`: no Dock at all (the notch only).
 @MainActor
@@ -26,7 +29,9 @@ final class DockRuntime: NSObject {
     private var signalSources: [DispatchSourceSignal] = []
     private var terminating = false
 
-    var isMockMode: Bool { ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1" }
+    /// Mock mode without demo mode: the macOS Dock settings and other apps'
+    /// windows are not changed (`RunMode.leavesMacUnchanged`).
+    var isMockMode: Bool { RunMode.leavesMacUnchanged }
 
     /// Opens Settings on a tab; set by the app delegate, which owns the
     /// Settings window.

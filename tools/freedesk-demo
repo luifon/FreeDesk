@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# freedesk-demo: run FreeDesk in demo mode for a screen recording, and go back.
+#
+# Demo mode (FREEDESK_DEMO=1, docs/demo.md) shows synthetic data in every
+# widget and the notch, reads and writes only
+# ~/Library/Application Support/FreeDesk/demo/, and puts only the apps of the
+# demo configuration in the Dock and in workspaces.
+#
+#   freedesk-demo start   Stops the launchd job dev.freedesk.app (FreeDesk
+#                         restores the macOS Dock when it quits) and starts
+#                         the installed FreeDesk.app as the launchd job
+#                         dev.freedesk.demo with FREEDESK_DEMO=1 and
+#                         FREEDESK_MOCK_CALENDAR=steps. launchd starts the
+#                         bundle, so macOS applies the bundle's own
+#                         Accessibility and Screen Recording permissions.
+#   freedesk-demo step    Moves the next synthetic meeting to its next state
+#                         (2 hours, 12 minutes, 3 minutes, started; SIGUSR1).
+#   freedesk-demo stop    Stops dev.freedesk.demo, restores the macOS Dock
+#                         and screenshot settings from the demo folder's
+#                         backups (with freedesk-off's restore steps), and
+#                         starts dev.freedesk.app again.
+#   freedesk-demo reset   Deletes the demo folder (only while no demo runs),
+#                         so the next start begins with the demo
+#                         configuration and no notes, screenshots or window
+#                         records.
+#
+# Exit status 0 when every step was checked; otherwise 1 with the reason.
+
+set -uo pipefail
+
+LABEL="dev.freedesk.app"
+DEMO_LABEL="dev.freedesk.demo"
+DOMAIN="gui/$(id -u)"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SUPPORT="$HOME/Library/Application Support/FreeDesk"
+DEMO="$SUPPORT/demo"
+DEMO_PLIST="$DEMO/$DEMO_LABEL.plist"
+LOG_DIR="$HOME/Library/Logs/FreeDesk"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+fail() { echo "error: $*" >&2; exit 1; }
+is_loaded() { launchctl print "$DOMAIN/$1" >/dev/null 2>&1; }
+
+# The freedesk-off next to this script (repo or ~/.local/bin), else the
+# installed one.
+off_script() {
+  if [ -x "$SELF_DIR/freedesk-off" ]; then echo "$SELF_DIR/freedesk-off"
+  elif command -v freedesk-off >/dev/null 2>&1; then command -v freedesk-off
+  else return 1; fi
+}
+
+# Waits up to 15 s until no FreeDesk process of the bundle in $1 runs.
+wait_stopped() {
+  local exe="$1" i
+  for i in $(seq 1 30); do
+    pgrep -f "^$exe\$" >/dev/null || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+start() {
+  [ -f "$PLIST" ] || fail "$PLIST not found; install FreeDesk with tools/install-launchd.sh first"
+  is_loaded "$DEMO_LABEL" && fail "the demo already runs ($DEMO_LABEL)"
+  local exe
+  exe="$(plutil -extract ProgramArguments.0 raw -o - "$PLIST")" || fail "cannot read the program path from $PLIST"
+  [ -x "$exe" ] || fail "$exe is not an executable"
+  if is_loaded "$LABEL"; then
+    launchctl bootout "$DOMAIN/$LABEL" || fail "launchctl bootout $LABEL failed"
+    wait_stopped "$exe" || fail "FreeDesk did not stop within 15 s"
+    echo "stopped $LABEL"
+  fi
+  mkdir -p "$DEMO" "$LOG_DIR"
+  rm -f "$DEMO_PLIST"
+  plutil -create xml1 "$DEMO_PLIST"
+  plutil -insert Label -string "$DEMO_LABEL" "$DEMO_PLIST"
+  plutil -insert ProgramArguments -array "$DEMO_PLIST"
+  plutil -insert ProgramArguments.0 -string "$exe" "$DEMO_PLIST"
+  plutil -insert EnvironmentVariables -dictionary "$DEMO_PLIST"
+  plutil -insert EnvironmentVariables.FREEDESK_DEMO -string 1 "$DEMO_PLIST"
+  plutil -insert EnvironmentVariables.FREEDESK_MOCK_CALENDAR -string steps "$DEMO_PLIST"
+  plutil -insert RunAtLoad -bool true "$DEMO_PLIST"
+  plutil -insert ProcessType -string Interactive "$DEMO_PLIST"
+  plutil -insert StandardErrorPath -string "$LOG_DIR/freedesk-demo.log" "$DEMO_PLIST"
+  plutil -lint "$DEMO_PLIST" >/dev/null || fail "$DEMO_PLIST is not valid"
+  launchctl bootstrap "$DOMAIN" "$DEMO_PLIST" || fail "launchctl bootstrap $DEMO_LABEL failed"
+  sleep 3
+  pgrep -f "^$exe\$" >/dev/null || fail "FreeDesk did not start in demo mode; see $LOG_DIR/freedesk-demo.log"
+  echo "started $DEMO_LABEL (demo mode); stop it with: freedesk-demo stop"
+}
+
+step() {
+  is_loaded "$DEMO_LABEL" || fail "no demo runs"
+  launchctl kill SIGUSR1 "$DOMAIN/$DEMO_LABEL" || fail "launchctl kill SIGUSR1 failed"
+}
+
+stop() {
+  local off rc=0
+  if is_loaded "$DEMO_LABEL"; then
+    local exe
+    exe="$(plutil -extract ProgramArguments.0 raw -o - "$DEMO_PLIST" 2>/dev/null || true)"
+    launchctl bootout "$DOMAIN/$DEMO_LABEL" || fail "launchctl bootout $DEMO_LABEL failed"
+    [ -n "$exe" ] && { wait_stopped "$exe" || fail "the demo FreeDesk did not stop within 15 s"; }
+    echo "stopped $DEMO_LABEL"
+  fi
+  off="$(off_script)" || fail "freedesk-off not found; it restores the macOS settings from the demo backups"
+  # The demo FreeDesk restores the macOS Dock when it quits; this restores
+  # what is left after a crash. The screenshot settings do not change on a
+  # normal quit, so they are restored here.
+  FREEDESK_SUPPORT_DIR="$DEMO" lockf -k -t 20 "$DEMO/macos-dock.lock" /bin/bash "$off" --restore-locked || rc=1
+  FREEDESK_SUPPORT_DIR="$DEMO" lockf -k -t 20 "$DEMO/screencapture.lock" /bin/bash "$off" --restore-screencapture-locked || rc=1
+  [ "$rc" = 0 ] || fail "a macOS setting was not restored from the demo backups in $DEMO; $LABEL is not started"
+  if ! is_loaded "$LABEL"; then
+    launchctl bootstrap "$DOMAIN" "$PLIST" || fail "launchctl bootstrap $LABEL failed"
+    echo "started $LABEL"
+  fi
+}
+
+reset() {
+  is_loaded "$DEMO_LABEL" && fail "the demo runs; stop it first"
+  [ -e "$DEMO/screencapture-backup.json" ] && fail "$DEMO/screencapture-backup.json exists; run freedesk-demo stop first"
+  [ -e "$DEMO/macos-dock-backup.json" ] && fail "$DEMO/macos-dock-backup.json exists; run freedesk-demo stop first"
+  rm -rf "$HOME/Library/Application Support/FreeDesk/demo"
+  echo "deleted the demo folder"
+}
+
+case "${1:-}" in
+  start) start ;;
+  step) step ;;
+  stop) stop ;;
+  reset) reset ;;
+  *) echo "usage: freedesk-demo start|step|stop|reset" >&2; exit 2 ;;
+esac

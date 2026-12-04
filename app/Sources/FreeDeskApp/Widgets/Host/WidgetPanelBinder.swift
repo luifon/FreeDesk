@@ -117,7 +117,11 @@ final class WidgetPanelBinder {
             v.onScrollActivity = { [weak self] in self?.onScrollActivity?($0) }
         }
         let w = library.widget(widgetId)
-        v.show(library.visibleList(widgetId, p), configured: Set(library.actions.map(\.id)),
+        // Mock and demo mode answer every button (`WidgetLibrary.perform`).
+        let configured = library.answersEveryAction
+            ? Set(p.allItems.flatMap { $0.actions.map(\.id) })
+            : Set(library.actions.map(\.id))
+        v.show(library.visibleList(widgetId, p), configured: configured,
                dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:])
     }
 

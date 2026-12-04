@@ -99,7 +99,9 @@ line. A yellow calendar on amber is shown as a dark yellow-brown.
 
 - `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the next meeting to 2
   hours away (calm), 12 minutes (amber), 3 minutes (red) or started 5
-  minutes ago (red, live). The default is `12m`.
+  minutes ago (red, live). The default is `12m`. `steps` starts at 2 hours,
+  and each SIGUSR1 moves to the next of 12 minutes, 3 minutes and started
+  (`demo.md`).
 - `FREEDESK_MOCK_CONTROLS=<recording-pt|recording-en|transcribing>` shows a
   dictation state in the bar (see `controls.md`).
 - `FREEDESK_MOCK_EXPAND=1` opens the panel; `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
