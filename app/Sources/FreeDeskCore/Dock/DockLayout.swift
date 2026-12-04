@@ -8,14 +8,16 @@ import Foundation
 /// macOS 27.2 on 2026-12-04 from screenshots of the built-in display
 /// (`CGWindowListCopyWindowInfo` gives only the Dock's full-screen window,
 /// not the bar): the bar is 82 points high (y 895 to 977 on a 982-point
-/// display), its bottom edge is 5 points above the display's bottom edge,
-/// and its corner radius is about 18 points. App icons are 62 points, as in
-/// that Dock, and widget tiles have the same height.
+/// display) and its corner radius is about 18 points. App icons are 62
+/// points, as in that Dock, and widget tiles have the same height. Unlike
+/// the macOS Dock (5 points above the edge), FreeDesk's Dock sits on the
+/// display's bottom edge, with square bottom corners, so no wallpaper shows
+/// below it.
 public enum DockMetrics {
     /// Height of the Dock bar, border included.
     public static let height: CGFloat = 82
-    /// Distance from the bottom edge of the display.
-    public static let bottomMargin: CGFloat = 5
+    /// Distance from the bottom edge of the display: none.
+    public static let bottomMargin: CGFloat = 0
     /// The Dock is at most the display width minus this value.
     public static let sideMargin: CGFloat = 8
     /// Space between the bar's inner edge and the first or last item; with

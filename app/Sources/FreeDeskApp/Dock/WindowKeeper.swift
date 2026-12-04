@@ -216,7 +216,7 @@ final class WindowKeeper: @unchecked Sendable {
               let dock = docks.first(where: { screen.frame.intersects($0) })
         else { return nil }
         let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
-        return DockBand(dock: toAX(dock), usableTop: toAX(screen.frame).minY + menuBar, gap: 4)
+        return DockBand(dock: toAX(dock), usableTop: toAX(screen.frame).minY + menuBar, gap: 0)
     }
 
     private func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }

@@ -99,6 +99,10 @@ final class DockBarView: NSView {
         wantsLayer = true
         layer?.backgroundColor = DockStyle.bar.cgColor
         layer?.cornerRadius = DockMetrics.cornerRadius
+        // The bar sits on the display's bottom edge: rounded top corners,
+        // square bottom corners (the view is not flipped, so max y is the
+        // top).
+        layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer?.borderWidth = DockMetrics.borderWidth
         layer?.borderColor = DockStyle.barBorder.cgColor
         layer?.masksToBounds = true

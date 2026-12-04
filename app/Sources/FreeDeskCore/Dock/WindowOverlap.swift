@@ -14,12 +14,20 @@ public struct DockBand: Equatable, Sendable {
     /// bar).
     public var usableTop: CGFloat
     /// Space kept free between a window's bottom edge and the Dock's top.
+    /// FreeDesk uses 0: windows end exactly at the Dock's top edge.
     public var gap: CGFloat
+    /// A window whose bottom edge is at most this far above `limit` (and
+    /// that is over the Dock horizontally) counts as placed against the
+    /// Dock: it is made taller so it ends exactly at `limit`. This covers
+    /// windows left a few points above the Dock by an earlier gap or Dock
+    /// position. A window further up is not changed.
+    public var snapDistance: CGFloat
 
-    public init(dock: CGRect, usableTop: CGFloat, gap: CGFloat = 4) {
+    public init(dock: CGRect, usableTop: CGFloat, gap: CGFloat = 0, snapDistance: CGFloat = 12) {
         self.dock = dock
         self.usableTop = usableTop
         self.gap = gap
+        self.snapDistance = snapDistance
     }
 
     /// The lowest y a window's bottom edge may reach.
@@ -29,8 +37,18 @@ public struct DockBand: Equatable, Sendable {
 
     /// True when the window covers part of the Dock (with the gap above it).
     public func overlaps(_ window: CGRect) -> Bool {
-        let horizontal = window.maxX > dock.minX && window.minX < dock.maxX
-        return horizontal && window.maxY > limit + 0.5 && window.minY < dock.maxY
+        isOverDock(window) && window.maxY > limit + 0.5 && window.minY < dock.maxY
+    }
+
+    /// True when the window ends a little above the Dock (within
+    /// `snapDistance`, not touching it).
+    public func endsJustAbove(_ window: CGRect) -> Bool {
+        isOverDock(window) && window.maxY < limit - 0.5 && window.maxY >= limit - snapDistance
+            && window.minY >= usableTop - 0.5
+    }
+
+    private func isOverDock(_ window: CGRect) -> Bool {
+        window.maxX > dock.minX && window.minX < dock.maxX
     }
 }
 
@@ -45,8 +63,13 @@ public enum OverlapCorrection: Equatable, Sendable {
 
 public enum WindowOverlap {
     /// The first correction for a window: move it up when it fits above the
-    /// Dock at its size, else make it fill the height above the Dock.
+    /// Dock at its size, else make it fill the height above the Dock. A
+    /// window that ends just above the Dock (`DockBand.endsJustAbove`) is
+    /// made taller so it ends at the Dock's top.
     public static func plan(window: CGRect, band: DockBand) -> OverlapCorrection {
+        if band.endsJustAbove(window) {
+            return .resize(to: CGRect(x: window.minX, y: window.minY, width: window.width, height: band.limit - window.minY))
+        }
         guard band.overlaps(window) else { return .none }
         if window.height <= band.freeHeight {
             return .move(to: CGPoint(x: window.minX, y: band.limit - window.height))

@@ -322,12 +322,12 @@ struct DockLayoutTests {
     func windowFrame() {
         let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
         let narrow = DockLayout.windowFrame(contentWidth: 400, screen: screen)
-        #expect(narrow == CGRect(x: 556, y: 5, width: 400, height: 82))
+        #expect(narrow == CGRect(x: 556, y: 0, width: 400, height: 82))
         let wide = DockLayout.windowFrame(contentWidth: 1574, screen: screen)
         #expect(wide.width == 1496)
         #expect(wide.minX == 8)
         let offset = DockLayout.windowFrame(contentWidth: 400, screen: CGRect(x: -1920, y: 100, width: 1920, height: 1080))
-        #expect(offset.minX == -1920 + 760 && offset.minY == 105)
+        #expect(offset.minX == -1920 + 760 && offset.minY == 100)
     }
 
     @Test("Scrolling: the larger delta decides, the offset stays inside the content")
@@ -492,6 +492,33 @@ struct WindowOverlapTests {
     // Built-in display 1512 × 982, menu bar 37 points; Dock 1496 × 62 at
     // the bottom with 6 points below it (y grows downward).
     private let band = DockBand(dock: CGRect(x: 8, y: 914, width: 1496, height: 62), usableTop: 37, gap: 4)
+
+    // The Dock as installed since 2026-12-04 10:05: 1496 × 82 on the bottom
+    // edge of the 982-point display (top y 900), menu bar 33 points, no gap.
+    private let flush = DockBand(dock: CGRect(x: 8, y: 900, width: 1496, height: 82), usableTop: 33)
+
+    @Test("With no gap a zoomed window ends exactly at the Dock's top")
+    func zoomedNoGap() {
+        #expect(flush.gap == 0 && flush.limit == 900)
+        let w = CGRect(x: 0, y: 33, width: 1512, height: 949)
+        #expect(WindowOverlap.plan(window: w, band: flush) == .resize(to: CGRect(x: 0, y: 33, width: 1512, height: 867)))
+        // A window tiled to the bottom half moves up to end at the Dock's top.
+        let half = CGRect(x: 0, y: 507, width: 1512, height: 475)
+        #expect(WindowOverlap.plan(window: half, band: flush) == .move(to: CGPoint(x: 0, y: 425)))
+    }
+
+    @Test("A window that ends a few points above the Dock is made taller to end at its top")
+    func endsJustAbove() {
+        // Left 9 points above by the earlier 4-point gap and Dock position.
+        let old = CGRect(x: 0, y: 33, width: 1512, height: 858)
+        #expect(WindowOverlap.plan(window: old, band: flush) == .resize(to: CGRect(x: 0, y: 33, width: 1512, height: 867)))
+        // Already at the Dock's top: nothing to do.
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 33, width: 1512, height: 867), band: flush) == .none)
+        // More than 12 points above, or beside the Dock: not moved.
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 33, width: 800, height: 850), band: flush) == .none)
+        let narrow = DockBand(dock: CGRect(x: 556, y: 900, width: 400, height: 82), usableTop: 33)
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 33, width: 500, height: 860), band: narrow) == .none)
+    }
 
     @Test("A window above the Dock is left alone")
     func above() {
