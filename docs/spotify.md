@@ -43,8 +43,9 @@ icons.
 ## Clicks
 
 - A click opens the panel at once; a click on the open tile closes it.
-- A double click (second click within the macOS double-click interval)
-  closes the panel and brings Spotify forward, or starts it.
+- A double click (second click within the macOS double-click interval,
+  measured between the two mouse events' own times) closes the panel and
+  brings Spotify forward, or starts it.
 - Hover shows Spotify's window previews and a right click its app menu,
   as for app icons.
 
@@ -60,7 +61,8 @@ While Spotify does not run, the panel shows the last track and only Play
 is enabled. Play starts Spotify (without bringing it forward), waits until
 Spotify answers, and sends `play`; when Spotify has nothing queued after
 the start, it plays the last track by its `spotify:` URI. FreeDesk stops
-waiting after 20 seconds.
+waiting after 20 seconds, also when a read is still waiting for Spotify or
+for the Automation prompt.
 
 ## Reads
 
@@ -71,8 +73,17 @@ talks to an app that does not run starts it.
 
 The state is read again on Spotify's distributed notification
 `com.spotify.client.PlaybackStateChanged`, when Spotify starts or quits,
-every second while the panel is open, and after each button. Nothing is
-read while no Dock shows the tile.
+and after each button. While the panel is open it is read every second;
+after a read that failed (no answer, an error) the panel reads again after
+2, 4, 8 and then every 16 seconds, so it recovers without a playback
+notification. While the permission is denied, FreeDesk checks again every
+3 seconds with the panel open and each time another app becomes active (for
+example when you come back from System Settings); a denied Apple event
+returns at once and shows no prompt. Nothing is read while no Dock shows
+the tile.
+
+A cover that cannot be loaded is tried again after 5 seconds, then after a
+wait that doubles each time, up to 10 minutes.
 
 ## Files
 

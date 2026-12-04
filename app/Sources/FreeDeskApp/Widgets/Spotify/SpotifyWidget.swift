@@ -63,7 +63,12 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     private var readInFlight = false
     private var readAgain = false
     private var startPlan: SpotifyStartPlan?
+    /// Changes when a start plan begins or ends; callbacks of an earlier
+    /// plan do nothing.
+    private var startGeneration = 0
     private var openPanels = 0
+    /// When the open panel reads again (`SpotifyPanelPoll`).
+    private var poll = SpotifyPanelPoll()
 
     private nonisolated(unsafe) var panelTimer: Timer?
     private nonisolated(unsafe) var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -131,7 +136,21 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
                                               queue: .main, using: appChanged)),
             (workspace, workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil,
                                               queue: .main, using: appChanged)),
+            // Back from System Settings (or any other app): a denied
+            // permission may have been allowed there.
+            (workspace, workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+                                              queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recheckDenied() }
+            }),
         ]
+    }
+
+    /// Reads again while FreeDesk may not control Spotify. A denied Apple
+    /// event returns at once without a prompt, so this only shows a
+    /// permission that was allowed in System Settings.
+    private func recheckDenied() {
+        guard permission == .denied, isRunning else { return }
+        read()
     }
 
     private func stopObserving() {
@@ -161,10 +180,14 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         guard openPanels == 1 else { return }
         if permission == .denied { permission = .unknown }
         refresh()
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        poll.start(at: Date())
+        let t = Timer(timeInterval: SpotifyPanelPoll.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if case .running = self.status { self.read() }
+                if self.poll.isDue(at: Date()), self.isRunning {
+                    self.poll.readStarted()
+                    self.read()
+                }
                 self.stateChanged.send()
             }
         }
@@ -213,7 +236,6 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     /// Reads Spotify's state. A read while one runs is done once after it.
     func read() {
         if mock != nil { refresh(); return }
-        guard permission != .denied else { refresh(); return }
         if readInFlight { readAgain = true; return }
         readInFlight = true
         let script = permission == .granted ? SpotifyScript.read : SpotifyScript.readWaitingForPermission
@@ -266,6 +288,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
                 if startPlan == nil { set(.failed("error \(code)")) }
             }
         }
+        if openPanels > 0 { poll.recorded(status, at: Date()) }
         if startPlan != nil { continueStart(after: snapshot) }
     }
 
@@ -368,8 +391,19 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     /// and plays (`SpotifyStartPlan`).
     private func startAndPlay() {
         guard startPlan == nil, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: spotifyBundleId) else { return }
-        startPlan = SpotifyStartPlan(startedAt: Date(), lastURI: last?.track.uri)
+        let plan = SpotifyStartPlan(startedAt: Date(), lastURI: last?.track.uri)
+        startPlan = plan
+        startGeneration += 1
+        let generation = startGeneration
         set(.starting(last: last))
+        // The plan's own deadline: it ends also while a read or a command
+        // still waits for Spotify (or for the Automation prompt).
+        DispatchQueue.main.asyncAfter(deadline: .now() + plan.deadline.timeIntervalSinceNow + 0.05) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.startGeneration == generation, self.startPlan != nil else { return }
+                self.endStart(gaveUp: true)
+            }
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
@@ -378,8 +412,8 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { [weak self] in
                     freedeskLog("spotify: cannot start Spotify: \(message)")
-                    self?.startPlan = nil
-                    self?.refresh()
+                    guard let self, self.startGeneration == generation else { return }
+                    self.endStart(gaveUp: false)
                 }
             }
         }
@@ -387,13 +421,13 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     }
 
     private func scheduleStartRead() {
+        let generation = startGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.startPollInterval) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.startPlan != nil else { return }
+                guard let self, self.startGeneration == generation, self.startPlan != nil else { return }
                 guard self.isRunning else { self.continueStart(after: nil); return }
                 if self.permission == .denied {
-                    self.startPlan = nil
-                    self.set(.permissionDenied)
+                    self.endStart(gaveUp: false)
                 } else {
                     self.read()
                 }
@@ -401,27 +435,41 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         }
     }
 
+    /// Ends the start plan; callbacks of the plan do nothing afterwards.
+    private func endStart(gaveUp: Bool) {
+        if gaveUp { freedeskLog("spotify: Spotify did not play within \(Int(SpotifyStartPlan.limit)) s after Play") }
+        startPlan = nil
+        startGeneration += 1
+        refresh()
+    }
+
     private func continueStart(after snapshot: SpotifySnapshot?) {
         guard var plan = startPlan else { return }
+        let generation = startGeneration
         let step = plan.next(after: snapshot, now: Date())
         startPlan = plan
         switch step {
         case .waitAndRead:
             scheduleStartRead()
         case .sendPlay:
-            runner.run(SpotifyScript.play) { [weak self] _ in self?.scheduleStartRead() }
+            runner.run(SpotifyScript.play) { [weak self] _ in
+                guard let self, self.startGeneration == generation else { return }
+                self.scheduleStartRead()
+            }
         case .sendPlayTrack(let uri):
             if let script = SpotifyScript.playTrack(uri: uri) {
-                runner.run(script, cache: false) { [weak self] _ in self?.scheduleStartRead() }
+                runner.run(script, cache: false) { [weak self] _ in
+                    guard let self, self.startGeneration == generation else { return }
+                    self.scheduleStartRead()
+                }
             } else {
                 scheduleStartRead()
             }
         case .done:
             startPlan = nil
+            startGeneration += 1
         case .gaveUp:
-            freedeskLog("spotify: Spotify did not play within \(Int(SpotifyStartPlan.limit)) s after Play")
-            startPlan = nil
-            refresh()
+            endStart(gaveUp: true)
         }
     }
 
@@ -473,12 +521,16 @@ final class SpotifyTileFace: TileFace {
     }
 }
 
-/// Album covers, loaded once per URL (only `https` URLs from Spotify).
+/// Album covers, loaded once per URL (only `https` URLs from Spotify). A
+/// URL whose request failed is tried again only after a growing wait
+/// (`SpotifyArtworkRetry`), so an open panel does not request it on every
+/// read.
 @MainActor
 final class SpotifyArtwork {
     private var images: [String: NSImage] = [:]
     private var order: [String] = []
     private var loading: Set<String> = []
+    private var retry = SpotifyArtworkRetry()
     var onLoad: (() -> Void)?
 
     static let keep = 8
@@ -486,7 +538,8 @@ final class SpotifyArtwork {
     func image(_ url: String?) -> NSImage? { url.flatMap { images[$0] } }
 
     func load(_ url: String) {
-        guard images[url] == nil, !loading.contains(url), let u = URL(string: url), u.scheme == "https" else { return }
+        guard images[url] == nil, !loading.contains(url), retry.mayLoad(url, at: Date()),
+              let u = URL(string: url), u.scheme == "https" else { return }
         loading.insert(url)
         URLSession.shared.dataTask(with: u) { data, _, error in
             let image = data.flatMap { NSImage(data: $0) }
@@ -496,12 +549,16 @@ final class SpotifyArtwork {
                     guard let self else { return }
                     self.loading.remove(url)
                     if let image {
+                        self.retry.succeeded(url)
                         self.images[url] = image
                         self.order.append(url)
                         while self.order.count > Self.keep { self.images[self.order.removeFirst()] = nil }
                         self.onLoad?()
                     } else {
-                        freedeskLog("spotify: cover not loaded" + (message.map { ": \($0)" } ?? ""))
+                        let now = Date()
+                        self.retry.failed(url, at: now)
+                        let wait = Int((self.retry.retryAt(url) ?? now).timeIntervalSince(now))
+                        freedeskLog("spotify: cover not loaded" + (message.map { ": \($0)" } ?? "") + "; next try in \(wait) s")
                     }
                 }
             }

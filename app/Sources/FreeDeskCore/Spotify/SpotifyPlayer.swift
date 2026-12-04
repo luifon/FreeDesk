@@ -453,11 +453,20 @@ public struct SpotifyStartPlan: Equatable, Sendable {
         self.lastURI = lastURI.flatMap { SpotifyScript.isValidURI($0) ? $0 : nil }
     }
 
+    /// When FreeDesk stops waiting for Spotify to play, whether or not a
+    /// read or a command is still waiting for Spotify's answer (the first
+    /// read can wait up to `SpotifyScript.promptTimeoutSeconds` for the
+    /// Automation prompt). The widget ends the plan at this time with its
+    /// own timer.
+    public var deadline: Date { startedAt.addingTimeInterval(Self.limit) }
+
+    public func isExpired(at now: Date) -> Bool { now > deadline }
+
     /// The next step for the result of a read at `now` (`nil`: Spotify does
     /// not answer yet).
     public mutating func next(after read: SpotifySnapshot?, now: Date) -> Step {
         if let s = read, s.playback == .playing { return .done }
-        if now.timeIntervalSince(startedAt) > Self.limit { return .gaveUp }
+        if isExpired(at: now) { return .gaveUp }
         guard let s = read else { return .waitAndRead }
         if !sentPlay {
             sentPlay = true

@@ -49,7 +49,10 @@ final class WidgetTileView: NSView {
     /// A built-in widget draws the tile itself; `content` is not used then.
     var face: TileFace? { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
 
-    var onClick: ((WidgetTileView) -> Void)?
+    /// A click with the mouse event's time (`NSEvent.timestamp`, seconds
+    /// since system start), so the double-click test uses when the button
+    /// was pressed, not when the main thread handled the event.
+    var onClick: ((WidgetTileView, TimeInterval) -> Void)?
     /// A right click (the Dock shows the app's menu on an app tile).
     var onRightClick: ((NSEvent, NSView) -> Void)?
     /// The tile left its window (the Dock rebuilt its row).
@@ -239,7 +242,7 @@ final class WidgetTileView: NSView {
     override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true; NSCursor.arrow.set() }
     override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { onClick?(self) }
+    override func mouseDown(with event: NSEvent) { onClick?(self, event.timestamp) }
     override func rightMouseDown(with event: NSEvent) {
         if let onRightClick { onRightClick(event, self) } else { super.rightMouseDown(with: event) }
     }

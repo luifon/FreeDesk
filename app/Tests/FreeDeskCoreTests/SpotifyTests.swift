@@ -294,3 +294,122 @@ struct SpotifyTileClickTests {
                 == [.closePanel(tile: "app:com.spotify.client")])
     }
 }
+
+@Suite("Spotify panel reads (review fixes)")
+struct SpotifyPanelPollTests {
+    let t0 = Date(timeIntervalSince1970: 9000)
+    let playing = SpotifyStatus.running(SpotifySnapshot(playback: .playing, track: exampleTrack))
+
+    @Test("A read that timed out is retried with backoff and the panel recovers without a notification")
+    func timeoutThenRecovery() {
+        var poll = SpotifyPanelPoll()
+        poll.start(at: t0)
+        #expect(poll.isDue(at: t0))
+        poll.readStarted()
+        #expect(!poll.isDue(at: t0.addingTimeInterval(5)))   // nothing due while the read waits
+        poll.recorded(.noAnswer, at: t0.addingTimeInterval(3))
+        #expect(!poll.isDue(at: t0.addingTimeInterval(4)))
+        #expect(poll.isDue(at: t0.addingTimeInterval(5)))    // 2 s after the failure
+        poll.readStarted()
+        poll.recorded(.failed("error -1"), at: t0.addingTimeInterval(5))
+        #expect(poll.nextReadAt == t0.addingTimeInterval(9)) // 4 s
+        poll.readStarted()
+        poll.recorded(playing, at: t0.addingTimeInterval(9)) // Spotify answers again
+        #expect(poll.failures == 0)
+        #expect(poll.nextReadAt == t0.addingTimeInterval(10))
+    }
+
+    @Test("Backoff stops at 16 seconds")
+    func backoffCap() {
+        var poll = SpotifyPanelPoll()
+        var delays: [TimeInterval] = []
+        for i in 0..<7 {
+            let now = t0.addingTimeInterval(Double(i) * 100)
+            poll.recorded(.noAnswer, at: now)
+            delays.append(poll.nextReadAt!.timeIntervalSince(now))
+        }
+        #expect(delays == [2, 4, 8, 16, 16, 16, 16])
+    }
+
+    @Test("Denied is checked again every 3 seconds; nothing is read while Spotify does not run")
+    func deniedAndClosed() {
+        var poll = SpotifyPanelPoll()
+        poll.recorded(.permissionDenied, at: t0)
+        #expect(poll.nextReadAt == t0.addingTimeInterval(3))
+        poll.recorded(.waiting, at: t0)
+        #expect(poll.nextReadAt == t0.addingTimeInterval(2))
+        poll.recorded(.notRunning(last: nil), at: t0)
+        #expect(poll.nextReadAt == nil)
+        #expect(!poll.isDue(at: t0.addingTimeInterval(3600)))
+    }
+}
+
+@Suite("Spotify Play deadline (review fixes)")
+struct SpotifyStartDeadlineTests {
+    @Test("The deadline ends the plan while a read is still in flight")
+    func deadline() {
+        let t0 = Date(timeIntervalSince1970: 5000)
+        let plan = SpotifyStartPlan(startedAt: t0, lastURI: nil)
+        #expect(plan.deadline == t0.addingTimeInterval(SpotifyStartPlan.limit))
+        // The first read can wait for the Automation prompt far longer.
+        #expect(Double(SpotifyScript.promptTimeoutSeconds) > SpotifyStartPlan.limit)
+        #expect(!plan.isExpired(at: t0.addingTimeInterval(SpotifyStartPlan.limit - 0.1)))
+        #expect(plan.isExpired(at: t0.addingTimeInterval(SpotifyStartPlan.limit + 0.1)))
+        var late = plan
+        #expect(late.next(after: SpotifySnapshot(playback: .paused, track: exampleTrack),
+                          now: t0.addingTimeInterval(SpotifyStartPlan.limit + 100)) == .gaveUp)
+    }
+}
+
+@Suite("Spotify cover retries (review fixes)")
+struct SpotifyArtworkRetryTests {
+    let t0 = Date(timeIntervalSince1970: 7000)
+    let url = "https://example.com/cover.jpg"
+
+    @Test("A failed cover waits 5 s, then 10 s, then 20 s; a success clears it")
+    func backoff() {
+        var r = SpotifyArtworkRetry()
+        #expect(r.mayLoad(url, at: t0))
+        r.failed(url, at: t0)
+        #expect(!r.mayLoad(url, at: t0.addingTimeInterval(1)))   // the next panel read does not retry
+        #expect(r.mayLoad(url, at: t0.addingTimeInterval(5)))
+        r.failed(url, at: t0.addingTimeInterval(5))
+        #expect(r.retryAt(url) == t0.addingTimeInterval(15))
+        r.failed(url, at: t0.addingTimeInterval(15))
+        #expect(r.retryAt(url) == t0.addingTimeInterval(35))
+        r.succeeded(url)
+        #expect(r.mayLoad(url, at: t0.addingTimeInterval(16)))
+        #expect(r.mayLoad("https://example.com/other.jpg", at: t0))
+    }
+
+    @Test("The wait stops at 10 minutes and at most 32 URLs are kept")
+    func limits() {
+        var r = SpotifyArtworkRetry()
+        for i in 0..<30 { r.failed(url, at: t0.addingTimeInterval(Double(i))) }
+        #expect(r.retryAt(url) == t0.addingTimeInterval(29 + SpotifyArtworkRetry.maxDelay))
+        for i in 0..<40 { r.failed("https://example.com/\(i).jpg", at: t0.addingTimeInterval(100 + Double(i))) }
+        #expect(r.retryAt(url) == nil)                              // the oldest failure was dropped
+        #expect(r.retryAt("https://example.com/39.jpg") != nil)
+    }
+}
+
+@Suite("Spotify tile clicks use event times (review fixes)")
+struct SpotifyEventTimeTests {
+    @Test("Two clicks pressed 0.7 s apart are not a double click, even when handled back to back")
+    func eventTimes() {
+        var m = TileClickMachine()
+        // The times are the mouse events' timestamps; the main thread may
+        // handle both events at the same moment.
+        _ = m.click(tile: "app:com.spotify.client", hasApp: true, at: 100.0, doubleClickInterval: 0.5)
+        #expect(m.click(tile: "app:com.spotify.client", hasApp: true, at: 100.7, doubleClickInterval: 0.5)
+                == [.closePanel(tile: "app:com.spotify.client")])
+    }
+
+    @Test("Two clicks pressed 0.3 s apart are a double click, even when the second is handled late")
+    func lateHandling() {
+        var m = TileClickMachine()
+        _ = m.click(tile: "app:com.spotify.client", hasApp: true, at: 100.0, doubleClickInterval: 0.5)
+        #expect(m.click(tile: "app:com.spotify.client", hasApp: true, at: 100.3, doubleClickInterval: 0.5)
+                == [.closePanel(tile: "app:com.spotify.client"), .activateApp(tile: "app:com.spotify.client")])
+    }
+}

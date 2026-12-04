@@ -110,7 +110,7 @@ final class WidgetHost {
                   activate: (() -> Void)? = nil, showMenu: ((NSEvent, NSView) -> Void)? = nil) -> WidgetTileView {
         let t = WidgetTileView(widgetId: widgetId, appBundleId: appBundleId)
         t.displayId = displayId
-        t.onClick = { [weak self] tile in self?.clicked(tile) }
+        t.onClick = { [weak self] tile, time in self?.clicked(tile, at: time) }
         t.onRightClick = showMenu
         // A tile that leaves its window takes its open panel with it; the
         // tile stays registered in case the Dock adds it again.
@@ -233,9 +233,11 @@ final class WidgetHost {
         return t.displayId.map { "\($0)/\(slot)" } ?? slot
     }
 
-    private func clicked(_ t: WidgetTileView) {
+    /// `time` is the mouse event's timestamp (the same clock as
+    /// `systemUptime`).
+    private func clicked(_ t: WidgetTileView, at time: TimeInterval) {
         let effects = machine.click(tile: key(t), hasApp: t.appBundleId != nil,
-                                    at: ProcessInfo.processInfo.systemUptime,
+                                    at: time,
                                     doubleClickInterval: NSEvent.doubleClickInterval)
         for e in effects {
             switch e {
