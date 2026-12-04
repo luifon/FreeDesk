@@ -24,3 +24,15 @@ news-votes.json
 news-opens.json
 finance.json
 weather-config.json
+
+# FreeDesk runtime files (~/Library/Application Support/FreeDesk/). Same
+# reason as above: they hold the operator's apps, folders, links, commands and
+# notes. Synthetic examples committed to the repo end in `.example.json`
+# (for example docs/examples/example-tasks.widget.example.json), which the
+# last rule keeps visible.
+config.json
+layouts.json
+quick-notes*.json*
+*.widget.json
+*.actions.jsonl
+!*.example.json

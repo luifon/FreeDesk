@@ -1,4 +1,5 @@
 import Foundation
+import FreeDeskCore
 
 /// Current weather + today's high/low from Open-Meteo (keyless). Location comes
 /// from a local config file so the public repo never hardcodes a personal
@@ -38,8 +39,7 @@ struct WeatherConfig: Codable {
 }
 
 final class WeatherSource {
-    static let configPath = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/NotchWidget/weather-config.json")
+    static let configPath = FreeDeskPaths.standard.weatherConfig
 
     // Generic committed default (São Paulo) — the local config overrides it.
     private var config: WeatherConfig {

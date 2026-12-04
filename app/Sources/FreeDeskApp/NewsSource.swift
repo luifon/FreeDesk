@@ -1,4 +1,5 @@
 import Foundation
+import FreeDeskCore
 
 /// Ranked news produced by an external fetcher and dropped at a fixed neutral
 /// path. The widget never fetches or ranks anything — it displays the summary
@@ -123,11 +124,9 @@ enum ISODate {
 /// `news-opens.json`, the widget's outboxes. The three files are independent:
 /// the producer may rewrite the summary at any time and never touches an outbox.
 final class NewsSource {
-    private static let dir = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/NotchWidget")
-    static let path = dir.appendingPathComponent("news.json")
-    static let votesPath = dir.appendingPathComponent("news-votes.json")
-    static let opensPath = dir.appendingPathComponent("news-opens.json")
+    static let path = FreeDeskPaths.standard.newsSummary
+    static let votesPath = FreeDeskPaths.standard.newsVotes
+    static let opensPath = FreeDeskPaths.standard.newsOpens
 
     /// How long an outbox entry stays. The producer reads on its own cadence and
     /// never clears entries, so the widget drops only the ones old enough that
@@ -228,7 +227,7 @@ final class NewsSource {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(box) else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // `.atomic` writes a sibling temp file and renames it over the target, so
         // a producer reading concurrently never sees a half-written outbox.
         try? data.write(to: url, options: .atomic)

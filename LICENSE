@@ -22,7 +22,7 @@ SOFTWARE.
 
 ---
 
-The file app/Sources/NotchWidget/CGSSpace.swift is derived from boring.notch
+The file app/Sources/FreeDeskApp/CGSSpace.swift is derived from boring.notch
 (https://github.com/TheBoredTeam/boring.notch) and remains licensed under the
 Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/), as noted in its
 header. All other files are under the MIT license above.

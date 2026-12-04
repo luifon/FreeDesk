@@ -1,4 +1,5 @@
 import Foundation
+import FreeDeskCore
 
 /// Day-over-day finance summary, produced by an external tool and dropped at a
 /// fixed neutral path. The widget only displays it — it never computes net
@@ -23,8 +24,7 @@ struct FinanceSummary: Codable {
 /// Reads the finance summary from Application Support. The producer (whatever it
 /// is) writes to this same path; the widget stays ignorant of its source.
 final class FinanceSource {
-    static let path = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/NotchWidget/finance.json")
+    static let path = FreeDeskPaths.standard.financeSummary
 
     func load() -> FinanceSummary? {
         guard let data = try? Data(contentsOf: Self.path) else { return nil }

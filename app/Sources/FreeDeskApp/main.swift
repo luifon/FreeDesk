@@ -1,4 +1,5 @@
 import AppKit
+import FreeDeskCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NotchPanel!
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var collapsePending = false     // the pointer left mid-gesture
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        migrateSupportFolder()
         guard let g = NotchGeometry.current() else {
             log("no notched display found"); NSApp.terminate(nil); return
         }
@@ -89,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         applyCollapsedFrame()
 
-        if ProcessInfo.processInfo.environment["NOTCH_MOCK"] == "1" {
+        if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1" {
             mockMode = true
             // SYNTHETIC ONLY. This repo is public. Never paste real names,
             // meeting titles, holdings, figures, or ranking
@@ -119,10 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastCards = mock
             applyCollapsedFrame()
             updateFlash()
-            if ProcessInfo.processInfo.environment["NOTCH_MOCK_EXPAND"] == "1" {
+            if ProcessInfo.processInfo.environment["FREEDESK_MOCK_EXPAND"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self else { return }
-                    if let p = ProcessInfo.processInfo.environment["NOTCH_MOCK_PAGE"] {
+                    if let p = ProcessInfo.processInfo.environment["FREEDESK_MOCK_PAGE"] {
                         if let i = Int(p) {
                             self.carousel.index = i
                         } else if let i = self.carousel.pages.firstIndex(where: { $0.name == p.lowercased() }) {
@@ -159,7 +161,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshWeather()
         }
 
-        log("notch widget up")
+        log("FreeDesk up")
+    }
+
+    /// Copies FreeDesk's own files from the folder of the earlier app name.
+    /// A failure is logged and the app still starts: the weather page then
+    /// uses its default location, as it does with no config file.
+    private func migrateSupportFolder() {
+        do {
+            let outcome = try SupportFolderMigration.run(paths: .standard)
+            if !outcome.copied.isEmpty {
+                log("copied from the legacy support folder: \(outcome.copied.joined(separator: ", "))")
+            }
+        } catch {
+            log("support folder migration failed: \(error)")
+        }
     }
 
     private func defaultPages() -> [PageContent] {
@@ -288,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: mock news
 
-    /// A plausible ranked set for `NOTCH_MOCK=1`: varied sources and ages, one
+    /// A plausible ranked set for `FREEDESK_MOCK=1`: varied sources and ages, one
     /// title long enough to wrap, a couple already voted (one with a reason key,
     /// one with free text), and a couple already read.
     ///

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd job that starts FreeDesk at login. Do not copy this file by hand:
+  tools/install-launchd.sh replaces the placeholders and loads the job.
+    __FREEDESK_APP__  absolute path of the built FreeDesk.app
+    __USER_HOME__     the user's home folder
+  KeepAlive with SuccessfulExit = false restarts FreeDesk after a crash and
+  leaves it stopped after a normal quit (for example "Turn off FreeDesk").
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.freedesk.app</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__FREEDESK_APP__/Contents/MacOS/FreeDesk</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardErrorPath</key>
+    <string>__USER_HOME__/Library/Logs/FreeDesk/freedesk.log</string>
+</dict>
+</plist>

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Create the self-signed code-signing identity Nucleus release builds use.
+# Create the self-signed code-signing identity for FreeDesk builds.
+#
+# The text below comes from the Nucleus copy of this script (ADR-030 there).
 #
 # Why this exists (ADR-030): macOS ties a privacy grant (Full Disk Access,
 # Documents, …) to the exact code hash of the binary it was granted to. Cargo
@@ -14,11 +16,11 @@
 #
 # Idempotent — re-running when the identity already exists is a no-op.
 #
-# Usage: ./tools/codesign/create-identity.sh
+# Usage: ./app/tools/codesign/create-identity.sh
 
 set -euo pipefail
 
-CN="${NOTCH_CODESIGN_CN:-NotchWidget Code Signing}"
+CN="${FREEDESK_CODESIGN_CN:-FreeDesk Code Signing}"
 
 # No -v. A self-signed certificate is untrusted by design and never appears in
 # the "valid identities" list, so checking with -v always finds nothing and this
@@ -102,6 +104,7 @@ Two things to know.
    builds ever need to run unattended, move the identity into a dedicated
    keychain whose password lives in .env and unlock it in tools/build.sh.
 
-Next: ./tools/build.sh
-Then:  grant Full Disk Access to target/release/nucleus in System Settings.
+Next: ./app/tools/build-app.sh   (set FREEDESK_CODESIGN_IDENTITY if more than
+      one known identity exists; the build script lists its search order)
+Then: start FreeDesk.app and allow the permission prompts.
 NOTE

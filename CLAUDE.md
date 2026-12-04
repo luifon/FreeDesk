@@ -1,7 +1,19 @@
-# Working on notch-widget
+# Working on FreeDesk
 
-Rules for changes to this macOS notch and menu-bar widget. They come from
-corrections during earlier work on it.
+Rules for changes to FreeDesk, the macOS notch, menu-bar and Dock app (the
+earlier name of this repo was notch-widget). They come from corrections during
+earlier work on it.
+
+## Build, run, test
+
+- `cd app && swift test` runs the unit tests (`FreeDeskCoreTests`).
+- `app/tools/build-app.sh` builds and signs `app/FreeDesk.app`.
+- `tools/install-launchd.sh` installs the launchd job `dev.freedesk.app` and
+  starts FreeDesk. After a rebuild without a plist change,
+  `launchctl kickstart -k gui/$(id -u)/dev.freedesk.app` restarts it.
+- Synthetic data for screenshots: start the binary with `FREEDESK_MOCK=1`;
+  add `FREEDESK_MOCK_EXPAND=1` and `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
+  to open a page.
 
 ## Doing the work
 

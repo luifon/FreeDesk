@@ -1,69 +1,113 @@
-# NotchWidget
+# FreeDesk
 
-A macOS notch widget for your next meeting. It sits in the menu bar wrapped
-around the camera cutout, colors itself by how close the meeting is (blue when
-far, amber inside ~15 min, red inside ~5 min or while live), and flashes
-red↔black once a meeting is imminent until you acknowledge it. Hover to expand
-a panel below the notch with your next few meetings and a carousel for other
-widgets.
+A macOS desktop app built for Nucleus: a notch bar now, and a Dock
+replacement with workspaces and widgets in later parts.
 
-Meeting data comes from EventKit, so it reads every calendar in the macOS
-Calendar app — iCloud, Google, Exchange, CalDAV, local — with no per-provider
-setup.
+The notch bar sits in the menu bar around the camera cutout. It shows the
+next meeting and colors itself by how close the meeting is: blue when far,
+amber inside 15 minutes, red inside 5 minutes or while the meeting is live.
+It flashes red and black once a meeting is 5 minutes away or less, until you
+click its card. Hover over it to open a panel below the notch with pages for
+meetings, news, weather and finance.
+
+Meeting data comes from EventKit, so FreeDesk reads every calendar in the
+macOS Calendar app (iCloud, Google, Exchange, CalDAV, local) without setup per
+provider.
 
 ## Status
 
-Early / work in progress.
+Work in progress. The repo was named notch-widget before the rename to
+FreeDesk.
 
-## Build & run
+## Requirements
+
+- macOS 14 or later
+- Xcode with Swift 6 (the package uses Swift Testing)
+
+FreeDesk is built from source only. There are no notarized releases.
+
+## Build and run
+
+One time, create the self-signed signing identity:
 
 ```sh
-cd app
-./tools/build-app.sh          # builds NotchWidget.app and code-signs it
-open NotchWidget.app
+./app/tools/codesign/create-identity.sh
 ```
 
-Grant calendar access when prompted. The build is signed with a stable
-self-signed identity so the grant survives rebuilds (see below).
+The first build that uses it shows "codesign wants to use your confidential
+information stored in your keychain". Click **Always Allow**.
 
-Requires macOS 13+, Swift 5.9+.
+Build, then install the launchd job that starts FreeDesk at login:
+
+```sh
+./app/tools/build-app.sh        # builds and signs app/FreeDesk.app
+./tools/install-launchd.sh      # installs dev.freedesk.app and starts FreeDesk
+```
+
+After a later rebuild, restart the running app:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/dev.freedesk.app
+```
+
+FreeDesk writes its log to `~/Library/Logs/FreeDesk/freedesk.log` and keeps its
+files in `~/Library/Application Support/FreeDesk/`.
+
+Run the unit tests:
+
+```sh
+cd app && swift test
+```
+
+## Permissions
+
+macOS records each privacy grant for the bundle id and the signing
+certificate. Because the build always signs with the same certificate, a
+grant stays valid after a rebuild. A build signed with a different
+certificate, or with a different bundle id, makes macOS ask again.
+
+- **Calendars**: asked on the first start. Allow it to see meetings.
+- **Microphone, Automation (Spotify)**: asked by later parts when the feature
+  is first used.
+- **Accessibility, Screen Recording**: later parts (the Dock and window
+  previews) ask for them at runtime. They have no prompt string in the bundle;
+  grant them in System Settings → Privacy & Security.
 
 ## How it draws on the notch
 
-macOS keeps the menu bar in front of everything, so a normal window can't paint
-the strip beside the notch. NotchWidget uses the private CoreGraphics/SkyLight
-"Spaces" API (`app/Sources/NotchWidget/CGSSpace.swift`) to place its window in a
-top-level space that renders above the menu bar. This is the same technique
-boring.notch uses. Because it relies on private APIs, this app cannot ship on
+macOS keeps the menu bar in front of normal windows, so a normal window
+cannot draw the strip beside the notch. FreeDesk uses the private
+CoreGraphics/SkyLight "Spaces" API (`app/Sources/FreeDeskApp/CGSSpace.swift`)
+to place its window in a space at a level above the menu bar. boring.notch
+uses the same technique. Because it uses private APIs, this app cannot ship on
 the Mac App Store.
 
-## Code signing (persistent permissions)
+## Package layout
 
-macOS ties a privacy grant (calendar access) to the code signature. An ad-hoc
-signature changes every build, so the grant would be re-prompted each time. The
-build signs with a stable self-signed certificate instead:
-
-```sh
-./app/tools/codesign/create-identity.sh   # one-time: mint the signing cert
-./app/tools/build-app.sh                   # signs with it
-```
+- `app/Sources/FreeDeskCore`: logic without AppKit UI, unit-tested.
+- `app/Sources/FreeDeskApp`: the AppKit app (executable `FreeDesk`).
+- `app/Tests/FreeDeskCoreTests`: Swift Testing tests for `FreeDeskCore`.
+- `launchd/`: the launchd job template that `tools/install-launchd.sh` fills in.
 
 ## Secret scanning
 
-A pre-commit hook blocks personal information from landing in this public repo.
+A pre-commit hook blocks personal information from entering this public repo.
 Install it after cloning:
 
 ```sh
 ./tools/install-hooks.sh
 ```
 
-It scans staged changes for generic PII (emails, phone numbers, home paths),
-`.env` values and personal skill names. See `tools/check-secrets.sh`. Names,
-companies and other denylisted terms are scanned by a machine-wide commit
-guard outside this repo (`~/.config/commit-guard`, run from the global git
-hooks), which also covers file paths and commit messages.
+It scans staged changes for generic personal data (emails, phone numbers,
+home paths), `.env` values and personal skill names. See
+`tools/check-secrets.sh`. Names, companies and other denylisted terms are
+scanned by a machine-wide commit guard outside this repo
+(`~/.config/commit-guard`, run from the global git hooks), which also checks
+file paths and commit messages. Runtime files such as `config.json` and
+`*.widget.json` are in `.gitignore`; committed examples end in `.example.json`
+and contain synthetic data only.
 
 ## License
 
-MIT, except `app/Sources/NotchWidget/CGSSpace.swift` which is MPL-2.0 (derived
-from boring.notch). See [LICENSE](LICENSE).
+MIT, except `app/Sources/FreeDeskApp/CGSSpace.swift`, which is MPL-2.0
+(derived from boring.notch). See [LICENSE](LICENSE).
