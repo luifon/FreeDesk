@@ -46,6 +46,11 @@ enum Permission: String, CaseIterable, Identifiable, Sendable {
         /// The state cannot be read now (Spotify is not running).
         case unknown(String)
 
+        var isUnknown: Bool {
+            if case .unknown = self { return true }
+            return false
+        }
+
         var text: String {
             switch self {
             case .granted: return "granted"
@@ -134,9 +139,19 @@ final class PermissionMonitor: ObservableObject {
     @Published private(set) var states: [Permission: Permission.State] = [:]
     private var inFlight: Set<Permission> = []
 
+    /// How long a check may take before the row shows that macOS did not
+    /// answer. The check keeps running; a late answer replaces the text.
+    static let answerLimit: TimeInterval = 3
+
     func refresh() {
         for p in Permission.allCases where !inFlight.contains(p) {
             inFlight.insert(p)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.answerLimit) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.inFlight.contains(p), self.states[p] == nil else { return }
+                    self.states[p] = .unknown("no answer from macOS after \(Int(Self.answerLimit)) s")
+                }
+            }
             DispatchQueue.global(qos: .utility).async {
                 let state = p.check()
                 Task { @MainActor [weak self] in
@@ -171,7 +186,10 @@ struct PermissionsTab: View {
                         .font(SettingsStyle.mono(10.5))
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        if state == .notAsked {
+                        // Also offered when the state cannot be read: asking is
+                        // the only way to get the prompt for a permission whose
+                        // check does not answer.
+                        if state == .notAsked || state?.isUnknown == true {
                             Button("Ask now") { p.ask { monitor.refresh() } }.buttonStyle(FDButtonStyle())
                         }
                         Button("Open System Settings") { NSWorkspace.shared.open(p.settingsURL) }.buttonStyle(FDButtonStyle())
