@@ -61,6 +61,7 @@ extension WidgetPanelBinder: WidgetPanelSource {
 enum WidgetRegistry {
     static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [
         BuiltInWidget.system.rawValue: { SystemStatusWidget() },
+        BuiltInWidget.clocks.rawValue: { ClocksWidget() },
     ]
 
     static func has(_ id: String) -> Bool { factories[id] != nil }

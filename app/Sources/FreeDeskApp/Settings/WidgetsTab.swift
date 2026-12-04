@@ -147,11 +147,7 @@ struct WidgetsTab: View {
 
     private func offset(_ zone: String) -> String {
         guard let tz = TimeZone(identifier: zone) else { return "" }
-        let diff = tz.secondsFromGMT() - TimeZone.current.secondsFromGMT()
-        let hours = Double(diff) / 3600
-        if hours == 0 { return "same time" }
-        let text = hours == hours.rounded() ? String(Int(abs(hours))) : String(format: "%.1f", abs(hours))
-        return "\(hours > 0 ? "+" : "−")\(text) h"
+        return CityClocks.offsetText(CityClocks.offset(tz, from: .current, at: Date()))
     }
 }
 
