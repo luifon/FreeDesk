@@ -151,12 +151,20 @@ restore_locked() {
     echo "test domain $DOCK_DOMAIN: settings restored and checked; no Dock restart"
     return 0
   fi
+  # launchd restarts the Dock (kickstart -k). killall alone can leave the
+  # Mac without a Dock: after many restarts the Dock exits with status 1
+  # and launchd does not start it again. killall only when launchd does
+  # not know the job; a plain kickstart when no new Dock appears in 3 s.
+  local service="gui/$(id -u)/com.apple.Dock.agent"
   before="$(pgrep -x -U "$(id -u)" Dock | head -1 || true)"
-  killall Dock 2>/dev/null
-  case $? in 0|1) ;; *) echo "error: killall Dock failed" >&2; return 6 ;; esac
-  for _ in $(seq 1 100); do
+  if ! launchctl kickstart -k "$service" 2>/dev/null; then
+    killall Dock 2>/dev/null
+    case $? in 0|1) ;; *) echo "error: launchctl kickstart and killall Dock failed" >&2; return 6 ;; esac
+  fi
+  for i in $(seq 1 100); do
     after="$(pgrep -x -U "$(id -u)" Dock | head -1 || true)"
     [ -n "$after" ] && [ "$after" != "$before" ] && break
+    [ "$i" = 30 ] && launchctl kickstart "$service" 2>/dev/null
     sleep 0.1
   done
   if [ -z "$after" ] || [ "$after" = "$before" ]; then
@@ -235,8 +243,8 @@ if [ -n "${SELF:-}" ] && [ -f "$SELF" ]; then
   rc=$?
   case $rc in
     0) ;;
-    3) fail "the macOS Dock still has FreeDesk's values and there is no backup. Restore by hand: defaults delete com.apple.dock autohide-delay; defaults delete com.apple.dock autohide; killall Dock (this restores the macOS defaults, not earlier custom values)" ;;
-    4) fail "the backup $BACKUP is not usable; it is kept. Look at it, then restore the values with defaults write com.apple.dock …; killall Dock" ;;
+    3) fail "the macOS Dock still has FreeDesk's values and there is no backup. Restore by hand: defaults delete com.apple.dock autohide-delay; defaults delete com.apple.dock autohide; launchctl kickstart -k gui/$(id -u)/com.apple.Dock.agent (this restores the macOS defaults, not earlier custom values)" ;;
+    4) fail "the backup $BACKUP is not usable; it is kept. Look at it, then restore the values with defaults write com.apple.dock …; launchctl kickstart -k gui/$(id -u)/com.apple.Dock.agent" ;;
     5) fail "the restored settings did not read back; the backup is kept at $BACKUP" ;;
     6) fail "the Dock did not restart; the backup is kept at $BACKUP" ;;
     7) fail "the settings are restored, but $BACKUP could not be deleted; delete it by hand, or FreeDesk restores it again at its next start" ;;

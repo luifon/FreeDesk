@@ -45,7 +45,7 @@ if let i = args.firstIndex(of: "--wait"), i + 1 < args.count, let s = TimeInterv
 guard let command = args.first else { usage() }
 
 let settings = MacDockSettings(supportDirectory: supportDirectory, store: CFPreferenceStore(),
-                               restarter: KillallDockRestarter(), log: log)
+                               restarter: LaunchdDockRestarter(), log: log)
 let lock = FileLock(url: supportDirectory.appendingPathComponent(MacDockSettings.lockFileName))
 
 /// Restores the backup if one exists, with up to three attempts. The lock

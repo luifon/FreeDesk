@@ -114,7 +114,12 @@ Dock's clicks, menus or quit handling. Needs Accessibility.
 
 While FreeDesk runs, the macOS Dock is hidden: FreeDesk sets
 `com.apple.dock` `autohide = true` and `autohide-delay = 1000` and restarts
-the Dock. Before the first change it saves the earlier values of `autohide`,
+the Dock. The restart is `launchctl kickstart -k gui/<uid>/com.apple.Dock.agent`
+(launchd stops and starts the Dock), with a second plain `kickstart` when no
+new Dock process appears within 3 seconds; `killall Dock` is used only when
+launchd does not know that job. With `killall Dock` alone, after many
+restarts in one night the Dock exited with status 1 and launchd did not
+start it again, so the Mac had no Dock process. Before the first change it saves the earlier values of `autohide`,
 `autohide-delay` and `autohide-time-modifier` (and which were not set) to
 `~/Library/Application Support/FreeDesk/macos-dock-backup.json`:
 

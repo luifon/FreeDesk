@@ -39,7 +39,7 @@ final class MacDockManager {
     init(paths: FreeDeskPaths = .standard) {
         self.paths = paths
         settings = MacDockSettings(supportDirectory: paths.supportDirectory, store: CFPreferenceStore(),
-                                   restarter: KillallDockRestarter(), log: freedeskLog)
+                                   restarter: LaunchdDockRestarter(), log: freedeskLog)
         lock = FileLock(url: paths.macDockLock)
     }
 

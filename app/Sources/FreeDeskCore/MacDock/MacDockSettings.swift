@@ -418,28 +418,56 @@ public final class CFPreferenceStore: PreferenceStore {
     }
 }
 
-/// Restarts the Dock with `killall Dock` and waits until launchd has
-/// started a new Dock process (up to 10 seconds).
-public final class KillallDockRestarter: DockRestarter {
+/// Restarts the Dock through launchd and waits until a new Dock process
+/// runs (up to 10 seconds).
+///
+/// The restart is `launchctl kickstart -k gui/<uid>/com.apple.Dock.agent`:
+/// launchd stops the Dock and starts it again itself. `killall Dock` alone
+/// is not enough: on 2026-12-04 (macOS 27.2), after about 65 restarts in one
+/// night, the Dock exited with status 1 after `killall` and launchd did not
+/// start it again, which left the Mac without a Dock process (no ⌘Tab,
+/// Mission Control or Space switching) until the job was kickstarted.
+/// `killall` is used only when launchd does not know the Dock job; when no
+/// new Dock process appears within 3 seconds, the job is kickstarted once
+/// more (without `-k`, which only starts a job that does not run).
+public final class LaunchdDockRestarter: DockRestarter {
     public init() {}
+
+    public static var dockService: String { "gui/\(getuid())/com.apple.Dock.agent" }
 
     public func restartDock() throws {
         let before = Self.dockPid()
-        let status: Int32
-        do { status = try Self.run("/usr/bin/killall", ["Dock"]).status } catch {
-            throw MacDockError.dockRestartFailed("killall could not run: \(error.localizedDescription)")
+        let kick: Int32
+        do { kick = try Self.run("/bin/launchctl", ["kickstart", "-k", Self.dockService]).status } catch {
+            throw MacDockError.dockRestartFailed("launchctl could not run: \(error.localizedDescription)")
         }
-        // 0: the Dock was stopped. 1: no Dock process was running; launchd
-        // starts one, and a new one reads the new values anyway.
-        guard status == 0 || status == 1 else {
-            throw MacDockError.dockRestartFailed("killall Dock exited with status \(status)")
+        if kick != 0 {
+            // launchd does not know the job under this name: stop the Dock
+            // and let launchd start it.
+            let status: Int32
+            do { status = try Self.run("/usr/bin/killall", ["Dock"]).status } catch {
+                throw MacDockError.dockRestartFailed("killall could not run: \(error.localizedDescription)")
+            }
+            // 0: the Dock was stopped. 1: no Dock process was running.
+            guard status == 0 || status == 1 else {
+                throw MacDockError.dockRestartFailed("launchctl kickstart exited with status \(kick), killall Dock with status \(status)")
+            }
         }
-        let end = Date().addingTimeInterval(10)
+        if waitForNewDock(before: before, seconds: 3) { return }
+        // No new Dock: ask launchd to start the job (it may have stopped
+        // restarting it).
+        _ = try? Self.run("/bin/launchctl", ["kickstart", Self.dockService])
+        if waitForNewDock(before: before, seconds: 7) { return }
+        throw MacDockError.dockRestartFailed("no new Dock process within 10 seconds")
+    }
+
+    private func waitForNewDock(before: Int32?, seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
         while Date() < end {
-            if let pid = Self.dockPid(), pid != before { return }
+            if let pid = Self.dockPid(), pid != before { return true }
             usleep(100_000)
         }
-        throw MacDockError.dockRestartFailed("no new Dock process within 10 seconds")
+        return false
     }
 
     /// The process id of the current user's Dock, if one runs.
