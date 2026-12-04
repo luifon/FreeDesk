@@ -52,18 +52,25 @@ public enum CommandLocator {
         where !dirs.contains(extra) {
             dirs.append(extra)
         }
-        return dirs.filter { !$0.isEmpty }
+        // Only absolute folders: a relative entry would depend on the
+        // working directory of whoever runs the program.
+        return dirs.filter { $0.hasPrefix("/") }
     }
 
-    /// The full path of `program`: `~/…` is expanded; a name with a `/` is
-    /// used as it is; a plain name is searched in `searchPath`. `nil` when no
-    /// executable file is found.
+    /// The full path of `program`: `~/…` is expanded; an absolute path is
+    /// used as it is; a relative path with a `/` (`bin/backup.sh`) is taken
+    /// from `home`; a plain name is searched in `searchPath` (absolute
+    /// folders only). `nil` when no executable file is found.
     public static func locate(_ program: String, searchPath: [String], home: String,
                               isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> String? {
         var p = program
         if p == "~" { p = home } else if p.hasPrefix("~/") { p = home + p.dropFirst(1) }
-        if p.contains("/") { return isExecutable(p) ? p : nil }
-        for dir in searchPath {
+        if p.hasPrefix("/") { return isExecutable(p) ? p : nil }
+        if p.contains("/") {
+            let full = (home.hasSuffix("/") ? home : home + "/") + p
+            return isExecutable(full) ? full : nil
+        }
+        for dir in searchPath where dir.hasPrefix("/") {
             let candidate = dir.hasSuffix("/") ? dir + p : dir + "/" + p
             if isExecutable(candidate) { return candidate }
         }

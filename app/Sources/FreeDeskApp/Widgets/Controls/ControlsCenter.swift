@@ -119,6 +119,16 @@ final class ControlsCenter {
             }
         }
         audio.startListening()
+        // The app that had focus before a FreeDesk panel took it: the paste
+        // target of a pt / en button or a quick action.
+        let own = NSRunningApplication.current.processIdentifier
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != own { lastOtherApp = front }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != own else { return }
+            MainActor.assumeIsolated { self?.lastOtherApp = app }
+        }
         refreshMicStatus()
         keys.onPress = { [weak self] language in self?.toggleDictation(language, trigger: .key) }
         keys.onPathsChanged = { [weak self] in self?.changed.send() }
@@ -179,8 +189,27 @@ final class ControlsCenter {
         return IsSecureEventInputEnabled() ? .on(holder: SecureInputWatch.holderName()) : .off
     }
 
+    /// The app that had keyboard focus before FreeDesk took it (a panel
+    /// opened), for the paste target of a button press.
+    private var lastOtherApp: NSRunningApplication?
+    private var activationObserver: NSObjectProtocol?
+    /// The app that receives the transcript of the running dictation: the
+    /// app with focus at the last key or button press.
+    private(set) var pasteTarget: DictationPasteTarget?
+
+    /// The app with keyboard focus now; when FreeDesk has it (a panel is
+    /// open), the app that had it before.
+    private func focusedApp() -> DictationPasteTarget? {
+        let own = NSRunningApplication.current.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
+        let app = (front == nil || front?.processIdentifier == own) ? lastOtherApp : front
+        guard let app, !app.isTerminated else { return nil }
+        return DictationPasteTarget(pid: app.processIdentifier, name: app.localizedName ?? "pid \(app.processIdentifier)")
+    }
+
     /// A dictation key (`trigger: .key`) or a pt / en button or quick action
-    /// (`.button`).
+    /// (`.button`). Each press that is used sets the paste target to the app
+    /// with focus at that moment (`focusedApp`).
     func toggleDictation(_ language: DictationLanguage, trigger: DictationMachine.Trigger = .button) {
         if isMock {
             mockToggle(language)
@@ -209,7 +238,9 @@ final class ControlsCenter {
             }
         }
         let secure = secureInputNow
+        let target = focusedApp()
         let effect = machine.press(language, trigger: trigger, command: settings.command, secureInput: secure, now: Date())
+        if effect != .none || machine.stopPending { pasteTarget = target }
         if case .runStart = effect, mic.isMuted {
             machine.setNotice("The microphone is muted: this recording is silent", isError: true, now: Date())
         }
@@ -323,12 +354,43 @@ final class ControlsCenter {
     /// Pastes `text`, or keeps it in the panel when pasting is not safe or
     /// not possible (`DictationDelivery`).
     private func deliver(_ text: String) {
-        switch DictationDelivery.decide(secureInput: secureInputNow, accessibility: AXIsProcessTrusted()) {
+        let own = NSRunningApplication.current.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication.map {
+            DictationPasteTarget(pid: $0.processIdentifier, name: $0.localizedName ?? "pid \($0.processIdentifier)")
+        }
+        let target = pasteTarget
+        pasteTarget = nil
+        switch DictationDelivery.decide(secureInput: secureInputNow, accessibility: AXIsProcessTrusted(),
+                                        target: target, front: front, ownPid: own) {
         case .keep(let reason):
-            machine.keepUnpasted(text, reason: reason, now: Date())
-            freedeskLog("dictation: not pasted: \(reason); the text is in the controls panel")
+            keep(text, reason: reason)
         case .paste:
             paste(text)
+        case .activateThenPaste(let t):
+            guard let app = NSRunningApplication(processIdentifier: t.pid), !app.isTerminated else {
+                return keep(text, reason: "\(t.name) has quit")
+            }
+            app.activate()
+            waitForFront(t, until: Date().addingTimeInterval(1)) { [weak self] ok in
+                guard let self else { return }
+                if ok { self.paste(text) } else { self.keep(text, reason: "\(t.name) did not come to the front") }
+                self.publish()
+            }
+        }
+    }
+
+    private func keep(_ text: String, reason: String) {
+        machine.keepUnpasted(text, reason: reason, now: Date())
+        freedeskLog("dictation: not pasted: \(reason); the text is in the controls panel")
+    }
+
+    /// Calls `done(true)` when `target` is the front app, or `done(false)`
+    /// at `deadline`.
+    private func waitForFront(_ target: DictationPasteTarget, until deadline: Date, done: @escaping @MainActor (Bool) -> Void) {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid { return done(true) }
+        if Date() >= deadline { return done(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            MainActor.assumeIsolated { self?.waitForFront(target, until: deadline, done: done) }
         }
     }
 

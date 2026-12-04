@@ -375,8 +375,8 @@ public struct ConfiguredAction: Equatable, Sendable, Identifiable {
     public static let placeholders = ["{itemId}", "{itemVersion}"]
 }
 
-public struct QuickAction: Equatable, Sendable {
-    public enum Action: Equatable, Sendable {
+public struct QuickAction: Hashable, Sendable {
+    public enum Action: Hashable, Sendable {
         /// An action FreeDesk implements (`BuiltInQuickAction`).
         case builtIn(String)
         /// A program and its arguments.

@@ -96,12 +96,20 @@ public enum QuickActionStatus: Equatable, Sendable {
     public var isRunning: Bool { if case .running = self { return true } else { return false } }
 }
 
+/// One click on a button: a program or an action that has not ended yet.
+public struct QuickActionRunID: Hashable, Sendable {
+    public let value: Int
+}
+
 /// The status of every button of the widget.
 ///
-/// A status belongs to a button by its position and its configuration: when
-/// the configuration of a position changes, its status is dropped, so a
-/// result is never shown on a different button. A running program keeps
-/// running; its result is then not shown.
+/// A button is identified by its configuration (`QuickAction` value), not
+/// by its position: a button that moves in Settings keeps its running state
+/// and its result, and a running button cannot start a second time while
+/// its first run has not ended, also after the configuration changed and
+/// back. Each click gets a run id; a result is matched to its run by that
+/// id. A result of a button that is no longer configured is dropped. Two
+/// buttons with identical configuration share one status.
 public struct QuickActionBoard: Equatable, Sendable {
     /// How long a result stays on its button and in the result line.
     public static let doneLifetime: TimeInterval = 10
@@ -109,100 +117,127 @@ public struct QuickActionBoard: Equatable, Sendable {
     /// while the panel was closed, until the panel opens.
     public static let failureLifetime: TimeInterval = 300
 
+    struct Run: Equatable, Sendable {
+        var action: QuickAction
+        var since: Date
+    }
+
+    struct Result: Equatable, Sendable {
+        var outcome: QuickActionOutcome
+        var at: Date
+        /// A failure that arrived while the panel was closed.
+        var unseen: Bool
+    }
+
     public private(set) var actions: [QuickAction]
-    private var statuses: [Int: QuickActionStatus] = [:]
-    /// The position of the last result, for the result line.
-    public private(set) var lastResult: Int?
-    /// A failure arrived while the panel was closed and was not seen yet.
-    public private(set) var unseenFailure = false
+    private var runs: [QuickActionRunID: Run] = [:]
+    private var results: [QuickAction: Result] = [:]
+    private var nextRun = 1
+    /// The button of the last result, for the result line.
+    private var lastResult: QuickAction?
 
     public init(actions: [QuickAction] = []) { self.actions = actions }
 
-    /// Takes a new configuration. Statuses of positions whose button is the
-    /// same are kept.
+    /// Takes a new configuration. Results of buttons that are still
+    /// configured stay; running programs keep running, and their result is
+    /// dropped when their button is gone.
     public mutating func configure(_ new: [QuickAction]) {
-        var kept: [Int: QuickActionStatus] = [:]
-        for (i, status) in statuses where i < new.count && i < actions.count && new[i] == actions[i] {
-            kept[i] = status
-        }
-        statuses = kept
-        if let last = lastResult, kept[last] == nil { lastResult = nil }
         actions = new
-        if !statuses.values.contains(where: { if case .failed = $0 { return true } else { return false } }) {
-            unseenFailure = false
-        }
+        let present = Set(new)
+        results = results.filter { present.contains($0.key) }
+        if let last = lastResult, !present.contains(last) { lastResult = nil }
+    }
+
+    private func run(for action: QuickAction) -> Run? {
+        runs.values.filter { $0.action == action }.min { $0.since < $1.since }
     }
 
     /// The status of button `index` at `now` (results older than their
     /// lifetime are `idle`).
     public func status(_ index: Int, at now: Date) -> QuickActionStatus {
-        guard let s = statuses[index] else { return .idle }
-        switch s {
-        case .done(_, let at) where now.timeIntervalSince(at) >= Self.doneLifetime: return .idle
-        case .failed(_, let at) where now.timeIntervalSince(at) >= Self.failureLifetime: return .idle
-        default: return s
+        guard actions.indices.contains(index) else { return .idle }
+        let action = actions[index]
+        if let r = run(for: action) { return .running(since: r.since) }
+        guard let result = results[action], !Self.expired(result, at: now) else { return .idle }
+        switch result.outcome {
+        case .done(let text): return .done(text, at: result.at)
+        case .failed(let text): return .failed(text, at: result.at)
         }
     }
 
-    public func isRunning(_ index: Int) -> Bool { statuses[index]?.isRunning == true }
-    public var anyRunning: Bool { statuses.values.contains { $0.isRunning } }
+    private static func expired(_ r: Result, at now: Date) -> Bool {
+        let life: TimeInterval
+        if case .failed = r.outcome { life = failureLifetime } else { life = doneLifetime }
+        return now.timeIntervalSince(r.at) >= life
+    }
 
-    /// Marks button `index` as running. Returns false (and changes nothing)
-    /// when it already runs or does not exist: a second click on a running
+    public func isRunning(_ index: Int) -> Bool {
+        actions.indices.contains(index) && run(for: actions[index]) != nil
+    }
+
+    /// True while a configured button runs.
+    public var anyRunning: Bool {
+        let present = Set(actions)
+        return runs.values.contains { present.contains($0.action) }
+    }
+
+    /// Starts a run of button `index`. `nil` (and nothing changes) when the
+    /// button already runs or does not exist: a second click on a running
     /// program does not start it twice.
-    public mutating func begin(_ index: Int, at now: Date) -> Bool {
-        guard actions.indices.contains(index), !isRunning(index) else { return false }
-        statuses[index] = .running(since: now)
-        return true
+    public mutating func begin(_ index: Int, at now: Date) -> QuickActionRunID? {
+        guard actions.indices.contains(index), !isRunning(index) else { return nil }
+        let id = QuickActionRunID(value: nextRun)
+        nextRun += 1
+        runs[id] = Run(action: actions[index], since: now)
+        return id
     }
 
-    /// Records the result of button `index`. `configured` is the button as
-    /// it was when the click started; when the position now holds another
-    /// button, the result is dropped. `panelOpen` tells whether the person
-    /// sees the result now.
-    public mutating func finish(_ index: Int, configured: QuickAction, outcome: QuickActionOutcome,
-                                at now: Date, panelOpen: Bool) {
-        guard actions.indices.contains(index), actions[index] == configured else { return }
-        switch outcome {
-        case .done(let text): statuses[index] = .done(text, at: now)
-        case .failed(let text):
-            statuses[index] = .failed(text, at: now)
-            if !panelOpen { unseenFailure = true }
-        }
-        lastResult = index
+    /// Ends run `id` with its outcome. The result goes to the button with
+    /// the run's configuration, wherever it is now; it is dropped when no
+    /// such button is configured. An unknown or ended run changes nothing.
+    /// `panelOpen` tells whether the person sees the result now.
+    public mutating func finish(_ id: QuickActionRunID, outcome: QuickActionOutcome, at now: Date, panelOpen: Bool) {
+        guard let run = runs.removeValue(forKey: id) else { return }
+        record(run.action, outcome: outcome, at: now, panelOpen: panelOpen)
+    }
+
+    /// Records a result that belongs to no click, for example a recording
+    /// that failed after it started.
+    public mutating func record(_ action: QuickAction, outcome: QuickActionOutcome, at now: Date, panelOpen: Bool) {
+        guard actions.contains(action) else { return }
+        var unseen = false
+        if case .failed = outcome { unseen = !panelOpen }
+        results[action] = Result(outcome: outcome, at: now, unseen: unseen)
+        lastResult = action
     }
 
     /// The panel opened: every failure has been seen.
-    public mutating func markSeen() { unseenFailure = false }
+    public mutating func markSeen() {
+        for key in results.keys { results[key]?.unseen = false }
+    }
 
-    /// The tile shows the unseen failure until the panel opens or the
-    /// failure expires.
+    /// The tile shows a failure that arrived while the panel was closed,
+    /// until the panel opens, the failure expires, or its button is removed.
     public func showsUnseenFailure(at now: Date) -> Bool {
-        unseenFailure && statuses.contains { i, _ in
-            if case .failed = status(i, at: now) { return true } else { return false }
-        }
+        results.values.contains { $0.unseen && !Self.expired($0, at: now) }
     }
 
     /// The result line under the buttons: the last result that is still
     /// shown. `nil` when there is none.
     public func resultLine(at now: Date) -> (text: String, failed: Bool)? {
-        guard let i = lastResult, actions.indices.contains(i) else { return nil }
-        switch status(i, at: now) {
-        case .done(let text, _): return ("\(actions[i].label): \(text)", false)
-        case .failed(let text, _): return ("\(actions[i].label) failed: \(text)", true)
-        default: return nil
+        guard let action = lastResult, let r = results[action], !Self.expired(r, at: now) else { return nil }
+        switch r.outcome {
+        case .done(let text): return ("\(action.label): \(text)", false)
+        case .failed(let text): return ("\(action.label) failed: \(text)", true)
         }
     }
 
     /// The next moment at which a shown result expires, so the app can
     /// redraw then. `nil` when no result is shown.
     public func nextExpiry(after now: Date) -> Date? {
-        statuses.values.compactMap { s -> Date? in
-            switch s {
-            case .done(_, let at): return at.addingTimeInterval(Self.doneLifetime)
-            case .failed(_, let at): return at.addingTimeInterval(Self.failureLifetime)
-            default: return nil
-            }
+        results.values.map { r -> Date in
+            if case .failed = r.outcome { return r.at.addingTimeInterval(Self.failureLifetime) }
+            return r.at.addingTimeInterval(Self.doneLifetime)
         }.filter { $0 > now }.min()
     }
 }
@@ -235,32 +270,188 @@ public enum QuickActionText {
         return m.isEmpty ? message : m
     }
 
-    /// The log line that names what a button runs.
+    /// The log line that names what a button runs. Arguments, shell
+    /// command lines and shortcut names are not logged: they can hold
+    /// private values.
     public static func describe(_ step: QuickActionStep) -> String {
         switch step {
         case .builtIn(let b, let workspace): return "built-in \(b.rawValue)" + (workspace.map { " \($0)" } ?? "")
         case .process(let program, let arguments, let timeout):
-            return CommandText.join([program] + arguments) + " (time limit \(timeout) s)"
+            let rest: String
+            if program == QuickActionResolver.shell { rest = " -c (command line not logged)" }
+            else if program == QuickActionResolver.shortcuts { rest = " run (shortcut name not logged)" }
+            else { rest = arguments.isEmpty ? "" : " (\(arguments.count) argument\(arguments.count == 1 ? "" : "s") not logged)" }
+            return program + rest + ", time limit \(timeout) s"
         case .unavailable(let why): return "nothing (\(why))"
+        }
+    }
+
+    /// The most characters of a program's output that go to the log.
+    public static let logOutputLimit = 500
+
+    /// The log text of a program's output: at most `logOutputLimit`
+    /// characters, with a note when the output was longer.
+    public static func logOutput(_ output: String) -> String {
+        guard output.count > logOutputLimit else { return output }
+        return String(output.prefix(logOutputLimit)) + " … (first \(logOutputLimit) of \(output.count) characters)"
+    }
+}
+
+/// Follows one dictation that a quick-action button started or stopped, so
+/// the button shows what really happened: the recording started, the
+/// recorder failed (also after it started), the transcript was pasted or
+/// kept, or the stop failed. The controls widget (W8) runs the dictation;
+/// this type only reads its phase and its notice after each change.
+public struct QuickActionDictationWatch: Equatable, Sendable {
+    public enum Stage: Equatable, Sendable {
+        /// The click asked for a recording; it has not started yet (the
+        /// recorder starts, or macOS asks for the Microphone permission).
+        case starting
+        /// The recording runs.
+        case recording
+        /// The recording stopped; the transcription runs.
+        case stopping
+    }
+
+    public let action: QuickAction
+    public let language: DictationLanguage
+    public private(set) var stage: Stage
+    /// Notices older than this belong to an earlier dictation.
+    public private(set) var since: Date
+    /// The click that waits for its result; `nil` after the result.
+    public private(set) var run: QuickActionRunID?
+
+    /// A watch for a click. `before` is the dictation phase just before the
+    /// click: idle means the click starts a recording, recording means it
+    /// stops one. A click while a transcription runs changes nothing; its
+    /// outcome comes from `busyOutcome`.
+    public init?(action: QuickAction, language: DictationLanguage, before: DictationPhase, run: QuickActionRunID, at now: Date) {
+        self.action = action
+        self.language = language
+        self.since = now
+        self.run = run
+        switch before {
+        case .idle: stage = .starting
+        case .recording: stage = .stopping
+        case .transcribing: return nil
+        }
+    }
+
+    public static func busyOutcome(_ phase: DictationPhase) -> QuickActionOutcome {
+        .done("still transcribing \(phase.language?.rawValue ?? ""); wait for the paste")
+    }
+
+    /// One result to show, and whether the watch goes on.
+    public struct Step: Equatable, Sendable {
+        /// `run` set: the result ends that click; `nil`: a result without a
+        /// click (a later failure).
+        public var outcome: QuickActionOutcome?
+        public var run: QuickActionRunID?
+        public var keep: Bool
+    }
+
+    /// Reads the dictation state after a change. `notice` is the controls
+    /// widget's last notice (any age). A start that shows no recording and
+    /// no notice after `startLimit` failed, unless macOS still asks for the
+    /// Microphone permission (`permissionPending`).
+    public mutating func step(phase: DictationPhase, notice: DictationNotice?, now: Date,
+                              startLimit: TimeInterval = 5, permissionPending: Bool = false) -> Step {
+        let fresh = notice.flatMap { $0.at >= since ? $0 : nil }
+        func end(_ o: QuickActionOutcome?) -> Step {
+            let r = run
+            run = nil
+            return Step(outcome: o, run: r, keep: false)
+        }
+        func fromNotice(default d: QuickActionOutcome?) -> QuickActionOutcome? {
+            guard let fresh else { return d }
+            return fresh.isError ? .failed(fresh.text) : .done(fresh.text)
+        }
+        switch (stage, phase) {
+        case (.starting, .recording(let l, _)):
+            stage = .recording
+            let r = run
+            run = nil
+            return Step(outcome: .done("recording \(l.rawValue)"), run: r, keep: true)
+        case (.starting, .transcribing), (.recording, .transcribing):
+            stage = .stopping
+            return Step(outcome: nil, run: nil, keep: true)
+        case (.starting, .idle):
+            // Nothing yet (macOS may still ask for the permission), or the
+            // start failed with a notice.
+            if fresh != nil { return end(fromNotice(default: nil)) }
+            if permissionPending { return Step(outcome: nil, run: nil, keep: true) }
+            if now.timeIntervalSince(since) >= startLimit { return end(.failed("the recording did not start")) }
+            return Step(outcome: nil, run: nil, keep: true)
+        case (.recording, .idle):
+            // The recording ended without a stop click here: a failure of
+            // the recorder, or a stop that ended at once.
+            return end(fromNotice(default: nil))
+        case (.stopping, .idle):
+            return end(fromNotice(default: .done("stopped")))
+        case (.recording, .recording), (.stopping, .transcribing):
+            return Step(outcome: nil, run: nil, keep: true)
+        case (.stopping, .recording):
+            // A new recording started (a key) before this watch saw the end.
+            return end(fromNotice(default: .done("stopped")))
+        }
+    }
+
+    /// A second click on the button of a running recording: the watch
+    /// follows the stop.
+    public mutating func stopClicked(run: QuickActionRunID, at now: Date) {
+        stage = .stopping
+        since = now
+        self.run = run
+    }
+}
+
+/// The result of a workspace switch, reported by the workspace manager
+/// when the switch has ended.
+public enum WorkspaceSwitchResult: Equatable, Sendable {
+    /// The windows were minimized and restored. `unreachable` windows (on
+    /// another Space, or of an app that does not list them) keep their goal.
+    case switched(minimized: Int, restored: Int, unreachable: Int)
+    /// Only the Dock changed: FreeDesk has no Accessibility permission.
+    case dockOnly
+    /// The workspace was already active.
+    case alreadyActive
+    /// The switch did not start; the text says why.
+    case notStarted(String)
+    /// A later switch request replaced this one while another switch ran.
+    case replaced(by: String)
+}
+
+public enum QuickActionWorkspaceText {
+    public static func outcome(_ r: WorkspaceSwitchResult, name: String) -> QuickActionOutcome {
+        switch r {
+        case .switched(_, _, let unreachable):
+            return .done("switched to \(name)" + (unreachable > 0
+                ? "; \(unreachable) window\(unreachable == 1 ? "" : "s") not reachable now" : ""))
+        case .dockOnly:
+            return .failed("only the Dock changed to \(name): FreeDesk needs Accessibility to move windows")
+        case .alreadyActive: return .done("already in \(name)")
+        case .notStarted(let why): return .failed(why)
+        case .replaced(let other): return .failed("replaced by a switch to \(other)")
         }
     }
 }
 
-/// The result of a click on a dictation button, from the dictation state
-/// before and after the click.
-public enum QuickActionDictationText {
-    public static func outcome(before: DictationPhase, after: DictationPhase, notice: DictationNotice?) -> QuickActionOutcome {
-        switch (before, after) {
-        case (_, .recording(let language, _)) where !before.isRecording:
-            return .done("recording \(language.rawValue); click again to stop")
-        case (.recording, .transcribing(let language, _)):
-            return .done("stopped; transcribing \(language.rawValue)")
-        case (.transcribing, .transcribing):
-            return .done("still transcribing; wait for the paste")
-        default:
-            if let notice, notice.isError { return .failed(notice.text) }
-            if let notice { return .done(notice.text) }
-            return .done("no change")
-        }
+/// The environment, working directory and search path of a quick action's
+/// program.
+///
+/// A program gets only these variables from FreeDesk's own environment:
+/// `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, every `LC_*`,
+/// `__CF_USER_TEXT_ENCODING` and `SSH_AUTH_SOCK`; `PATH` is the search path
+/// below. Other values that reach FreeDesk (from launchd or a shell that
+/// started it) are not passed on. The working directory is the home folder.
+public enum QuickActionEnvironment {
+    public static let passed: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG",
+                                             "__CF_USER_TEXT_ENCODING", "SSH_AUTH_SOCK"]
+
+    public static func make(from env: [String: String], searchPath: [String], home: String) -> [String: String] {
+        var out = env.filter { passed.contains($0.key) || $0.key.hasPrefix("LC_") }
+        out["HOME"] = out["HOME"] ?? home
+        out["PATH"] = searchPath.joined(separator: ":")
+        return out
     }
 }

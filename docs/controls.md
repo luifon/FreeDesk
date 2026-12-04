@@ -62,12 +62,21 @@ defaults ⌥Space and ⌥⇧Space). The command is `dictation.command` in
    started the recording. A stop pressed while `start` still runs is sent
    when `start` has ended. Key presses are ignored until `stop` ends.
 3. FreeDesk puts the command's standard output on the clipboard (trailing
-   white space removed, leading white space kept), posts ⌘V to the focused
-   app, and puts the earlier clipboard contents back 0.4 s later. When the
+   white space removed, leading white space kept), posts ⌘V to the paste
+   target, and puts the earlier clipboard contents back 0.4 s later. When the
    clipboard changed in those 0.4 s, the newer contents are kept. A second
    paste in those 0.4 s keeps the first saved contents, and quitting
    FreeDesk in that time puts them back at once. Empty output shows "No
    speech detected".
+4. The paste target is the app that had keyboard focus at the last key or
+   button press of this dictation; for a button in a FreeDesk panel (a pt /
+   en button, a quick action), the app that had focus before the panel
+   opened. When that app has focus at the end of the transcription, the
+   text is pasted. When FreeDesk has focus (a panel is open), FreeDesk
+   brings the target app to the front (1 s at most) and then pastes. When
+   another app has focus (the person clicked into it, on any display), the
+   text is not pasted and is kept with a **Copy** button: "the focus moved
+   from <target> to <app>". The check is per app, not per window.
 
 Time limits: 15 s for `start`, 600 s for `stop` (transcription). The
 command runs in its own process group: at a time limit the whole group is

@@ -52,6 +52,8 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private var scanWork: DispatchWorkItem?
     private var switching = false
     private var queuedSwitch: String?
+    /// The caller of the queued switch waits for its result.
+    private var queuedCompletion: ((WorkspaceSwitchResult) -> Void)?
     /// Adoption of on-screen windows of other workspaces waits until the
     /// minimize animations of the last switch have ended.
     private var adoptionBlockedUntil = Date.distantPast
@@ -427,14 +429,25 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
 
     // MARK: switching
 
-    /// Switches to `id`. A switch while another one runs is done after it.
-    func switchTo(_ id: String, source: String) {
+    /// Switches to `id`. A switch while another one runs is done after it;
+    /// a later request replaces a queued one. `completion` gets the result
+    /// when the switch has ended (the windows were moved, or why not).
+    func switchTo(_ id: String, source: String, completion: ((WorkspaceSwitchResult) -> Void)? = nil) {
         guard workspaces.contains(where: { $0.id == id }) else {
             freedeskLog("workspaces: no workspace \"\(id)\"")
+            completion?(.notStarted("no workspace \"\(id)\""))
             return
         }
-        if switching { queuedSwitch = id; return }
-        guard id != state.active || state.pendingSwitch != nil else { return }
+        if switching {
+            queuedCompletion?(.replaced(by: name(id)))
+            queuedSwitch = id
+            queuedCompletion = completion
+            return
+        }
+        guard id != state.active || state.pendingSwitch != nil else {
+            completion?(.alreadyActive)
+            return
+        }
         let from = state.active
         let started = Date()
         if mock || !AXIsProcessTrusted() {
@@ -443,6 +456,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             scheduleSave()
             changed.send()
             freedeskLog("workspaces: \(name(from)) → \(name(id)) (\(source)); Dock only" + (mock ? " (mock mode)" : " (no Accessibility)"))
+            completion?(mock ? .switched(minimized: 0, restored: 0, unreachable: 0) : .dockOnly)
             return
         }
         switching = true
@@ -470,11 +484,13 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
                 freedeskLog("workspaces: \(self.switchError!) No window was changed.")
                 NSSound.beep()
                 self.changed.send()
+                completion?(.notStarted(self.switchError!))
+                self.runQueuedSwitch()
                 return
             }
             self.switchError = nil
             self.execute(from: from, to: id, observed: out.scan.observed, displays: out.scan.displayFrames,
-                         started: started, source: source)
+                         started: started, source: source, completion: completion)
         }
     }
 
@@ -496,7 +512,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     }
 
     private func execute(from: String, to: String, observed: [ObservedWindow], displays: [String: CGRect],
-                         started: Date, source: String) {
+                         started: Date, source: String, completion: ((WorkspaceSwitchResult) -> Void)? = nil) {
         let plan = SwitchPlanner.plan(state: state, from: from, to: to, observed: observed,
                                       displays: displays, layouts: appConfig.layouts.active)
         let names = Dictionary(workspaces.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
@@ -535,13 +551,20 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             line += "; scan \(String(format: "%.2f", self.lastScanSeconds)) s, phases " + report.phases.map { String(format: "%.2f", $0) }.joined(separator: "/") + " s"
             freedeskLog(line)
             self.changed.send()
-            if let next = self.queuedSwitch {
-                self.queuedSwitch = nil
-                self.switchTo(next, source: "queued")
-            } else {
-                self.requestScan(after: 1)
-            }
+            completion?(.switched(minimized: report.minimized, restored: report.restored, unreachable: plan.unreachable))
+            if !self.runQueuedSwitch() { self.requestScan(after: 1) }
         }
+    }
+
+    /// Starts the queued switch, if any. True when one was queued.
+    @discardableResult
+    private func runQueuedSwitch() -> Bool {
+        guard let next = queuedSwitch else { return false }
+        let completion = queuedCompletion
+        queuedSwitch = nil
+        queuedCompletion = nil
+        switchTo(next, source: "queued", completion: completion)
+        return true
     }
 
     /// Runs window actions on the workspace queue: minimize, then

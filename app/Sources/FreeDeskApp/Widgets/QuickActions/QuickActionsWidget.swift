@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import FreeDeskCore
 
@@ -56,7 +57,10 @@ final class QuickActionsWidget: BuiltInWidgetProvider, HostAwareWidget {
         // The dictation and mute state of the controls part (W8) marks the
         // dictation and mic-mute buttons.
         controlsSubscription = ControlsCenter.shared.changed.sink { [weak self] in
-            MainActor.assumeIsolated { self?.changed() }
+            MainActor.assumeIsolated {
+                self?.followDictation()
+                self?.changed()
+            }
         }
     }
 
@@ -151,11 +155,10 @@ final class QuickActionsWidget: BuiltInWidgetProvider, HostAwareWidget {
     func run(_ index: Int) {
         guard board.actions.indices.contains(index) else { return }
         let action = board.actions[index]
-        let now = Date()
-        guard board.begin(index, at: now) else { return }
+        guard let run = board.begin(index, at: Date()) else { return }
         changed()
         if mock {
-            finish(index, action, Self.mockOutcome(action))
+            finish(run, action, Self.mockOutcome(action))
             return
         }
         let home = NSHomeDirectory()
@@ -164,92 +167,146 @@ final class QuickActionsWidget: BuiltInWidgetProvider, HostAwareWidget {
         freedeskLog("quick actions: \(action.label): runs \(QuickActionText.describe(step))")
         switch step {
         case .unavailable(let why):
-            finish(index, action, .failed(why))
+            finish(run, action, .failed(why))
         case .builtIn(let b, let workspace):
-            runBuiltIn(b, workspace: workspace, index: index, action: action)
+            runBuiltIn(b, workspace: workspace, run: run, action: action)
         case .process(let program, let arguments, let timeout):
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = search.joined(separator: ":")
-            CommandRunner.run(program: program, arguments: arguments, environment: env,
-                              timeout: TimeInterval(timeout)) { [weak self] outcome in
+            // Only the variables of `QuickActionEnvironment`, the search
+            // path, and the home folder as working directory.
+            let env = QuickActionEnvironment.make(from: ProcessInfo.processInfo.environment, searchPath: search, home: home)
+            CommandRunner.run(program: program, arguments: arguments, environment: env, timeout: TimeInterval(timeout),
+                              options: CommandRunner.Options(workingDirectory: home)) { [weak self] outcome in
                 MainActor.assumeIsolated {
                     if case .success(let output) = outcome, !output.isEmpty {
-                        freedeskLog("quick actions: \(action.label): output: \(output.prefix(500))")
+                        freedeskLog("quick actions: \(action.label): output: \(QuickActionText.logOutput(output))")
                     }
                     var result = QuickActionOutcome(outcome)
                     if program == QuickActionResolver.shortcuts, case .failed(let message) = result {
                         result = .failed(QuickActionText.shortcutsFailure(message))
                     }
-                    self?.finish(index, action, result)
+                    self?.finish(run, action, result)
                 }
             }
         }
     }
 
-    private func finish(_ index: Int, _ action: QuickAction, _ outcome: QuickActionOutcome) {
+    private func log(_ action: QuickAction, _ outcome: QuickActionOutcome) {
         switch outcome {
         case .done(let text): freedeskLog("quick actions: \(action.label): done: \(text)")
         case .failed(let text): freedeskLog("quick actions: \(action.label): failed: \(text)")
         }
-        board.finish(index, configured: action, outcome: outcome, at: Date(), panelOpen: panelOpen)
+    }
+
+    private func finish(_ run: QuickActionRunID, _ action: QuickAction, _ outcome: QuickActionOutcome) {
+        log(action, outcome)
+        board.finish(run, outcome: outcome, at: Date(), panelOpen: panelOpen)
         changed()
     }
 
-    private func runBuiltIn(_ b: BuiltInQuickAction, workspace: String?, index: Int, action: QuickAction) {
+    private func runBuiltIn(_ b: BuiltInQuickAction, workspace: String?, run: QuickActionRunID, action: QuickAction) {
         switch b {
         case .dictatePt, .dictateEn:
-            // The same as the dictation key: start, or stop the recording
-            // that runs. The transcription and paste end later; their
-            // result shows in the controls widget.
-            let controls = ControlsCenter.shared
-            guard controls.commandConfigured else {
-                return finish(index, action, .failed("dictation is off: set the command in Settings › Dictation"))
-            }
-            let before = controls.dictationPhase
-            controls.toggleDictation(b == .dictatePt ? .pt : .en)
-            let after = controls.dictationPhase
-            finish(index, action, QuickActionDictationText.outcome(before: before, after: after,
-                                                                    notice: controls.dictationNotice()))
+            dictate(b == .dictatePt ? .pt : .en, run: run, action: action)
         case .micMute:
             let controls = ControlsCenter.shared
             controls.toggleMicMute()
             if let notice = controls.micNoticeVisible() {
-                finish(index, action, notice.isError ? .failed(notice.text) : .done(notice.text))
+                finish(run, action, notice.isError ? .failed(notice.text) : .done(notice.text))
             } else {
-                finish(index, action, .done(controls.micMuted ? "microphone muted" : "microphone on"))
+                finish(run, action, .done(controls.micMuted ? "microphone muted" : "microphone on"))
             }
         case .focusStart:
             guard let focus = host?.builtIn(BuiltInWidget.focus.rawValue) as? FocusWidget else {
-                return finish(index, action, .failed("the focus timer is not available"))
+                return finish(run, action, .failed("the focus timer is not available"))
             }
             if focus.state.isRunning {
-                return finish(index, action, .done("\(focus.state.phase.name) already \(focus.statusText)"))
+                return finish(run, action, .done("\(focus.state.phase.name) already \(focus.statusText)"))
             }
             focus.start()
-            finish(index, action, focus.state.isRunning
+            finish(run, action, focus.state.isRunning
                    ? .done("\(focus.state.phase.name) \(focus.statusText)")
                    : .failed("the focus timer did not start"))
         case .switchWorkspace:
             guard let manager = workspaceManager else {
-                return finish(index, action, .failed("workspaces are off (no FreeDesk Dock)"))
+                return finish(run, action, .failed("workspaces are off (no FreeDesk Dock)"))
             }
             let ids = manager.workspaces.map(\.id)
             guard let target = QuickActionResolver.workspaceTarget(workspace, active: manager.activeId, workspaces: ids) else {
-                return finish(index, action, .failed(workspace.map { "no workspace \"\($0)\"" } ?? "there is no other workspace"))
+                return finish(run, action, .failed(workspace.map { "no workspace \"\($0)\"" } ?? "there is no other workspace"))
             }
             let name = manager.workspaces.first { $0.id == target }?.name ?? target
-            if target == manager.activeId { return finish(index, action, .done("already in \(name)")) }
-            manager.switchTo(target, source: "quick action")
-            finish(index, action, .done("switched to \(name)"))
+            // The button runs until the workspace manager reports the end
+            // of the switch.
+            manager.switchTo(target, source: "quick action") { [weak self] result in
+                self?.finish(run, action, QuickActionWorkspaceText.outcome(result, name: name))
+            }
         case .saveLayout:
             guard let manager = workspaceManager else {
-                return finish(index, action, .failed("workspaces are off (no FreeDesk Dock)"))
+                return finish(run, action, .failed("workspaces are off (no FreeDesk Dock)"))
             }
             manager.saveLayout(workspace: manager.activeId) { [weak self] message in
                 let ok = message.hasPrefix("Saved")
-                self?.finish(index, action, ok ? .done(message) : .failed(message))
+                self?.finish(run, action, ok ? .done(message) : .failed(message))
             }
         }
+    }
+
+    // MARK: Dictation
+
+    /// Dictations that a button started or stopped and whose end is not
+    /// known yet (`QuickActionDictationWatch`).
+    private var dictationWatches: [QuickActionDictationWatch] = []
+    /// A start that shows no change and no notice after this long failed.
+    static let dictationStartLimit: TimeInterval = 5
+
+    /// The same as the dictation key: start, or stop the recording that
+    /// runs. The button runs until the recording started, or until the
+    /// transcript was pasted or kept; a later failure of the recorder shows
+    /// on the button too.
+    private func dictate(_ language: DictationLanguage, run: QuickActionRunID, action: QuickAction) {
+        let controls = ControlsCenter.shared
+        guard controls.commandConfigured else {
+            return finish(run, action, .failed("dictation is off: set the command in Settings › Dictation"))
+        }
+        let before = controls.dictationPhase
+        let now = Date()
+        if before.isTranscribing {
+            return finish(run, action, QuickActionDictationWatch.busyOutcome(before))
+        }
+        if before.isRecording, let i = dictationWatches.firstIndex(where: { $0.stage == .recording }) {
+            dictationWatches[i].stopClicked(run: run, at: now)
+        } else if let w = QuickActionDictationWatch(action: action, language: language, before: before, run: run, at: now) {
+            dictationWatches.removeAll { $0.action == action }
+            dictationWatches.append(w)
+        }
+        controls.toggleDictation(language)
+        followDictation()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dictationStartLimit + 0.1) { [weak self] in
+            MainActor.assumeIsolated { self?.followDictation() }
+        }
+    }
+
+    /// Reads the dictation state after each change of the controls widget.
+    private func followDictation() {
+        guard !dictationWatches.isEmpty else { return }
+        let controls = ControlsCenter.shared
+        let now = Date()
+        let permissionPending = AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+        var kept: [QuickActionDictationWatch] = []
+        for var w in dictationWatches {
+            let step = w.step(phase: controls.dictationPhase, notice: controls.dictationNotice(now: now), now: now,
+                              startLimit: Self.dictationStartLimit, permissionPending: permissionPending)
+            if let outcome = step.outcome {
+                if let run = step.run {
+                    finish(run, w.action, outcome)
+                } else {
+                    log(w.action, outcome)
+                    board.record(w.action, outcome: outcome, at: now, panelOpen: panelOpen)
+                }
+            }
+            if step.keep { kept.append(w) }
+        }
+        dictationWatches = kept
     }
 
     // MARK: Mock mode

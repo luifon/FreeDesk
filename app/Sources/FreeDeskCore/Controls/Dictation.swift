@@ -212,20 +212,39 @@ public enum SecureInputState: Equatable, Sendable {
 }
 
 /// Where a transcript goes.
+/// The app that receives a transcript: the app that had keyboard focus when
+/// the dictation key or button was pressed.
+public struct DictationPasteTarget: Equatable, Sendable {
+    public var pid: Int32
+    public var name: String
+    public init(pid: Int32, name: String) { self.pid = pid; self.name = name }
+}
+
 public enum DictationDelivery: Equatable, Sendable {
     /// Clipboard, ⌘V, earlier clipboard back.
     case paste
+    /// FreeDesk has focus (its panel was open): bring the target app to the
+    /// front first, then paste.
+    case activateThenPaste(DictationPasteTarget)
     /// Not pasted, and the clipboard is not changed; the reason is shown.
     case keep(reason: String)
 
     /// Never paste while Secure Input is on (a password prompt may have
-    /// focus); without Accessibility ⌘V cannot be sent.
-    public static func decide(secureInput: SecureInputState, accessibility: Bool) -> DictationDelivery {
+    /// focus); without Accessibility ⌘V cannot be sent. With a `target`,
+    /// paste only into that app: when another app has focus now (the person
+    /// clicked into it on any display while the text was transcribed), the
+    /// text is kept for an explicit paste.
+    public static func decide(secureInput: SecureInputState, accessibility: Bool,
+                              target: DictationPasteTarget? = nil, front: DictationPasteTarget? = nil,
+                              ownPid: Int32 = -1) -> DictationDelivery {
         if case .on(let holder) = secureInput {
             return .keep(reason: "Secure Input is on\(holder.map { " (held by \($0))" } ?? ""); a password field may have focus")
         }
         if !accessibility { return .keep(reason: "FreeDesk needs Accessibility to paste") }
-        return .paste
+        guard let target else { return .paste }
+        if front?.pid == target.pid { return .paste }
+        if front == nil || front?.pid == ownPid { return .activateThenPaste(target) }
+        return .keep(reason: "the focus moved from \(target.name) to \(front?.name ?? "another app")")
     }
 }
 
