@@ -73,6 +73,28 @@ struct WidgetsTab: View {
             }
             Note(text: "A JSON object that maps calendar titles to colors, for example { \"Work\": \"#4d9fff\" }. Calendars that it does not name use their own color.")
 
+            ForEach(w.wrappedValue.calendar.calendars.indices, id: \.self) { i in
+                let entry = w.calendar.calendars.element(i, fallback: CalendarOverride(title: ""))
+                let base = JSONPath("widgets.calendar.calendars").appending(entry.wrappedValue.title)
+                let issues = model.issues(under: base)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        FDTextField("Calendar title", text: entry.title, width: 240)
+                        FDTextField("Short name", text: optional(entry.name), width: 110,
+                                    invalid: !model.issues(base.appending("name")).isEmpty)
+                        FDTextField("#4d9fff", text: optional(entry.color), width: 80,
+                                    invalid: !model.issues(base.appending("color")).isEmpty)
+                        IconButton(symbol: "minus", help: "Remove this calendar", destructive: true) {
+                            w.wrappedValue.calendar.calendars.remove(at: i)
+                        }
+                    }
+                    ForEach(issues, id: \.self) { FieldMessage(text: $0.message) }
+                }
+            }
+            Button("Add calendar name or color") { w.wrappedValue.calendar.calendars.append(CalendarOverride(title: "", name: "")) }
+                .buttonStyle(FDButtonStyle())
+            Note(text: "A short name replaces the calendar title in the Dock tile, the legend and the meeting list; calendars with the same name share one legend entry. A color here wins over the colors file.")
+
             SectionTitle(text: "Screenshots")
             FieldRow(label: "Folder", issues: model.issues("widgets.screenshots.folder")) {
                 HStack(spacing: 6) {
@@ -152,6 +174,11 @@ struct WidgetsTab: View {
         guard let tz = TimeZone(identifier: zone) else { return "" }
         let r = clock.reading
         return CityClocks.offsetText(CityClocks.offset(tz, from: r.zone, at: r.now))
+    }
+
+    /// A text binding for an optional value: an empty field removes it.
+    private func optional(_ b: Binding<String?>) -> Binding<String> {
+        Binding(get: { b.wrappedValue ?? "" }, set: { b.wrappedValue = $0.isEmpty ? nil : $0 })
     }
 }
 

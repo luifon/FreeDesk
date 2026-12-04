@@ -1,5 +1,5 @@
 import AppKit
-import EventKit
+import Combine
 import FreeDeskCore
 
 /// One meeting.
@@ -27,11 +27,13 @@ struct BandState {
     let urgency: Urgency
 }
 
-/// Reads meetings from EventKit (all calendars the macOS Calendar app knows)
-/// and maps them to band/card view models. The color thresholds and the
-/// countdown text come from `MeetingUrgencyRules` in FreeDeskCore.
+/// The notch's meetings: the next meetings and the collapsed band, read
+/// through `CalendarService` (the reader the calendar widget uses too). The
+/// color thresholds and the countdown text come from `MeetingUrgencyRules`
+/// in FreeDeskCore.
 final class MeetingSource {
-    private let store = EKEventStore()
+    private let service = CalendarService.shared
+    private var subscription: AnyCancellable?
 
     var rules = MeetingUrgencyRules()
 
@@ -40,36 +42,24 @@ final class MeetingSource {
     }()
 
     func requestAccess(_ done: @escaping (Bool) -> Void) {
-        let handler: (Bool, Error?) -> Void = { granted, _ in
-            DispatchQueue.main.async { done(granted) }
-        }
-        if #available(macOS 14, *) {
-            store.requestFullAccessToEvents(completion: handler)
-        } else {
-            store.requestAccess(to: .event, completion: handler)
-        }
+        service.requestAccess(done)
     }
 
+    /// `block` runs on the main thread after every change the service
+    /// publishes (events, colors, access, the 15-second tick).
     func observeChanges(_ block: @escaping () -> Void) {
-        NotificationCenter.default.addObserver(
-            forName: .EKEventStoreChanged, object: store, queue: .main
-        ) { _ in block() }
+        subscription = service.changes.sink { block() }
     }
 
     /// The next `limit` meetings: upcoming or currently running, within 18h,
     /// skipping all-day events.
     func nextMeetings(limit: Int = 3, now: Date = Date()) -> [Meeting] {
         guard let end = Calendar.current.date(byAdding: .hour, value: 18, to: now) else { return [] }
-        let predicate = store.predicateForEvents(
-            withStart: now.addingTimeInterval(-3600), end: end, calendars: nil)
-        return store.events(matching: predicate)
-            .filter { !$0.isAllDay }
-            .filter { ($0.endDate ?? now) > now }
-            .sorted { $0.startDate < $1.startDate }
+        return service.events(from: now.addingTimeInterval(-3600), to: end)
+            .filter { !$0.isAllDay && $0.end > now }
+            .sorted(by: CalendarSelection.order)
             .prefix(limit)
-            .map { Meeting(id: $0.eventIdentifier ?? "\($0.title ?? "")-\($0.startDate.timeIntervalSince1970)",
-                           title: $0.title ?? "Untitled", start: $0.startDate,
-                           end: $0.endDate, sender: $0.organizer?.name ?? "") }
+            .map { Meeting(id: $0.id, title: $0.displayTitle, start: $0.start, end: $0.end, sender: $0.organizerName ?? "") }
     }
 
     func nextMeeting(now: Date = Date()) -> Meeting? {

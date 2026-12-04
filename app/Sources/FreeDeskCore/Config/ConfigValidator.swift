@@ -177,6 +177,22 @@ public enum ConfigValidator {
         if let f = w.calendar.colorsFile, isBlank(f) {
             v.add("widgets.calendar.colorsFile", "must not be empty; remove the key to use the calendars' own colors")
         }
+        for c in w.calendar.calendars {
+            // Titles are often addresses with dots, so the path is built
+            // from components.
+            let p = JSONPath("widgets.calendar.calendars").appending(c.title)
+            if isBlank(c.title) { v.add("widgets.calendar.calendars", "a calendar title must not be empty") }
+            if c.name == nil && c.color == nil { v.add(p, "set \"name\", \"color\" or both") }
+            if let n = c.name {
+                if isBlank(n) { v.add(p.appending("name"), "must not be empty; remove the key to show the calendar title") }
+                if n.count > CalendarOverride.maxNameLength {
+                    v.add(p.appending("name"), "\"\(n)\" is longer than \(CalendarOverride.maxNameLength) characters")
+                }
+            }
+            if let k = c.color, HexColor(hex: k) == nil || !k.hasPrefix("#") {
+                v.add(p.appending("color"), "\"\(k)\" is not a color such as \"#4d9fff\"")
+            }
+        }
         if isBlank(w.screenshots.folder) { v.add("widgets.screenshots.folder", "must not be empty") }
         if !(1...100).contains(w.screenshots.keep) { v.add("widgets.screenshots.keep", "must be from 1 to 100") }
         for (key, value) in [("focus", w.focus.focus), ("short", w.focus.short), ("long", w.focus.long)] where !(1...240).contains(value) {

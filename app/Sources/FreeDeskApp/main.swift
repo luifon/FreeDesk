@@ -298,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// uses them is turned on (the meetings page or a calendar widget). With
     /// none turned on, nothing is requested and the band shows no meeting.
     private func updateCalendarUse() {
+        CalendarService.shared.setInUse(calendarInUse)
         guard calendarInUse else {
             lastCards = []
             meetingCount = 0

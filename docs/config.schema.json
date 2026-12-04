@@ -199,7 +199,20 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "colorsFile": { "type": ["string", "null"], "description": "JSON object: calendar title → #rrggbb." }
+            "colorsFile": { "type": ["string", "null"], "description": "JSON object: calendar title → #rrggbb." },
+            "calendars": {
+              "type": "object",
+              "description": "Per calendar title: a short name shown in place of the title, and a color that wins over the colors file.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "name": { "type": "string", "minLength": 1, "maxLength": 20 },
+                  "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" }
+                }
+              }
+            }
           }
         },
         "screenshots": {

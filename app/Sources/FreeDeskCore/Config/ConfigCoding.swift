@@ -254,6 +254,18 @@ extension WidgetSettings {
         }
         if let c = r.object("calendar") {
             w.calendar.colorsFile = c.optionalString("colorsFile")
+            if let list = c.raw("calendars") {
+                let p = c.path.appending("calendars")
+                if case .object(let o) = list {
+                    w.calendar.calendars = o.members.compactMap { title, value in
+                        guard let e = ObjectReader.make(value, path: p.appending(title), sink: r.sink) else { return nil }
+                        defer { e.finish() }
+                        return CalendarOverride(title: title, name: e.optionalString("name"), color: e.optionalString("color"))
+                    }
+                } else {
+                    r.sink.add(p, "expected an object of calendar title to settings, found \(list.typeName)")
+                }
+            }
             c.finish()
         }
         if let s = r.object("screenshots") {
@@ -295,6 +307,14 @@ extension WidgetSettings {
     func json() -> JSONValue {
         var calendarObject = JSONObject()
         if let f = calendar.colorsFile { calendarObject["colorsFile"] = .string(f) }
+        if !calendar.calendars.isEmpty {
+            calendarObject["calendars"] = .object(JSONObject(calendar.calendars.map { c in
+                var o = JSONObject()
+                if let n = c.name { o["name"] = .string(n) }
+                if let k = c.color { o["color"] = .string(k) }
+                return (c.title, .object(o))
+            }))
+        }
         return .object(JSONObject([
             ("system", .object(JSONObject([
                 ("cpu", system.cpu.json), ("memory", .string(system.memory)), ("storageFreeGB", system.storageFreeGB.json),

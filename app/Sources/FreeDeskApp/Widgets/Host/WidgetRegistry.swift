@@ -60,6 +60,7 @@ extension WidgetPanelBinder: WidgetPanelSource {
 @MainActor
 enum WidgetRegistry {
     static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [
+        BuiltInWidget.calendar.rawValue: { CalendarWidget() },
         BuiltInWidget.system.rawValue: { SystemStatusWidget() },
         BuiltInWidget.clocks.rawValue: { ClocksWidget() },
         BuiltInWidget.focus.rawValue: { FocusWidget() },

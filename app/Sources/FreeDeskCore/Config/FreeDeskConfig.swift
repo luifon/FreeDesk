@@ -269,7 +269,31 @@ public struct CalendarSettings: Equatable, Sendable {
     /// Path to a JSON object that maps calendar titles to colors (`#rrggbb`);
     /// `nil` uses each calendar's own color.
     public var colorsFile: String?
-    public init(colorsFile: String? = nil) { self.colorsFile = colorsFile }
+    /// Per-calendar settings by calendar title: a short name shown in place
+    /// of the title, and a color that wins over the colors file. Calendars
+    /// with the same short name share one legend entry.
+    public var calendars: [CalendarOverride]
+
+    public init(colorsFile: String? = nil, calendars: [CalendarOverride] = []) {
+        self.colorsFile = colorsFile
+        self.calendars = calendars
+    }
+}
+
+/// `widgets.calendar.calendars["<calendar title>"]`.
+public struct CalendarOverride: Equatable, Sendable {
+    public var title: String
+    public var name: String?
+    /// `#rrggbb`.
+    public var color: String?
+
+    public static let maxNameLength = 20
+
+    public init(title: String, name: String? = nil, color: String? = nil) {
+        self.title = title
+        self.name = name
+        self.color = color
+    }
 }
 
 public struct ScreenshotSettings: Equatable, Sendable {

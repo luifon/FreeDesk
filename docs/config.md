@@ -101,6 +101,7 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 | `system.storageFreeGB` | `[amber, red]` free GB, amber higher than red. |
 | `clocks` | `{ "city", "short" (up to 4 characters), "timeZone" (IANA id) }`. |
 | `calendar.colorsFile` | Optional path to a JSON object: calendar title → `#rrggbb`. |
+| `calendar.calendars` | Optional object: calendar title → `{ "name", "color" }`. `name` (up to 20 characters) replaces the title in the tile, the legend and the list; calendars with the same name share one legend entry. `color` (`#rrggbb`) wins over the colors file. |
 | `screenshots` | `folder`, `copyToClipboard`, `keep` (1–100). |
 | `quickNote.enabled` | Show the quick-note widget. |
 | `focus` | `focus`, `short`, `long` minutes (1–240), `longEvery` (1–20). |

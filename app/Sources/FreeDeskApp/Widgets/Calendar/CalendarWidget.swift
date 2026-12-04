@@ -1,0 +1,216 @@
+import AppKit
+import Combine
+import FreeDeskCore
+
+/// The calendar widget (W1): a 150-point Dock tile with the next meeting and
+/// a 640 × 580 panel with the Day, Week and Month views and the picked day's
+/// meeting list, as in the approved mock.
+@MainActor
+final class CalendarWidget: BuiltInWidgetProvider {
+    let id = BuiltInWidget.calendar.rawValue
+    static let tileWidth: CGFloat = 150
+    static let panelSize = NSSize(width: 640, height: 580)
+
+    let service = CalendarService.shared
+    private let tileSubject = PassthroughSubject<Void, Never>()
+    /// Publishes when the panel must read the events again (new data, a new
+    /// minute, an access change).
+    let dataChanged = PassthroughSubject<Void, Never>()
+    /// Publishes on each flash step while a meeting is red.
+    let flashChanged = PassthroughSubject<Void, Never>()
+
+    private(set) var tile: CalendarTileModel
+    private(set) var tileColor: HexColor = .fallback
+    /// The bright step of the flash (the mock's `brightness(1.45)`, 1 second
+    /// period).
+    private(set) var flashBright = false
+    private var flashTimer: Timer?
+    private var subscription: AnyCancellable?
+
+    /// The view chosen last (Day, Week or Month); the panel opens on it.
+    var lastMode: CalendarViewMode = .week
+    /// Calendars hidden through the legend; kept across restarts.
+    var hidden: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.hiddenKey) }
+    }
+    private static let hiddenKey = "calendar.hiddenCalendars"
+
+    private lazy var face = CalendarTileFace(widget: self)
+    var tileFace: TileFace { face }
+    var tileChanged: AnyPublisher<Void, Never> { tileSubject.eraseToAnyPublisher() }
+
+    init() {
+        tile = CalendarTileModel(event: nil, calendarName: "", timing: "Calendar", title: "", urgency: nil)
+        subscription = service.changes.sink { [weak self] in
+            MainActor.assumeIsolated { self?.recompute() }
+        }
+        recompute()
+    }
+
+    func configure(_ config: FreeDeskConfig, mock: Bool) {
+        if mock {
+            if service.mock == nil {
+                let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_CALENDAR"] ?? ""
+                let scenario = CalendarMockData.Scenario(rawValue: raw) ?? .twelveMinutes
+                service.useMock(CalendarMockData.make(now: Date(), scenario: scenario, days: service.days))
+            }
+        } else {
+            service.setColorsFile(config.widgets.calendar.colorsFile)
+            service.overrides = config.widgets.calendar.calendars
+        }
+        recompute()
+    }
+
+    func makePanel() -> WidgetPanelSource { CalendarPanelSource(widget: self) }
+
+    /// The events of the next two weeks (and the last day, for a meeting
+    /// that is still running), for the tile and the flash.
+    private func nearEvents(now: Date) -> [CalendarEvent] {
+        service.events(from: now.addingTimeInterval(-86400), to: now.addingTimeInterval(14 * 86400))
+    }
+
+    private func recompute() {
+        let now = service.now()
+        let events = nearEvents(now: now)
+        let look = service.appearance()
+        tile = CalendarTileModel.make(events: events, now: now, days: service.days, rules: service.rules, name: look.name)
+        if let e = tile.event { tileColor = look.color(e.calendar) }
+        let anyRed = events.contains { EventTimeState.of($0, now: now, rules: service.rules) == .now }
+        setFlashing(anyRed)
+        tileSubject.send()
+        dataChanged.send()
+    }
+
+    private func setFlashing(_ on: Bool) {
+        if on, flashTimer == nil {
+            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.flashBright.toggle()
+                    self.tileSubject.send()
+                    self.flashChanged.send()
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            flashTimer = t
+        } else if !on, let t = flashTimer {
+            t.invalidate()
+            flashTimer = nil
+            flashBright = false
+        }
+    }
+}
+
+/// The Dock tile: the next meeting's calendar, start and countdown in the
+/// calendar's color above its title, a 3-point line in the calendar's color
+/// at the left, and the urgency background (amber at 15 minutes or less,
+/// red with a flash at 5 minutes or less and while live).
+@MainActor
+final class CalendarTileFace: TileFace {
+    private unowned let widget: CalendarWidget
+
+    init(widget: CalendarWidget) { self.widget = widget }
+
+    var tileWidth: CGFloat { CalendarWidget.tileWidth }
+
+    var toolTip: String? {
+        switch widget.service.access {
+        case .denied: return "FreeDesk has no access to Calendars. Grant it in Settings › Permissions."
+        case .asking: return "Waiting for Calendars access"
+        default: break
+        }
+        guard let e = widget.tile.event else { return nil }
+        let days = widget.service.days
+        return "\(e.displayTitle)\n\(widget.tile.calendarName) · \(CalendarText.span(e, days.calendar, separator: "–"))"
+    }
+
+    private static let labelFont = Theme.mono(8.5)
+    private static let valueFont = Theme.mono(11)
+
+    func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
+        let t = widget.tile
+        let state: EventTimeState = t.urgency.map { $0 == .now ? .now : .soon } ?? .later
+        let urgent = CalendarStyle.urgent(state)
+        var fill = urgent?.fill ?? CalendarStyle.panel
+        if state == .now && widget.flashBright { fill = CalendarStyle.flashed(fill) }
+
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let shape = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
+        fill.setFill(); shape.fill()
+
+        let calColor = CalendarStyle.color(widget.tileColor)
+        if t.event != nil {
+            NSGraphicsContext.saveGraphicsState()
+            shape.addClip()
+            calColor.setFill()
+            NSRect(x: bounds.minX, y: bounds.minY, width: 3, height: bounds.height).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        shape.lineWidth = open ? 2 : 1
+        (open || hovering ? CalendarStyle.amber : (urgent?.fill ?? CalendarStyle.line)).setStroke()
+        shape.stroke()
+
+        var label: String, value: String, labelColor: NSColor, valueColor: NSColor
+        switch widget.service.access {
+        case .denied:
+            (label, value, labelColor, valueColor) = ("CALENDAR", "needs Calendars", CalendarStyle.faint, Theme.warn)
+        case .asking:
+            (label, value, labelColor, valueColor) = ("CALENDAR", "asking for access", CalendarStyle.faint, CalendarStyle.faint)
+        case .notUsed:
+            (label, value, labelColor, valueColor) = ("CALENDAR", "off", CalendarStyle.faint, CalendarStyle.faint)
+        case .granted:
+            label = t.label.uppercased()
+            value = t.title
+            if let urgent {
+                (labelColor, valueColor) = (urgent.secondary, urgent.ink)
+            } else if t.event == nil {
+                (labelColor, valueColor) = (CalendarStyle.faint, CalendarStyle.faint)
+            } else {
+                (labelColor, valueColor) = (calColor, CalendarStyle.ink)
+            }
+        }
+        // 10 points of padding at the left (after the color line), 6 at the
+        // right.
+        let x = bounds.minX + 10, w = bounds.width - 16
+        if widget.service.access == .granted, t.event != nil {
+            // Only the calendar name is shortened: the start time and the
+            // countdown always stay visible.
+            let tail = " · " + t.timing.uppercased()
+            let room = w - CalendarDraw.width(tail, Self.labelFont, kern: 0.7)
+            let name = t.calendarName.uppercased()
+            label = (CalendarDraw.width(name, Self.labelFont, kern: 0.7) <= room
+                     ? name : PanelDrawing.truncate(name, max(12, room - 0.7 * CGFloat(name.count)), Self.labelFont)) + tail
+        }
+        let l = NSAttributedString(string: label,
+                                   attributes: [.font: Self.labelFont, .foregroundColor: labelColor, .kern: 0.7])
+        l.draw(at: NSPoint(x: x, y: bounds.midY + 2))
+        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: x, y: bounds.midY - 15),
+                          Self.valueFont, valueColor)
+    }
+}
+
+/// The panel's content for one opening.
+@MainActor
+final class CalendarPanelSource: WidgetPanelSource {
+    let widgetId: String
+    let view: NSView & WidgetPanelContent
+    var title: String { "Calendar" }
+    var headerRight: String? { nil }
+    var fixedSize: NSSize? { CalendarWidget.panelSize }
+    var drawsOwnHeader: Bool { true }
+    var onViewReplaced: (() -> Void)?
+    var onOpenedURL: (() -> Void)?
+    var onFreeTextEditing: ((Bool) -> Void)?
+    var surfaceFrame: () -> NSRect = { .zero }
+
+    init(widget: CalendarWidget) {
+        widgetId = widget.id
+        let v = CalendarPanelView(widget: widget)
+        view = v
+        v.onOpenedURL = { [weak self] in self?.onOpenedURL?() }
+    }
+
+    func refresh() { (view as? CalendarPanelView)?.reload() }
+    func endReasonMode() {}
+}
