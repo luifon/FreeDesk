@@ -162,7 +162,7 @@
         },
         "appLabels": {
           "type": "object",
-          "description": "Bundle id → the short label under the app's Dock icon (9 characters fit).",
+          "description": "Bundle id → the name that shows above the app's Dock icon while the pointer is on it.",
           "additionalProperties": { "type": "string", "minLength": 1 }
         }
       }

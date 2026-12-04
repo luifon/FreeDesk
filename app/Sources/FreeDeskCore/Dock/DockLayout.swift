@@ -1,21 +1,46 @@
 import CoreGraphics
 import Foundation
 
-/// Sizes of the Dock, from the approved mock (`freedesk-template.html`).
+/// Sizes of the Dock.
+///
+/// The height and the bottom distance are those of the macOS Dock with
+/// `tilesize` 62 (the operator's setting before FreeDesk), measured on
+/// macOS 27.2 on 2026-12-04 from screenshots of the built-in display
+/// (`CGWindowListCopyWindowInfo` gives only the Dock's full-screen window,
+/// not the bar): the bar is 82 points high (y 895 to 977 on a 982-point
+/// display), its bottom edge is 5 points above the display's bottom edge,
+/// and its corner radius is about 18 points. App icons are 62 points, as in
+/// that Dock, and widget tiles have the same height.
 public enum DockMetrics {
     /// Height of the Dock bar, border included.
-    public static let height: CGFloat = 62
+    public static let height: CGFloat = 82
     /// Distance from the bottom edge of the display.
-    public static let bottomMargin: CGFloat = 6
+    public static let bottomMargin: CGFloat = 5
     /// The Dock is at most the display width minus this value.
     public static let sideMargin: CGFloat = 8
-    public static let horizontalPadding: CGFloat = 7
+    /// Space between the bar's inner edge and the first or last item; with
+    /// the 18-point corner radius, a widget tile's corner stays inside the
+    /// bar's rounded corner.
+    public static let horizontalPadding: CGFloat = 10
     public static let gap: CGFloat = 5
-    public static let itemSize: CGFloat = 46
+    /// Height of a widget tile: the app icon size.
+    public static let itemSize: CGFloat = 62
+    /// Height of an app, folder or link item: the bar's inner height, so
+    /// the icon is as large as the bar allows (as in the macOS Dock).
+    public static let appItemHeight: CGFloat = height - 2 * borderWidth
+    /// Width of an app, folder or link item.
+    public static let appItemWidth: CGFloat = 62
+    /// Side of the icon image (the macOS Dock's `tilesize`).
+    public static let appIconSize: CGFloat = 62
+    /// Distance from the bar's inner top edge to the top of an icon or a
+    /// widget tile; the running dot is below the icon.
+    public static let itemTop: CGFloat = ((appItemHeight - itemSize) / 2).rounded(.down)
+    /// Height of the line between groups.
+    public static let separatorHeight: CGFloat = 52
     public static let separatorWidth: CGFloat = 1
     /// Space on each side of a separator, added to the gap.
     public static let separatorMargin: CGFloat = 2
-    public static let cornerRadius: CGFloat = 12
+    public static let cornerRadius: CGFloat = 18
     public static let borderWidth: CGFloat = 1
     /// Width of the fade at an edge where items are scrolled out of view.
     public static let fadeWidth: CGFloat = 40
@@ -90,7 +115,9 @@ public enum DockScroll {
         return min(maxOffset, max(0, current - delta))
     }
 
-    /// Which edges show a fade: an edge fades while items are hidden past it.
+    /// Which edges show a fade: an edge fades while items are past it. An
+    /// item that crosses a faded edge stays visible under the fade, so the
+    /// bar never shows an empty space at an edge while items are past it.
     public static func fadedEdges(offset: CGFloat, contentWidth: CGFloat, viewWidth: CGFloat)
         -> (left: Bool, right: Bool) {
         guard contentWidth > viewWidth + 1 else { return (false, false) }
@@ -131,14 +158,40 @@ public enum DockScroll {
         return candidates.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
     }
 
-    /// For each item (x range inside the row), whether it is hidden at rest
-    /// because a part of it is outside the visible area
-    /// `offset ..< offset + viewWidth`. The Dock never shows an item cut at
-    /// an edge; the fade on that edge shows that more items are there.
-    public static func cutItems(_ items: [(minX: CGFloat, maxX: CGFloat)], offset: CGFloat,
-                                viewWidth: CGFloat) -> [Bool] {
-        let tolerance: CGFloat = 0.5
-        return items.map { $0.minX < offset - tolerance || $0.maxX > offset + viewWidth + tolerance }
+    /// The layout at rest of a row that is wider than the bar: no item is
+    /// cut at an edge and no end of the bar is empty.
+    ///
+    /// `slots` are the row's items and separators, left to right (x and
+    /// width inside the row); `offset` is the rest offset. The slots that
+    /// lie fully inside `offset + horizontalPadding ..< offset + viewWidth -
+    /// horizontalPadding` are shown; the space left over is shared equally
+    /// among the gaps between them, so the first shown slot starts one
+    /// padding after the left edge and the last one ends one padding before
+    /// the right edge. The other slots are hidden (`shown` false) and move
+    /// with the nearest shown slot. A row that fits keeps its layout.
+    public static func restLayout(slots: [(minX: CGFloat, width: CGFloat)], offset: CGFloat, viewWidth: CGFloat)
+        -> (minXs: [CGFloat], shown: [Bool]) {
+        let original = slots.map(\.minX)
+        let all = Array(repeating: true, count: slots.count)
+        guard let first = slots.first, let last = slots.last else { return (original, all) }
+        let pad = DockMetrics.horizontalPadding, tolerance: CGFloat = 0.5
+        let rowWidth = last.minX + last.width + pad
+        guard rowWidth > viewWidth + tolerance || first.minX < pad - tolerance else { return (original, all) }
+        let left = offset + pad, right = offset + viewWidth - pad
+        let inside = slots.indices.filter { slots[$0].minX >= left - tolerance && slots[$0].minX + slots[$0].width <= right + tolerance }
+        guard let a = inside.first, let b = inside.last else { return (original, all) }
+        let span = slots[b].minX + slots[b].width - slots[a].minX
+        let extra = max(0, (right - left) - span)
+        let step = b > a ? extra / CGFloat(b - a) : 0
+        var xs = original
+        let shiftA = left - slots[a].minX
+        for i in slots.indices {
+            if i < a { xs[i] = original[i] + shiftA }
+            else if i <= b { xs[i] = original[i] + shiftA + step * CGFloat(i - a) }
+            else { xs[i] = original[i] + shiftA + (b > a ? extra : 0) }
+        }
+        let shown = slots.indices.map { $0 >= a && $0 <= b }
+        return (xs.map { $0.rounded() }, shown)
     }
 
     /// The offset that shows `item` (x range inside the row) completely, or

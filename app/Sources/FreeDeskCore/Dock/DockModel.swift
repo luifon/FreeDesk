@@ -29,7 +29,8 @@ public struct DockAppEntry: Equatable, Sendable, Identifiable {
     public var isPinned: Bool
     /// The widget whose tile replaces the icon (`dock.appWidgets`).
     public var widget: String?
-    /// The label under the icon (`DockLabels`); `label` when not set.
+    /// The name shown above the icon on hover (`DockLabels`); `label` when
+    /// not set.
     public var dockLabel: String? = nil
     public var shortLabel: String { dockLabel ?? label }
 

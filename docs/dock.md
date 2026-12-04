@@ -13,10 +13,10 @@ One row, in this order, with a separator between non-empty groups:
    configuration order, running or not; then running apps that are not
    pinned, in start order. An app that quits leaves the Dock unless it is
    pinned. A dot below an icon means the app runs. Downloads and Trash are
-   never shown. The label under an icon is the app's short label
-   (`dock.appLabels`, else the name without a vendor word, such as
-   "Chrome"; `docs/config.md`); a label longer than 9 characters ends
-   with "…".
+   never shown. Icons have no name below them; while the pointer is on an
+   icon its name shows in a small label above it (`DockHoverLabel`: the
+   `dock.appLabels` entry, else the app's name; `docs/config.md`). A window
+   preview panel opens above that label.
 2. **Folders and links** of the workspace (`folders`, `links`). A click opens
    the folder in Finder or the link in the default browser.
 3. **Widget slots**: one tile per id in the workspace's `widgets`. The widget
@@ -147,23 +147,58 @@ scrolls sideways.
   cards, and a count of the others, shown as a dimmed entry "*N* in
   *workspace*". Until it is set, every window gets a card.
 
+### Size
+
+The bar has the size of the macOS Dock with `tilesize` 62 (the setting
+before FreeDesk), measured on macOS 27.2 on 2026-12-04: 82 points high, its
+bottom edge 5 points above the display's bottom edge, corner radius 18
+points. App, folder and link icons are 62 points; widget tiles are 62 points
+high (`DockMetrics`).
+
 ### Wider than the display
 
-The Dock is at most the display width minus 16 points. When the row is
-wider, it scrolls sideways: a two-finger swipe in any direction or a mouse
-wheel moves it. A fade on an edge shows that items are hidden past it. The
-Dock posts `DockWidgetSlots.dockDidScroll` so panels can follow their tile.
+When the row fits, the bar is exactly as wide as the row. The Dock is at
+most the display width minus 16 points. When the row is wider, the bar has
+that width and the row scrolls sideways: a two-finger swipe in any direction
+or a mouse wheel moves it. A fade on an edge shows that items are past it.
+The Dock posts `DockWidgetSlots.dockDidScroll` so panels can follow their
+tile.
 
-At rest the Dock never shows an item cut at an edge. When no scroll event
-came for 0.25 seconds (never while fingers are on the trackpad) and after
-every change of the row, the scroll position moves to a rest position: the
-start of the row, its end, or 7 points before an item. After a scroll it
-moves on to the next rest position in the direction of travel, never back,
-so each wheel step or swipe that moves the row reaches at least the next
-item boundary and repeated single steps reach the last item. After a change
-of the row without a scroll it goes to the nearest rest position. An item that still crosses an edge is hidden
-until the next scroll; the fade stays on that edge
-(`DockScroll.restingOffset`, `DockScroll.cutItems`).
+At rest no item is cut at an edge and no end of the bar is empty. When no
+scroll event came for 0.25 seconds (never while fingers are on the
+trackpad) and after every change of the row, the scroll position moves to a
+rest position: the start of the row, its end, or 10 points (the padding)
+before an item. After a scroll it moves on to the next rest position in the
+direction of travel, never back, so each wheel step or swipe that moves the
+row reaches at least the next item boundary and repeated single steps reach
+the last item. After a change of the row without a scroll it goes to the
+nearest rest position (`DockScroll.restingOffset`). Then the items that lie
+fully inside the bar share the space left over in their gaps, so the first
+one starts and the last one ends 10 points from the bar's edges, and the
+items past the edges are hidden (`DockScroll.restLayout`). The next scroll
+event puts every item back at its normal place.
+
+### Drag to arrange
+
+A press on an app icon, app tile, folder, link or widget tile that moves 4
+points becomes a drag (`DockArrange`); a press without movement stays a
+click, and widget tiles act on the release with the time of the press, so
+the double-click rules stay the same. The item follows the pointer inside
+its own list (apps, folders, links or widget tiles); the other items of the
+list move aside to show where it lands. Near an edge of the bar the row
+scrolls during the drag, and a swipe or wheel scroll also works. On release
+the new order is saved to `config.json` for the current workspace through
+the merging save (Settings shows it at once):
+
+- Widget tiles: the workspace's `widgets` list. A turned-off widget keeps
+  its place after the widget before it.
+- Apps: the workspace's `apps` list holds only pinned apps; running apps
+  that are not pinned follow them in start order, which the configuration
+  cannot store. So a moved app is pinned at its new place; an app that was
+  not pinned and is dropped among the other not-pinned apps becomes the last
+  pinned app. A pinned entry the Dock does not show keeps its place after
+  the entry before it. A process without a bundle id does not move.
+- Folders and links: the workspace's `folders` and `links` lists.
 
 ### Pointer
 

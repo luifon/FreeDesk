@@ -309,25 +309,25 @@ struct DockMenuTests {
 
 @Suite("Dock layout, scrolling and displays")
 struct DockLayoutTests {
-    @Test("Positions follow the mock's sizes: padding 7, gap 5, separator with 2 on each side")
+    @Test("Positions: border 1, padding 10, gap 5, separator with 2 on each side")
     func positions() {
         let slots = DockLayout.slots(groups: [[("a", 46), ("b", 46)], [], [("w", 150)]])
         #expect(slots == [.item(id: "a", width: 46), .item(id: "b", width: 46), .separator, .item(id: "w", width: 150)])
         let (xs, width) = DockLayout.positions(slots)
-        #expect(xs == [8, 59, 112, 120])
-        #expect(abs(width - 278) < 0.001, "width \(width)")
+        #expect(xs == [11, 62, 115, 123])
+        #expect(abs(width - 284) < 0.001, "width \(width)")
     }
 
     @Test("The window is centered and never wider than the display minus the margins")
     func windowFrame() {
         let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
         let narrow = DockLayout.windowFrame(contentWidth: 400, screen: screen)
-        #expect(narrow == CGRect(x: 556, y: 6, width: 400, height: 62))
+        #expect(narrow == CGRect(x: 556, y: 5, width: 400, height: 82))
         let wide = DockLayout.windowFrame(contentWidth: 1574, screen: screen)
         #expect(wide.width == 1496)
         #expect(wide.minX == 8)
         let offset = DockLayout.windowFrame(contentWidth: 400, screen: CGRect(x: -1920, y: 100, width: 1920, height: 1080))
-        #expect(offset.minX == -1920 + 760 && offset.minY == 106)
+        #expect(offset.minX == -1920 + 760 && offset.minY == 105)
     }
 
     @Test("Scrolling: the larger delta decides, the offset stays inside the content")
@@ -354,7 +354,7 @@ struct DockLayoutTests {
     func restingOffsetNearest() {
         // Items start at 8, 59, 110, ...; the rest positions are 0 (the
         // first item's position is the row start), 52, 103, ... and the end.
-        let xs: [CGFloat] = (0..<30).map { 8 + CGFloat($0) * 51 }
+        let xs: [CGFloat] = (0..<30).map { 1 + DockMetrics.horizontalPadding + CGFloat($0) * 51 }
         func rest(_ x: CGFloat, width: CGFloat = 1574) -> CGFloat {
             DockScroll.restingOffset(current: x, previous: x, itemMinXs: xs, contentWidth: width, viewWidth: 1496)
         }
@@ -369,7 +369,7 @@ struct DockLayoutTests {
 
     @Test("After a scroll the rest offset is the next position in the direction of travel")
     func restingOffsetDirection() {
-        let xs: [CGFloat] = (0..<30).map { 8 + CGFloat($0) * 51 }
+        let xs: [CGFloat] = (0..<30).map { 1 + DockMetrics.horizontalPadding + CGFloat($0) * 51 }
         func rest(_ x: CGFloat, from previous: CGFloat) -> CGFloat {
             DockScroll.restingOffset(current: x, previous: previous, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496)
         }
@@ -408,10 +408,10 @@ struct DockLayoutTests {
         let width: CGFloat = 1534, view: CGFloat = 1494
         let forward = wheelSteps(itemMinXs: items.map(\.minX), contentWidth: width, viewWidth: view, from: 0, lines: -1, count: 1)
         #expect(forward == [40])
-        #expect(DockScroll.cutItems(items, offset: 40, viewWidth: view).last == false)
+        #expect(items.last!.maxX <= 40 + view)
         let back = wheelSteps(itemMinXs: items.map(\.minX), contentWidth: width, viewWidth: view, from: 40, lines: 1, count: 1)
         #expect(back == [0])
-        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: view).first == false)
+        #expect(items.first!.minX >= 0)
     }
 
     @Test("Single wheel steps pass every rest position of a long row, to both ends")
@@ -423,7 +423,7 @@ struct DockLayoutTests {
         let forward = wheelSteps(itemMinXs: xs, contentWidth: width, viewWidth: view, from: 0, lines: -1, count: 40)
         #expect(zip(forward, forward.dropFirst()).allSatisfy { $0 <= $1 })
         #expect(forward.last == maxOffset)
-        #expect(DockScroll.cutItems(items, offset: maxOffset, viewWidth: view).last == false)
+        #expect(items.last!.maxX <= maxOffset + view)
         let back = wheelSteps(itemMinXs: xs, contentWidth: width, viewWidth: view, from: maxOffset, lines: 1, count: 40)
         #expect(zip(back, back.dropFirst()).allSatisfy { $0 >= $1 })
         #expect(back.last == 0)
@@ -438,13 +438,29 @@ struct DockLayoutTests {
         #expect(DockScroll.restingOffset(current: moved, previous: 0, itemMinXs: xs, contentWidth: 1534, viewWidth: 1494) == 40)
     }
 
-    @Test("At rest an item that crosses an edge of the visible area is hidden")
-    func cutItems() {
-        let items: [(minX: CGFloat, maxX: CGFloat)] = [(8, 54), (59, 105), (1400, 1450), (1455, 1540)]
-        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: 1496) == [false, false, false, true])
-        #expect(DockScroll.cutItems(items, offset: 52, viewWidth: 1496) == [true, false, false, false])
-        #expect(DockScroll.cutItems(items, offset: 30, viewWidth: 1496) == [true, false, false, true])
-        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: 1600) == [false, false, false, false])
+    @Test("At rest no slot is cut and no end is empty: the leftover space goes into the gaps")
+    func restLayout() {
+        // Five 100-point slots, 5 points apart, from x = padding (10): the
+        // row is 540 wide; the view is 300 wide, so the end offset is 240.
+        let pad = DockMetrics.horizontalPadding
+        let slots: [(minX: CGFloat, width: CGFloat)] = (0..<5).map { (pad + CGFloat($0) * 105, 100) }
+        // At the start: slots 0 and 1 fit between 10 and 290; slot 2 would
+        // be cut. The 75 points left over widen the one gap.
+        let start = DockScroll.restLayout(slots: slots, offset: 0, viewWidth: 300)
+        #expect(start.shown == [true, true, false, false, false])
+        #expect(start.minXs[0] == pad)
+        #expect(start.minXs[1] + 100 == 300 - pad)
+        // Hidden slots after the shown ones move with the last shown slot.
+        #expect(start.minXs[2] >= 300 - pad)
+        // At the end: slots 3 and 4 are shown, the last one ends one
+        // padding before the right edge.
+        let end = DockScroll.restLayout(slots: slots, offset: 240, viewWidth: 300)
+        #expect(end.shown == [false, false, false, true, true])
+        #expect(end.minXs[3] == 240 + pad)
+        #expect(end.minXs[4] + 100 == 240 + 300 - pad)
+        // A row that fits keeps its layout.
+        let fits = DockScroll.restLayout(slots: slots, offset: 0, viewWidth: 600)
+        #expect(fits.minXs == slots.map(\.minX) && fits.shown.allSatisfy { $0 })
     }
 
     @Test("Reveal scrolls just enough to show an item past the fade")
@@ -589,7 +605,7 @@ struct DockModelNameTests {
         #expect(c.apps.map(\.label) == ["Mail", "com.example.gone"])
     }
 
-    @Test("The Dock label: a configured label, else the name without a vendor or product word")
+    @Test("The hover name: a configured label, else the app name; Settings suggests the name without a vendor or product word")
     func shortLabels() {
         #expect(DockLabels.defaultLabel(for: "Google Chrome") == "Chrome")
         #expect(DockLabels.defaultLabel(for: "Docker Desktop") == "Docker")
@@ -597,17 +613,19 @@ struct DockModelNameTests {
         #expect(DockLabels.defaultLabel(for: "Microsoft Teams") == "Teams")
         #expect(DockLabels.defaultLabel(for: "Google") == "Google")
         #expect(DockLabels.defaultLabel(for: "Mail") == "Mail")
-        #expect(DockLabels.fit("Obsidian") == "Obsidian")
-        #expect(DockLabels.fit("Visual Studio Code") == "Visual S…")
-        #expect(DockLabels.fit("123456789") == "123456789")
+        let configured = [AppLabel(bundleId: "com.example.Browser", label: "Web")]
+        #expect(DockLabels.label(name: "Example Browser", bundleId: "com.example.browser", configured: configured) == "Web")
+        #expect(DockLabels.label(name: "Google Chrome", bundleId: "com.example.other", configured: configured) == "Google Chrome")
+        #expect(DockLabels.label(name: "Example Browser", bundleId: "com.example.browser",
+                                 configured: [AppLabel(bundleId: "com.example.browser", label: "  ")]) == "Example Browser")
 
         let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail", "org.example.browserweb"])
         var s = settings()
         s.appLabels = [AppLabel(bundleId: "COM.EXAMPLE.MAIL", label: "Inbox")]
         let c = DockModel.build(workspace: ws, settings: s,
                                 processes: [proc(1, "org.example.browserweb", "Example Browser Web", at: 1)], appName: names)
-        #expect(c.apps.map(\.shortLabel) == ["Inbox", "Example Browser"])
-        // The full name stays the label of menus, previews and the tooltip.
+        #expect(c.apps.map(\.shortLabel) == ["Inbox", "Example Browser Web"])
+        // The full name stays the label of menus and previews.
         #expect(c.apps.map(\.label) == ["Mail", "Example Browser Web"])
     }
 

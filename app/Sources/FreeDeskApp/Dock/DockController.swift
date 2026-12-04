@@ -253,7 +253,7 @@ final class DockController {
                     if inside, (tile as? WidgetTileView)?.isOpen == true { return }
                     self.previews.pointer(inside: inside, entryId: app.id, anchor: tile)
                 }
-                groups[0].append(DockRowElement(id: app.id, kind: .view(tile), width: tile.frame.width))
+                groups[0].append(DockRowElement(id: app.id, kind: .view(tile), width: tile.frame.width, dragGroup: .apps))
                 continue
             }
             let view = dock.itemView(id: app.id, icon: { icon(for: app) }, appearance: appearance(for: app))
@@ -266,32 +266,32 @@ final class DockController {
                 guard let self, let view else { return }
                 self.previews.pointer(inside: inside, entryId: app.id, anchor: view)
             }
-            groups[0].append(DockRowElement(id: app.id, kind: .view(view), width: DockMetrics.itemSize))
+            groups[0].append(DockRowElement(id: app.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .apps))
         }
         for folder in content.folders {
             let path = (folder.path as NSString).expandingTildeInPath
             let view = dock.itemView(id: folder.id, icon: { NSWorkspace.shared.icon(forFile: path) },
-                                     appearance: DockItemAppearance(label: folder.label, help: folder.path, isRunning: false, badge: nil))
+                                     appearance: DockItemAppearance(label: folder.label, isRunning: false, badge: nil))
             view.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) }
             view.onRightClick = { [weak self, weak view] event in
                 guard let view else { return }
                 self?.showFolderMenu(folder, event: event, view: view)
             }
-            groups[1].append(DockRowElement(id: folder.id, kind: .view(view), width: DockMetrics.itemSize))
+            groups[1].append(DockRowElement(id: folder.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .folders))
         }
         for link in content.links {
             let view = dock.itemView(id: link.id, icon: { Self.linkIcon }, appearance:
-                DockItemAppearance(label: link.label, help: link.url, isRunning: false, badge: nil))
+                DockItemAppearance(label: link.label, isRunning: false, badge: nil))
             view.onClick = { if let url = URL(string: link.url) { NSWorkspace.shared.open(url) } }
             view.onRightClick = { [weak self, weak view] event in
                 guard let view else { return }
                 self?.showLinkMenu(link, event: event, view: view)
             }
-            groups[1].append(DockRowElement(id: link.id, kind: .view(view), width: DockMetrics.itemSize))
+            groups[1].append(DockRowElement(id: link.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .links))
         }
         for widget in content.widgets {
             let tile = dock.widgetTile(widget, workspaceId: ws.id)
-            groups[2].append(DockRowElement(id: "widget:" + widget, kind: .view(tile), width: tile.frame.width))
+            groups[2].append(DockRowElement(id: "widget:" + widget, kind: .view(tile), width: tile.frame.width, dragGroup: .widgets))
         }
         var result: [DockRowElement] = []
         for (i, group) in groups.enumerated() where !group.isEmpty {
@@ -302,10 +302,10 @@ final class DockController {
     }
 
     private func appearance(for app: DockAppEntry) -> DockItemAppearance {
-        var help = app.label
-        if case .instance(let rule) = app.kind { help = "\(rule.label) (\(SystemCatalog.appName(rule.bundleId)) instance)" }
-        if launching.contains(app.id) { help += " — starting" }
-        return DockItemAppearance(label: app.shortLabel, help: help, isRunning: app.isRunning, badge: badges[app.id])
+        var name = app.shortLabel
+        if case .instance(let rule) = app.kind { name = "\(rule.label) (\(SystemCatalog.appName(rule.bundleId)) instance)" }
+        if launching.contains(app.id) { name += " — starting" }
+        return DockItemAppearance(label: name, isRunning: app.isRunning, badge: badges[app.id])
     }
 
     private func icon(for app: DockAppEntry) -> NSImage? {
@@ -322,10 +322,19 @@ final class DockController {
         return image
     }
 
+    /// A link symbol in the middle of an icon-sized image, so it is drawn
+    /// at about half the icon size, as a folder or app icon's content.
     private static let linkIcon: NSImage? = {
-        let config = NSImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: 26, weight: .regular)
             .applying(.init(paletteColors: [DockStyle.ink]))
-        return NSImage(systemSymbolName: "link", accessibilityDescription: "Link")?.withSymbolConfiguration(config)
+        guard let symbol = NSImage(systemSymbolName: "link", accessibilityDescription: "Link")?
+            .withSymbolConfiguration(config) else { return nil }
+        let side = DockMetrics.appIconSize
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let s = symbol.size
+            symbol.draw(in: NSRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
+            return true
+        }
     }()
 
     // MARK: badges
@@ -672,6 +681,45 @@ final class DockController {
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
+    // MARK: drag to arrange
+
+    /// Saves the order after a drag in the Dock: element `id` of `group`
+    /// moved from position `from` to `to` of its list in the current
+    /// workspace (`DockArrange`). The change goes through the merging save
+    /// of `config.json`, so Settings shows it. Returns true when it was
+    /// written.
+    fileprivate func reorder(_ group: DockDragGroup, id: String, from: Int, to: Int) -> Bool {
+        let base = config
+        let wsId = workspace.id
+        let changed: FreeDeskConfig?
+        switch group {
+        case .apps:
+            guard content.apps.indices.contains(from), content.apps[from].id == id else { return false }
+            changed = DockArrange.movingApp(from: from, to: to, apps: content.apps, workspaceId: wsId, in: base)
+        case .folders:
+            guard content.folders.indices.contains(from), content.folders[from].id == id else { return false }
+            changed = DockArrange.movingFolder(from: content.folders[from].index, to: to, workspaceId: wsId, in: base)
+        case .links:
+            guard content.links.indices.contains(from), content.links[from].id == id else { return false }
+            changed = DockArrange.movingLink(from: content.links[from].index, to: to, workspaceId: wsId, in: base)
+        case .widgets:
+            guard content.widgets.indices.contains(from), "widget:" + content.widgets[from] == id else { return false }
+            changed = DockArrange.movingWidget(from: from, to: to, shown: content.widgets, workspaceId: wsId, in: base)
+        }
+        guard let changed else {
+            freedeskLog("dock: \(id) cannot move to position \(to + 1) (not pinnable or no change)")
+            return false
+        }
+        switch appConfig.save(changed, base: base) {
+        case .saved, .merged:
+            freedeskLog("dock: moved \(id) to position \(to + 1) in workspace \(wsId)")
+            return true
+        default:
+            freedeskLog("dock: the new order of \(id) was not written to config.json")
+            return false
+        }
+    }
+
     // MARK: app tiles
 
     fileprivate func appTileState(_ app: DockAppEntry) -> DockAppTileState {
@@ -712,6 +760,13 @@ final class DisplayDock {
             self.controller?.showBackgroundMenu(event: event, view: self.bar)
         }
         bar.onPointerExit = { [weak self] in self?.pointerLeft() }
+        bar.onDragBegan = { [weak self] in
+            guard let self else { return }
+            self.controller?.previews.dismiss(anchoredIn: self.window)
+        }
+        bar.onReorder = { [weak self] group, id, from, to in
+            self?.controller?.reorder(group, id: id, from: from, to: to) ?? false
+        }
         bar.onPointerEnter = { [weak self] in self?.hideWork?.cancel() }
     }
 

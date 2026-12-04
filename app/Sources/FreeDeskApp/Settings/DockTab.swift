@@ -89,7 +89,7 @@ struct DockTab: View {
             .buttonStyle(FDButtonStyle())
 
             SectionTitle(text: "App labels")
-            Note(text: "The short label under an app's icon; 9 characters fit. Without an entry the label is the app's name without a vendor word (\"Google Chrome\" shows \"Chrome\").")
+            Note(text: "The name that shows above an app's icon while the pointer is on it. Without an entry it is the app's name.")
             ForEach(dock.wrappedValue.appLabels.indices, id: \.self) { i in
                 let entry = dock.appLabels.element(i, fallback: AppLabel(bundleId: "", label: ""))
                 let path = JSONPath([.key("dock"), .key("appLabels"), .key(entry.wrappedValue.bundleId)])

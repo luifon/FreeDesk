@@ -3,9 +3,8 @@ import FreeDeskCore
 
 /// What one Dock item shows.
 struct DockItemAppearance: Equatable {
+    /// The name shown above the icon on hover.
     var label: String
-    /// Tooltip: the app name, folder path or link URL.
-    var help: String
     var isRunning: Bool
     var badge: String?
 }
@@ -83,18 +82,24 @@ class DockControlView: NSView, PointerHoverSyncing {
         isHovered = inside
     }
 
+    /// The Dock started dragging this control (`DockBarView`): the press
+    /// does not end in a click.
+    func cancelPress() { isPressed = false }
+
     /// Subclasses redraw their border here.
     func hoverChanged() {}
     var pressed: Bool { isPressed }
 }
 
-/// An app, folder or link in the Dock: a 46 × 46 box with the icon, a short
-/// label, the running dot below it and the badge at its top-right corner.
+/// An app, folder or link in the Dock: the icon as high as the bar allows
+/// (`DockMetrics.appIconSize`), the running dot below it and the badge at
+/// its top-right corner. The item shows no name; the name shows above the
+/// icon while the pointer is on it (`DockHoverLabel`). The hover state is a
+/// rounded box with the accent border behind the icon.
 final class DockItemView: DockControlView {
     let id: String
     private let box = CALayer()
     private let iconLayer = CALayer()
-    private let labelLayer = CATextLayer()
     private let dot = CALayer()
     private let badgeLayer = CALayer()
     private let badgeText = CATextLayer()
@@ -103,33 +108,24 @@ final class DockItemView: DockControlView {
     init(id: String, icon: NSImage?, appearance: DockItemAppearance) {
         self.id = id
         self.itemAppearance = appearance
-        let s = DockMetricsApp.itemSize
-        super.init(frame: NSRect(x: 0, y: 0, width: s, height: s))
+        let w = DockMetrics.appItemWidth, side = DockMetrics.appIconSize
+        super.init(frame: NSRect(x: 0, y: 0, width: w, height: DockMetrics.appItemHeight))
         let scale = NSScreen.main?.backingScaleFactor ?? 2
 
-        box.frame = bounds
-        box.cornerRadius = DockStyle.itemRadius
-        box.backgroundColor = DockStyle.item.cgColor
+        // Flipped coordinates: the icon at the top, the dot at the bottom.
+        let iconRect = CGRect(x: ((w - side) / 2).rounded(), y: DockMetrics.itemTop, width: side, height: side)
+        box.frame = iconRect.insetBy(dx: -1, dy: -1)
+        box.cornerRadius = DockStyle.itemRadius + 2
         box.borderWidth = 1
-        box.borderColor = DockStyle.itemBorder.cgColor
         layer?.addSublayer(box)
 
-        iconLayer.frame = CGRect(x: (s - 30) / 2, y: 3, width: 30, height: 30)
+        iconLayer.frame = iconRect
         iconLayer.contentsGravity = .resizeAspect
         iconLayer.contentsScale = scale
         setIcon(icon)
         layer?.addSublayer(iconLayer)
 
-        labelLayer.frame = CGRect(x: 1, y: s - 12, width: s - 2, height: 11)
-        labelLayer.font = DockStyle.mono(7.5)
-        labelLayer.fontSize = 7.5
-        labelLayer.foregroundColor = DockStyle.label.cgColor
-        labelLayer.alignmentMode = .center
-        labelLayer.truncationMode = .end
-        labelLayer.contentsScale = scale
-        layer?.addSublayer(labelLayer)
-
-        dot.frame = CGRect(x: s / 2 - 2, y: s + 1, width: 4, height: 4)
+        dot.frame = CGRect(x: (w / 2 - 2).rounded(), y: iconRect.maxY + 3, width: 4, height: 4)
         dot.cornerRadius = 2
         dot.backgroundColor = DockStyle.running.cgColor
         layer?.addSublayer(dot)
@@ -144,27 +140,31 @@ final class DockItemView: DockControlView {
         badgeLayer.addSublayer(badgeText)
         layer?.addSublayer(badgeLayer)
 
+        hoverChanged()
         apply(itemAppearance)
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func setIcon(_ icon: NSImage?) {
         guard let icon else { iconLayer.contents = nil; return }
-        var rect = CGRect(x: 0, y: 0, width: 60, height: 60)
+        let side = DockMetrics.appIconSize * (NSScreen.main?.backingScaleFactor ?? 2)
+        var rect = CGRect(x: 0, y: 0, width: side, height: side)
         iconLayer.contents = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }
+
+    /// The name shown above the icon on hover.
+    var hoverName: String { itemAppearance.label }
 
     func apply(_ a: DockItemAppearance) {
         itemAppearance = a
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        labelLayer.string = DockLabels.fit(a.label)
-        toolTip = a.help
+        toolTip = nil
         dot.isHidden = !a.isRunning
         if let badge = a.badge, !badge.isEmpty {
             let text = String(badge.prefix(4))
             let width = max(14, (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold)]).width + 10)
-            badgeLayer.frame = CGRect(x: bounds.width + 5 - width, y: -5, width: width, height: 14)
+            badgeLayer.frame = CGRect(x: bounds.width - width, y: DockMetrics.itemTop - 3, width: width, height: 14)
             badgeText.frame = CGRect(x: 0, y: 1, width: width, height: 12)
             badgeText.string = text
             badgeLayer.isHidden = false
@@ -172,14 +172,28 @@ final class DockItemView: DockControlView {
             badgeLayer.isHidden = true
         }
         CATransaction.commit()
+        if isHovered { DockHoverLabel.shared.show(a.label, above: self) }
     }
 
     override func hoverChanged() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        box.borderColor = (isHovered ? DockStyle.hover : DockStyle.itemBorder).cgColor
-        box.backgroundColor = (pressed ? DockStyle.item.mixed(with: .black, 0.4) : DockStyle.item).cgColor
+        box.borderColor = (isHovered ? DockStyle.hover : NSColor.clear).cgColor
+        box.backgroundColor = (isHovered ? (pressed ? DockStyle.item.mixed(with: .black, 0.4) : DockStyle.item)
+                                         : NSColor.clear).cgColor
         CATransaction.commit()
+        if isHovered && !isDragging { DockHoverLabel.shared.show(itemAppearance.label, above: self) }
+        else { DockHoverLabel.shared.hide(from: self) }
+    }
+
+    /// The item is being dragged (`DockBarView`): no name label.
+    var isDragging = false {
+        didSet { if isDragging { DockHoverLabel.shared.hide(from: self) } else { hoverChanged() } }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { DockHoverLabel.shared.hide(from: self) }
     }
 }
 
@@ -217,7 +231,7 @@ final class DockPlaceholderTile: NSView {
 /// The 1-point line between groups of the Dock row.
 final class DockSeparatorView: NSView {
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 1, height: 42))
+        super.init(frame: NSRect(x: 0, y: 0, width: 1, height: DockMetrics.separatorHeight))
         wantsLayer = true
         layer?.backgroundColor = DockStyle.barBorder.cgColor
     }
@@ -225,5 +239,5 @@ final class DockSeparatorView: NSView {
 }
 
 enum DockMetricsApp {
-    static let itemSize: CGFloat = 46
+    static let itemSize: CGFloat = DockMetrics.itemSize
 }

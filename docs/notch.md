@@ -59,10 +59,10 @@ screen: the bar's meeting flashes, or the panel shows the meetings page with
 a flashing card. Each step redraws only the bar or the flashing cards.
 
 Every page is 566 points wide (the mock's width), so the panel and the bar
-do not change width when the page changes. The meetings page has cards 14
-points from each side and no page arrows; the other pages have the page
-arrows at the sides. On every page the dots at the bottom select a
-page (hover state and pointer cursor).
+do not change width when the page changes. Every page, the meetings page
+included, has a left and a right page-arrow zone (44 points wide) and its
+header and content between them. On every page the dots at the bottom also
+select a page (hover state and pointer cursor).
 
 ## Calendar colors
 

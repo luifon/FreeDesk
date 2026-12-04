@@ -1,19 +1,17 @@
 import Foundation
 
-/// The short label under an app icon in the Dock.
+/// The name that shows above an app icon while the pointer is on it.
 ///
-/// The label has room for 9 characters at the Dock's label size. The label
-/// of an app is, in order: its entry in `dock.appLabels`, or its name
-/// without a leading vendor word ("Google Chrome" → "Chrome") and without
-/// a trailing "Desktop", "Web" or "App" word ("Docker Desktop" → "Docker",
-/// "WhatsApp Web" → "WhatsApp"). A label longer than 9 characters shows 8
-/// characters and "…".
+/// The name of an app is its entry in `dock.appLabels`, else the app's
+/// name. `defaultLabel` is the suggestion that Settings fills in for a new
+/// `appLabels` entry: the name without a leading vendor word ("Google
+/// Chrome" → "Chrome") and without a trailing "Desktop", "Web" or "App"
+/// word ("Docker Desktop" → "Docker", "WhatsApp Web" → "WhatsApp").
 public enum DockLabels {
-    public static let maxLength = 9
     static let vendorWords: Set<String> = ["Adobe", "Amazon", "Apple", "Google", "JetBrains", "Meta", "Microsoft", "Mozilla"]
     static let suffixWords: Set<String> = ["App", "Desktop", "Web"]
 
-    /// The default short label for an app name.
+    /// The suggested short label for an app name.
     public static func defaultLabel(for name: String) -> String {
         var words = name.split(separator: " ").map(String.init)
         if words.count > 1, vendorWords.contains(words[0]) { words.removeFirst() }
@@ -21,17 +19,12 @@ public enum DockLabels {
         return words.joined(separator: " ")
     }
 
-    /// The label for an app: the configured label, else the default.
+    /// The name for an app: the configured label, else the app's name.
     public static func label(name: String, bundleId: String?, configured: [AppLabel]) -> String {
         if let bundleId, let c = configured.first(where: { $0.bundleId.caseInsensitiveCompare(bundleId) == .orderedSame }),
            !c.label.trimmingCharacters(in: .whitespaces).isEmpty {
             return c.label
         }
-        return defaultLabel(for: name)
-    }
-
-    /// `label` cut to `maxLength` characters, with "…" when it is longer.
-    public static func fit(_ label: String) -> String {
-        label.count <= maxLength ? label : String(label.prefix(maxLength - 1)) + "…"
+        return name
     }
 }

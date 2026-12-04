@@ -17,7 +17,7 @@ final class WidgetStripWindow: NSPanel {
     private var tiles: [WidgetTileView] = []
     private var subscription: AnyCancellable?
 
-    static let height: CGFloat = 62
+    static let height: CGFloat = DockMetrics.height
     static let padding: CGFloat = 7
     static let gap: CGFloat = 5
 

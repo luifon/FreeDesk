@@ -108,7 +108,7 @@ Screenshots taken to the clipboard (⌃⇧⌘3, ⌃⇧⌘4) write no file. FreeD
 does not read the clipboard, so they are not listed and the clipboard keeps
 macOS's own copy.
 
-## Tile (46 points)
+## Tile (46 points wide, as high as the Dock icons)
 
 A picture symbol and the number of screenshots taken today in the folder
 (`3 today`). The symbol and the text are red, with `problem`, while the

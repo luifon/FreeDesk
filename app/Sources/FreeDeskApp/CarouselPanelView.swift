@@ -38,10 +38,9 @@ final class CarouselPanelView: NSView {
     static let cardH: CGFloat = 62
     static let cardGap: CGFloat = 8
     static let dotsH: CGFloat = 28
+    /// Width of the left and right page-arrow zones. Every page, the
+    /// meetings page included, has its header and content between them.
     static let arrowZone: CGFloat = 44
-    /// The meetings page has no arrows: its cards and header sit this far
-    /// from each side, as in the approved mock. The dots select pages.
-    static let meetingsMargin: CGFloat = 14
     /// Distance between page dots, and the width of each dot's click area.
     static let dotGap: CGFloat = 12
 
@@ -94,9 +93,9 @@ final class CarouselPanelView: NSView {
     /// cards only then).
     var showsMeetings: Bool { if case .meetings? = currentPage { return true } else { return false } }
 
-    /// Page arrows: on every page with more than one page, except the
-    /// meetings page, which keeps the mock's full-width cards.
-    private var showsArrows: Bool { pages.count > 1 && !showsMeetings }
+    /// Page arrows: on every page, the meetings page included, when there
+    /// is more than one page. The dots also select pages.
+    private var showsArrows: Bool { pages.count > 1 }
 
     // MARK: Widget content
 
@@ -233,7 +232,7 @@ final class CarouselPanelView: NSView {
     }
 
     /// The left and right inset of the header and the content.
-    private var sideInset: CGFloat { showsMeetings ? Self.meetingsMargin : Self.arrowZone }
+    private var sideInset: CGFloat { Self.arrowZone }
 
     private func content() -> NSRect {
         NSRect(x: sideInset, y: Self.dotsH,
@@ -318,8 +317,6 @@ final class CarouselPanelView: NSView {
 
     // MARK: Components
 
-    /// Header bar: the tag and optional text at the right, with a divider
-    /// below. The tag lines up with the content between the arrows.
     /// The page header: the same header as the panels above the Dock
     /// (`PanelDrawing.dockHeader`), with the title at the content's left
     /// edge.

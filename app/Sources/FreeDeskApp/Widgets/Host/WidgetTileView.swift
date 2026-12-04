@@ -28,7 +28,8 @@ enum TileContent: Equatable {
     }
 }
 
-/// One widget tile in the Dock row (46 points high, as in the approved mock).
+/// One widget tile in the Dock row (`DockMetrics.itemSize` high, the app
+/// icon size).
 /// A click is reported through `onClick`; `WidgetHost` decides what it does.
 final class WidgetTileView: NSView, PointerHoverSyncing {
     let widgetId: String
@@ -66,7 +67,7 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
         onWindowChanged?(self)
     }
 
-    static let height: CGFloat = 46
+    static let height: CGFloat = DockMetrics.itemSize
     private var hovering = false
     private var trackingArea: NSTrackingArea?
 
@@ -95,7 +96,7 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
         case .metrics(let cells):
             return Self.metricsWidth(cells.count)
         case .icon:
-            return 46
+            return Self.height
         }
     }
 
@@ -247,7 +248,24 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
     override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true; NSCursor.arrow.set() }
     override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { onClick?(self, event.timestamp) }
+    /// The time of the mouse-down of the current press; `nil` when no press
+    /// is in progress or the Dock turned it into a drag.
+    private var pressTime: TimeInterval?
+
+    /// A click acts on mouse-up, so a press that moves becomes a drag in the
+    /// Dock (`DockBarView`) and not a click. The click carries the time of
+    /// the mouse-down, so the double-click test is the same as before.
+    override func mouseDown(with event: NSEvent) { pressTime = event.timestamp }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let time = pressTime else { return }
+        pressTime = nil
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?(self, time) }
+    }
+
+    /// The Dock started dragging this tile: the press does not end in a
+    /// click.
+    func cancelPress() { pressTime = nil }
     override func rightMouseDown(with event: NSEvent) {
         guard let onRightClick else { super.rightMouseDown(with: event); return }
         // The menu is open until `onRightClick` returns; set the hover state

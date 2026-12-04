@@ -344,8 +344,11 @@ final class WindowPreviewController {
             menu: { [weak self] i, event, view in self?.showCardMenu(i, event: event, view: view) }))
 
         let anchorRect = dockWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        // The item's name label (`DockHoverLabel`) stays visible below the
+        // panel.
         var origin = WindowPreviewLayout.origin(panelSize: newLayout.panelSize, anchorMidX: anchorRect.midX,
-                                                dockTop: dockWindow.frame.maxY, screen: screen.frame)
+                                                dockTop: dockWindow.frame.maxY + DockHoverLabel.shared.reservedHeight,
+                                                screen: screen.frame)
         if updateUnderPointer {
             // Keep the left edge, so the cards before the changed one stay
             // where the pointer is.
