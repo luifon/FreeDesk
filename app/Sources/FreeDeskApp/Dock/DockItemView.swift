@@ -17,7 +17,16 @@ struct DockItemAppearance: Equatable {
 class DockControlView: NSView {
     var onClick: (() -> Void)?
     var onRightClick: ((NSEvent) -> Void)?
-    private(set) var isHovered = false { didSet { if isHovered != oldValue { hoverChanged() } } }
+    /// Pointer entered (true) or left (false) the control; the Dock uses it
+    /// for window previews.
+    var onHoverChanged: ((Bool) -> Void)?
+    private(set) var isHovered = false {
+        didSet {
+            guard isHovered != oldValue else { return }
+            hoverChanged()
+            onHoverChanged?(isHovered)
+        }
+    }
     private var isPressed = false { didSet { if isPressed != oldValue { hoverChanged() } } }
     private var tracking: NSTrackingArea?
 

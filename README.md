@@ -85,9 +85,11 @@ certificate, or with a different bundle id, makes macOS ask again.
 - **Microphone, Automation (Spotify)**: asked by later parts when the feature
   is first used.
 - **Accessibility**: the Dock uses it for badges, New Window, bringing a
-  process forward and keeping windows above the Dock. **Screen Recording**:
-  window previews (a later part). They have no prompt string in the bundle;
-  grant them in System Settings → Privacy & Security.
+  process forward, keeping windows above the Dock, and closing, minimizing
+  and raising windows from the previews. **Screen Recording**: images in the
+  window previews (without it the previews show titles only). They have no
+  prompt string in the bundle; grant them in System Settings → Privacy &
+  Security.
 
 ## How it draws on the notch
 
@@ -140,4 +142,6 @@ and contain synthetic data only.
 ## License
 
 MIT, except `app/Sources/FreeDeskApp/CGSSpace.swift`, which is MPL-2.0
-(derived from boring.notch). See [LICENSE](LICENSE).
+(derived from boring.notch). The declaration in
+`app/Sources/FreeDeskPrivateApi/include/FreeDeskPrivateApi.h` is copied from
+AeroSpace (MIT) and keeps its license notice. See [LICENSE](LICENSE).

@@ -74,6 +74,53 @@ seconds and when an app becomes active. Needs Accessibility.
 - Right-click on the Dock outside the items: Dock Settings…, Turn off
   FreeDesk….
 
+### Window previews
+
+The pointer rests on a running app's item (or on an app widget tile) for
+300 ms: a panel opens above it with one card per window of that app. Each
+card has the window's image, its title, the display it is on (`built-in`,
+or the display's product name; two displays with the same name get `left`
+and `right`), and a close and a minimize button (red and yellow; they show
+their symbol under the pointer). A click on a card brings that window
+forward: it is restored when minimized, made the app's main window, raised,
+and the app activated (through `AXFrontmost` when macOS refuses the
+activation). The panel closes 250 ms after the pointer leaves both the item
+and the panel, on any click in the Dock, when the Dock scrolls sideways and
+when the Dock hides. After a click on an item, its preview opens again only
+when the pointer leaves the item and comes back. More cards than the display
+holds: the cards become smaller (down to 110 points) and the row then
+scrolls sideways.
+
+- **Which windows.** Accessibility (`kAXWindowsAttribute`) gives each app's
+  standard windows and dialogs, front to back, with title and minimized
+  state; minimized windows come last. Each is paired with its window-server
+  window (`CGWindowListCopyWindowInfo`) by the window id from the private
+  `_AXUIElementGetWindow` (declared in `app/Sources/FreeDeskPrivateApi`,
+  copied from AeroSpace with its MIT notice), or by frame and title when that
+  call fails. Accessibility lists only windows of the current macOS Space
+  and minimized windows, so windows on other Spaces are not shown. Without
+  Accessibility (or when the app does not answer within 0.3 s), the cards
+  come from the window server's on-screen windows only, without close,
+  minimize or window choice; a click activates the app.
+- **Images.** ScreenCaptureKit (`SCScreenshotManager.captureImage` with
+  `SCContentFilter(desktopIndependentWindow:)`), at the card's size times
+  the display scale. FreeDesk captures only when a panel opens, only windows
+  that are on screen, and only when its stored image is older than 2
+  seconds; nothing captures continuously. Images not shown for 2 minutes
+  are removed, at most 40 are kept. A minimized window cannot be captured:
+  its card shows the last image FreeDesk captured before it was minimized
+  (kept while the window exists), and its display line says `minimized`.
+- **Screen Recording.** Without it FreeDesk does not call ScreenCaptureKit
+  (that would make macOS ask on every hover); the cards show titles from
+  Accessibility, and the panel says "Screen Recording is needed for images";
+  a click on that line opens the Privacy & Security pane. macOS shows a
+  periodic "continue to allow" confirmation to apps that capture the
+  screen; FreeDesk cannot turn it off.
+- **Workspaces.** `WindowPreviewSources.workspaces` (set by the workspaces
+  part) splits an app's windows into the current workspace's, which get
+  cards, and a count of the others, shown as a dimmed entry "*N* in
+  *workspace*". Until it is set, every window gets a card.
+
 ### Wider than the display
 
 The Dock is at most the display width minus 16 points. When the row is
@@ -205,3 +252,6 @@ are never in this repo. Both commands log to
   Dock settings nor other apps' windows.
 - `FREEDESK_MACOS_DOCK=keep`: do not hide the macOS Dock.
 - `FREEDESK_DOCK=off`: no Dock (the notch only).
+- `FREEDESK_PREVIEW_TEST=no-screen-recording`: window previews act as if
+  Screen Recording were not granted (for checking that state without
+  removing the permission).

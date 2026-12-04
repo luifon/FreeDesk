@@ -17,10 +17,17 @@ let package = Package(
             name: "FreeDeskCore",
             path: "Sources/FreeDeskCore"
         ),
+        // Declarations of private macOS functions, copied with their license
+        // notice (see the header). Header only.
+        .target(
+            name: "FreeDeskPrivateApi",
+            path: "Sources/FreeDeskPrivateApi",
+            publicHeadersPath: "include"
+        ),
         // AppKit UI, the notch, panels and the system adapters.
         .executableTarget(
             name: "FreeDeskApp",
-            dependencies: ["FreeDeskCore"],
+            dependencies: ["FreeDeskCore", "FreeDeskPrivateApi"],
             path: "Sources/FreeDeskApp",
             swiftSettings: [
                 // The notch code predates Swift 6 strict concurrency checking.
@@ -29,6 +36,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("ScreenCaptureKit"),
             ]
         ),
         // Small helper that FreeDesk starts: waits for FreeDesk to exit and

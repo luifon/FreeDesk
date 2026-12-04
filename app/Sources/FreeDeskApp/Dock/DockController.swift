@@ -16,6 +16,8 @@ final class DockController {
     private let runningApps = RunningApps()
     private let reader = MacDockReader()
     private let keeper = WindowKeeper()
+    /// Window previews on hover (P4).
+    let previews = WindowPreviewController()
     private var docks: [UInt32: DisplayDock] = [:]
     private var subscriptions: Set<AnyCancellable> = []
     private var workspaceTokens: [NSObjectProtocol] = []
@@ -53,6 +55,7 @@ final class DockController {
     }
 
     func start() {
+        previews.entry = { [weak self] id in self?.entry(id) }
         appConfig.$config
             .map(\.active)
             .removeDuplicates()
@@ -109,6 +112,7 @@ final class DockController {
         recomputeBadges()
         layoutDisplays()
         updateKeeper()
+        previews.dockChanged(runningPids: Set(processes.map(\.pid)))
     }
 
     private func layoutDisplays() {
@@ -222,6 +226,12 @@ final class DockController {
         var groups: [[DockRowElement]] = [[], [], []]
         for app in content.apps {
             if let widget = app.widget, let tile = dock.appTile(for: app, widget: widget, workspaceId: ws.id) {
+                dock.watchHover(of: tile, key: app.id) { [weak self, weak tile] inside in
+                    guard let self, let tile else { return }
+                    // No preview over the tile's own open widget panel.
+                    if inside, (tile as? WidgetTileView)?.isOpen == true { return }
+                    self.previews.pointer(inside: inside, entryId: app.id, anchor: tile)
+                }
                 groups[0].append(DockRowElement(id: app.id, kind: .view(tile), width: tile.frame.width))
                 continue
             }
@@ -230,6 +240,10 @@ final class DockController {
             view.onRightClick = { [weak self, weak view] event in
                 guard let view else { return }
                 self?.showAppMenu(app.id, event: event, view: view)
+            }
+            view.onHoverChanged = { [weak self, weak view] inside in
+                guard let self, let view else { return }
+                self.previews.pointer(inside: inside, entryId: app.id, anchor: view)
             }
             groups[0].append(DockRowElement(id: app.id, kind: .view(view), width: DockMetrics.itemSize))
         }
@@ -631,6 +645,8 @@ final class DisplayDock {
     private var edge: DockEdgeTrigger?
     private var items: [String: DockItemView] = [:]
     private var tiles: [String: NSView] = [:]
+    /// Hover watchers on app widget tiles, by entry id.
+    private var hoverRelays: [String: (view: NSView, relay: HoverRelay)] = [:]
     private var autoHide = false
     private var hideWork: DispatchWorkItem?
     private var pointerTimer: Timer?
@@ -666,6 +682,7 @@ final class DisplayDock {
         guard on != fullScreen else { return }
         fullScreen = on
         if on {
+            controller?.previews.dismiss(suppressHovered: false)
             window.orderOut(nil)
             edge?.orderOut(nil)
         } else {
@@ -715,7 +732,17 @@ final class DisplayDock {
     }
 
     /// Forget the provider's tiles so they are asked for again.
-    func dropTiles() { tiles = [:] }
+    func dropTiles() {
+        tiles = [:]
+        hoverRelays = [:]
+    }
+
+    /// Reports pointer entry and exit over an app widget tile (a view of the
+    /// widget host) for window previews. One watcher per tile view.
+    func watchHover(of tile: NSView, key: String, onChange: @escaping (Bool) -> Void) {
+        if let existing = hoverRelays[key], existing.view === tile { return }
+        hoverRelays[key] = (tile, HoverRelay(view: tile, onChange: onChange))
+    }
 
     // MARK: auto-hide
 
@@ -775,6 +802,7 @@ final class DisplayDock {
             MainActor.assumeIsolated {
                 guard let self, self.autoHide, self.window.alphaValue > 0 else { timer.invalidate(); return }
                 let near = self.window.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+                    || self.controller?.previews.isPointerInPanel == true
                 if near { awaySince = nil; return }
                 if awaySince == nil { awaySince = Date() }
                 if let since = awaySince, Date().timeIntervalSince(since) >= 0.6 {
@@ -796,6 +824,8 @@ final class DisplayDock {
     private func hide() {
         guard autoHide else { return }
         if window.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { return }
+        if controller?.previews.isPointerInPanel == true { return }
+        controller?.previews.dismiss(suppressHovered: false)
         window.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.2
