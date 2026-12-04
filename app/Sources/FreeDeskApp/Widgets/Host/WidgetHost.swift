@@ -73,6 +73,7 @@ final class WidgetHost {
         if let w = builtIns[id] { return w }
         guard let make = WidgetRegistry.factories[id] else { return nil }
         let w = make()
+        (w as? HostAwareWidget)?.host = self
         if let c = builtInConfig { w.configure(c.config, mock: c.mock) }
         builtIns[id] = w
         builtInSubscriptions[id] = w.tileChanged.sink { [weak self] in

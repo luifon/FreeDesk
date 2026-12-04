@@ -268,10 +268,12 @@
       "properties": {
         "label": { "type": "string", "minLength": 1 },
         "icon": { "type": "string", "minLength": 1, "description": "SF Symbols name." },
-        "builtIn": { "enum": ["dictate-pt", "dictate-en", "focus-start", "mic-mute", "save-layout"] },
+        "builtIn": { "enum": ["dictate-pt", "dictate-en", "focus-start", "mic-mute", "switch-workspace", "save-layout"] },
         "command": { "$ref": "#/$defs/command" },
         "shell": { "type": "string", "minLength": 1, "description": "One command line, run with /bin/sh -c." },
-        "shortcut": { "type": "string", "minLength": 1, "description": "Name of a shortcut in the Shortcuts app." }
+        "shortcut": { "type": "string", "minLength": 1, "description": "Name of a shortcut in the Shortcuts app." },
+        "workspace": { "$ref": "#/$defs/id", "description": "Only with builtIn switch-workspace: the workspace to switch to. Absent: the next workspace." },
+        "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Only with command, shell or shortcut: time limit in seconds (default 30)." }
       },
       "oneOf": [
         { "required": ["builtIn"] },

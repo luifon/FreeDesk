@@ -49,7 +49,7 @@ struct ConfigModelTests {
         #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance", "tasks"])
         #expect(c.widgets.custom[3].dismissUntilChanged)
         #expect(c.actions.map(\.id) == ["tasks.done"])
-        #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut])
+        #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut, .builtIn])
         #expect(c.dictation.command == ["/usr/local/bin/example-dictate"])
         #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])
     }
@@ -166,7 +166,7 @@ struct ConfigValidationTests {
         ("unknown built-in quick action", { $0["quickActions"] = .array([.object(JSONObject([
             ("label", .string("x")), ("icon", .string("bolt")), ("builtIn", .string("teleport"))]))]) },
          "quickActions[0].builtIn",
-         "unknown built-in action \"teleport\"; expected one of dictate-pt, dictate-en, focus-start, mic-mute, save-layout"),
+         "unknown built-in action \"teleport\"; expected one of dictate-pt, dictate-en, focus-start, mic-mute, switch-workspace, save-layout"),
         ("dictation key", { $0["dictation"]?["pt"] = .string("opt+space+x") },
          "dictation.pt", "\"opt+space+x\" has two keys (\"space\" and \"x\"); use one"),
         ("dictation key equals workspace key", { $0["dictation"]?["en"] = .string("cmd+opt+2") },

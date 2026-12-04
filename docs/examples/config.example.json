@@ -104,8 +104,19 @@
   },
   "quickActions": [
     { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
-    { "label": "Run backup", "icon": "gearshape", "command": ["/usr/local/bin/example-backup"] },
-    { "label": "Example", "icon": "bolt", "shortcut": "Example Shortcut" }
+    {
+      "label": "Run backup",
+      "icon": "gearshape",
+      "command": ["/usr/local/bin/example-backup"],
+      "timeout": 120
+    },
+    { "label": "Example", "icon": "bolt", "shortcut": "Example Shortcut" },
+    {
+      "label": "Personal",
+      "icon": "rectangle.2.swap",
+      "builtIn": "switch-workspace",
+      "workspace": "personal"
+    }
   ],
   "dictation": {
     "pt": "opt+space",

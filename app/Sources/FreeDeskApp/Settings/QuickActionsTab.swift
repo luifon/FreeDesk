@@ -7,7 +7,8 @@ struct QuickActionsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TabTitle(text: "Quick actions")
-            Note(text: "Buttons in the quick-actions widget, in this order. Each runs a built-in action, a program with arguments, a shell command line (run with /bin/sh -c), or a shortcut from the Shortcuts app.")
+            Note(text: "Buttons in the quick-actions widget, in this order. Each runs a built-in action, a program with arguments, a shell command line (run with /bin/sh -c), or a shortcut from the Shortcuts app. Programs, command lines and shortcuts stop at their time limit; their output goes to FreeDesk's log and the first line shows in the panel.")
+            Note(text: "Built-in actions: dictate-pt and dictate-en start or stop a recording, as the dictation keys do; focus-start starts the focus timer; mic-mute mutes or unmutes every microphone; switch-workspace goes to a chosen workspace or to the next one; save-layout saves the active workspace's window layout.")
             ForEach(model.draft.quickActions.indices, id: \.self) { i in
                 QuickActionRow(model: model, index: i)
             }
@@ -63,30 +64,52 @@ private struct QuickActionRow: View {
             FieldRow(label: "Action") {
                 FDPicker(options: BuiltInQuickAction.allCases.map { ($0.rawValue, $0.rawValue) },
                          selection: Binding(get: { if case .builtIn(let id) = q.wrappedValue.action { id } else { "" } },
-                                            set: { q.wrappedValue.action = .builtIn($0) }), width: 200)
+                                            set: { new in
+                                                q.wrappedValue.action = .builtIn(new)
+                                                if new != BuiltInQuickAction.switchWorkspace.rawValue { q.wrappedValue.workspace = nil }
+                                            }), width: 200)
+            }
+            if q.wrappedValue.action == .builtIn(BuiltInQuickAction.switchWorkspace.rawValue) {
+                FieldRow(label: "Workspace") {
+                    FDPicker(options: [("", "next workspace")] + model.draft.workspaces.map { ($0.id, $0.name) },
+                             selection: Binding(get: { q.wrappedValue.workspace ?? "" },
+                                                set: { q.wrappedValue.workspace = $0.isEmpty ? nil : $0 }), width: 200)
+                }
             }
         case .command:
             FieldRow(label: "Program and arguments") {
                 CommandField(command: Binding(get: { if case .command(let c) = q.wrappedValue.action { c } else { [] } },
                                               set: { q.wrappedValue.action = .command($0) }))
             }
+            timeoutRow
         case .shell:
             FieldRow(label: "Shell command line") {
                 FDTextField("echo done", text: Binding(get: { if case .shell(let s) = q.wrappedValue.action { s } else { "" } },
                                                        set: { q.wrappedValue.action = .shell($0) }))
             }
+            timeoutRow
         case .shortcut:
             FieldRow(label: "Shortcut name") {
                 FDTextField("Name in the Shortcuts app", text: Binding(
                     get: { if case .shortcut(let s) = q.wrappedValue.action { s } else { "" } },
                     set: { q.wrappedValue.action = .shortcut($0) }))
             }
+            timeoutRow
+        }
+    }
+
+    private var timeoutRow: some View {
+        FieldRow(label: "Time limit (s)") {
+            OptionalIntField(value: q.timeout, placeholder: String(QuickActionTiming.defaultTimeout),
+                             invalid: !model.issues(base.appending("timeout")).isEmpty)
         }
     }
 
     private var kind: Binding<QuickAction.Action.Kind> {
         Binding(get: { q.wrappedValue.action.kind }, set: { newKind in
             guard newKind != q.wrappedValue.action.kind else { return }
+            q.wrappedValue.workspace = nil
+            q.wrappedValue.timeout = nil
             switch newKind {
             case .builtIn: q.wrappedValue.action = .builtIn(BuiltInQuickAction.micMute.rawValue)
             case .command: q.wrappedValue.action = .command([])
@@ -94,6 +117,33 @@ private struct QuickActionRow: View {
             case .shortcut: q.wrappedValue.action = .shortcut("")
             }
         })
+    }
+}
+
+/// A whole number that may be absent: an empty field is `nil` (the
+/// default, shown as the placeholder).
+private struct OptionalIntField: View {
+    @Binding var value: Int?
+    var placeholder: String
+    var width: CGFloat = 56
+    var invalid = false
+    @State private var text = ""
+
+    private var parsed: Int?? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty { return .some(nil) }
+        return Int(t).map { .some($0) }
+    }
+
+    var body: some View {
+        FDTextField(placeholder, text: $text, width: width, invalid: invalid || parsed == nil)
+            .onAppear { text = value.map(String.init) ?? "" }
+            .onChange(of: text) { _, _ in
+                if let p = parsed, p != value { value = p }
+            }
+            .onChange(of: value) { _, new in
+                if parsed != .some(new) { text = new.map(String.init) ?? "" }
+            }
     }
 }
 

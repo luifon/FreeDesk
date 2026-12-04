@@ -385,7 +385,11 @@ extension QuickAction {
         case .shell: action = .shell(r.string("shell"))
         case .shortcut: action = .shortcut(r.string("shortcut"))
         }
-        return QuickAction(label: label, icon: icon, action: action)
+        // `workspace` and `timeout` are read for every kind; the validator
+        // reports them where they do not apply, so the value is not lost.
+        let workspace = r.optionalString("workspace")
+        let timeout = r.has("timeout") ? r.int("timeout", default: QuickActionTiming.defaultTimeout) : nil
+        return QuickAction(label: label, icon: icon, action: action, workspace: workspace, timeout: timeout)
     }
 
     func json() -> JSONValue {
@@ -396,6 +400,8 @@ extension QuickAction {
         case .shell(let line): o["shell"] = .string(line)
         case .shortcut(let name): o["shortcut"] = .string(name)
         }
+        if let workspace { o["workspace"] = .string(workspace) }
+        if let timeout { o["timeout"] = .int(timeout) }
         return .object(o)
     }
 }

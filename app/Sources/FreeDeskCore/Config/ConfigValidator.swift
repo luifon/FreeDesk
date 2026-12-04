@@ -278,6 +278,22 @@ public enum ConfigValidator {
                 v.add("\(p).shortcut", "must not be empty (the name of a shortcut in the Shortcuts app)")
             default: break
             }
+            if let workspace = q.workspace {
+                if q.action != .builtIn(BuiltInQuickAction.switchWorkspace.rawValue) {
+                    v.add("\(p).workspace", "only the built-in action \"switch-workspace\" takes a workspace")
+                } else if !c.workspaces.contains(where: { $0.id == workspace }) {
+                    let ids = c.workspaces.map(\.id).joined(separator: ", ")
+                    v.add("\(p).workspace", "no workspace has the id \"\(workspace)\"; expected one of \(ids)")
+                }
+            }
+            if let timeout = q.timeout {
+                if q.action.kind == .builtIn {
+                    v.add("\(p).timeout", "a built-in action has no time limit; remove \"timeout\"")
+                } else if !QuickActionTiming.timeoutRange.contains(timeout) {
+                    let r = QuickActionTiming.timeoutRange
+                    v.add("\(p).timeout", "must be from \(r.lowerBound) to \(r.upperBound) seconds")
+                }
+            }
         }
     }
 

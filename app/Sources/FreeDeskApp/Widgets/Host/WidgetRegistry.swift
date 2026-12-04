@@ -19,6 +19,14 @@ protocol BuiltInWidgetProvider: AnyObject {
     func makePanel() -> WidgetPanelSource
 }
 
+/// A built-in widget that uses another built-in widget (the quick actions
+/// start the focus timer). The host sets `host` when it makes the widget,
+/// before the first `configure`.
+@MainActor
+protocol HostAwareWidget: AnyObject {
+    var host: WidgetHost? { get set }
+}
+
 /// The drawing of a built-in widget's tile. `WidgetTileView` keeps the
 /// click, hover and open-panel handling and calls the face to draw.
 @MainActor
@@ -67,6 +75,7 @@ enum WidgetRegistry {
         BuiltInWidget.spotify.rawValue: { SpotifyWidget() },
         BuiltInWidget.controls.rawValue: { ControlsWidget() },
         BuiltInWidget.workspace.rawValue: { WorkspaceWidget() },
+        BuiltInWidget.actions.rawValue: { QuickActionsWidget() },
         BuiltInWidget.quickNote.rawValue: { QuickNoteWidget() },
         BuiltInWidget.screenshots.rawValue: { ScreenshotsWidget() },
     ]

@@ -120,10 +120,21 @@ and `{itemVersion}` in an argument are replaced by the item's values; any other
 Buttons of the quick-actions widget, in order: `label`, `icon` (SF Symbols
 name), and exactly one of:
 
-- `builtIn`: `dictate-pt`, `dictate-en`, `focus-start`, `mic-mute`, `save-layout`
+- `builtIn`: `dictate-pt`, `dictate-en`, `focus-start`, `mic-mute`,
+  `switch-workspace`, `save-layout`
 - `command`: program and arguments
 - `shell`: one command line, run with `/bin/sh -c`
 - `shortcut`: the name of a shortcut in the Shortcuts app
+
+Optional fields:
+
+- `workspace`: only with `"builtIn": "switch-workspace"`; the id of the
+  workspace to switch to. Without it, the button switches to the next
+  workspace in the order of `workspaces`.
+- `timeout`: only with `command`, `shell` or `shortcut`; the time limit in
+  seconds (1–600, default 30).
+
+What each action does is in `docs/quick-actions.md`.
 
 ### `dictation`
 

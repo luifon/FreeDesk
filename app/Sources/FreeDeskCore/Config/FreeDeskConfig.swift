@@ -404,20 +404,46 @@ public struct QuickAction: Equatable, Sendable {
     /// SF Symbols name, for example `mic`.
     public var icon: String
     public var action: Action
+    /// The workspace id for the built-in action `switch-workspace`. `nil`:
+    /// the button switches to the next workspace in the configured order.
+    /// Not allowed with any other action.
+    public var workspace: String?
+    /// Time limit in seconds for a program, a shell command line or a
+    /// shortcut (`QuickActionTiming.timeoutRange`). `nil`:
+    /// `QuickActionTiming.defaultTimeout`. Not allowed with a built-in
+    /// action.
+    public var timeout: Int?
 
-    public init(label: String, icon: String, action: Action) {
+    public init(label: String, icon: String, action: Action, workspace: String? = nil, timeout: Int? = nil) {
         self.label = label
         self.icon = icon
         self.action = action
+        self.workspace = workspace
+        self.timeout = timeout
     }
 }
 
 public enum BuiltInQuickAction: String, CaseIterable, Sendable {
+    /// Starts a Portuguese recording, or stops the recording that runs (the
+    /// same as the Portuguese dictation key).
     case dictatePt = "dictate-pt"
+    /// The same for English.
     case dictateEn = "dictate-en"
+    /// Starts the focus timer's current phase (W4).
     case focusStart = "focus-start"
+    /// Mutes every microphone, or unmutes them when they are muted (W8).
     case micMute = "mic-mute"
+    /// Switches to `QuickAction.workspace`, or to the next workspace.
+    case switchWorkspace = "switch-workspace"
+    /// Saves the window layout of the active workspace (P5).
     case saveLayout = "save-layout"
+}
+
+/// Time limits of quick actions that run a program.
+public enum QuickActionTiming {
+    /// The time limit of the P2 `CommandRunner` for configured commands.
+    public static let defaultTimeout = 30
+    public static let timeoutRange = 1...600
 }
 
 // MARK: - Dictation and notch
