@@ -76,7 +76,8 @@ Modifier names and one key joined by `+`: `cmd` (`command`), `ctrl`
 (`control`), `opt` (`option`, `alt`), `shift`. Keys: letters, digits,
 punctuation, `space`, `return`, `tab`, `escape`, `delete`, `f1`–`f20`, arrows
 (`left`, `right`, `up`, `down`), `home`, `end`, `pageup`, `pagedown`. At least
-one modifier. No two settings may use the same hotkey. Settings writes the
+one modifier. An empty string (`""`) means no hotkey; Settings writes it when
+the field is cleared. No two settings may use the same hotkey. Settings writes the
 canonical order `cmd`, `ctrl`, `opt`, `shift`.
 
 ### `dock`

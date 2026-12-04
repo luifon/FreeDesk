@@ -60,8 +60,11 @@
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
     "hotkey": {
       "type": "string",
-      "description": "Modifiers (cmd, ctrl, opt, shift) and one key joined by +, for example cmd+opt+1 or opt+shift+space. At least one modifier.",
-      "pattern": "^((cmd|command|ctrl|control|opt|option|alt|shift)\\+)+[^+]+$"
+      "description": "Modifiers (cmd, ctrl, opt, shift) and one key joined by +, for example cmd+opt+1 or opt+shift+space. At least one modifier. An empty string means no hotkey.",
+      "anyOf": [
+        { "const": "" },
+        { "pattern": "^((cmd|command|ctrl|control|opt|option|alt|shift)\\+)+[^+]+$" }
+      ]
     },
     "command": {
       "type": "array",

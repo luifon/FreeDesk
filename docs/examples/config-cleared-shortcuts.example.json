@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "workspaces": [
+    {
+      "id": "work",
+      "name": "Work",
+      "shortcut": "",
+      "apps": ["com.apple.finder"],
+      "widgets": ["calendar", "clocks", "focus", "workspace"],
+      "folders": [],
+      "links": []
+    },
+    {
+      "id": "personal",
+      "name": "Personal",
+      "shortcut": "",
+      "apps": ["com.apple.finder"],
+      "widgets": ["calendar", "workspace"],
+      "folders": [],
+      "links": []
+    }
+  ],
+  "dock": {
+    "displays": "one",
+    "display": "built-in",
+    "visibility": "always-hidden-in-full-screen",
+    "keepWindowsOffDock": true,
+    "hideApps": [
+      { "bundleId": "com.google.chrome.for.testing" }
+    ],
+    "instances": [],
+    "appWidgets": {}
+  },
+  "widgets": {
+    "system": { "cpu": [70, 90], "memory": "macos-pressure", "storageFreeGB": [100, 50] },
+    "clocks": [],
+    "calendar": {},
+    "screenshots": { "folder": "~/Pictures/Screenshots", "copyToClipboard": true, "keep": 9 },
+    "quickNote": { "enabled": true },
+    "focus": { "focus": 25, "short": 5, "long": 15, "longEvery": 4 },
+    "custom": []
+  },
+  "actions": {},
+  "quickActions": [
+    { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
+    { "label": "Dictate en", "icon": "mic", "builtIn": "dictate-en" },
+    { "label": "Start focus", "icon": "timer", "builtIn": "focus-start" }
+  ],
+  "dictation": { "pt": "", "en": "", "command": [] },
+  "notch": { "pages": ["meetings", "news", "weather", "finance"] }
+}
