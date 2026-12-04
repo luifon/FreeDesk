@@ -48,7 +48,7 @@ struct ConfigModelTests {
         #expect(c.widgets.clocks.map(\.short) == ["NY", "TYO"])
         #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance", "tasks"])
         #expect(c.widgets.custom[3].dismissUntilChanged)
-        #expect(c.actions.map(\.id) == ["tasks.done"])
+        #expect(c.actions.map(\.id) == ["tasks.done", "tasks.open"])
         #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut, .builtIn])
         #expect(c.dictation.command == ["/usr/local/bin/example-dictate"])
         #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])

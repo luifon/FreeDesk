@@ -100,7 +100,8 @@
   "actions": {
     "tasks.done": {
       "command": ["/usr/local/bin/example-tasks", "done", "{itemId}", "--version", "{itemVersion}"]
-    }
+    },
+    "tasks.open": { "command": ["/usr/local/bin/example-tasks", "open", "{itemId}"] }
   },
   "quickActions": [
     { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
