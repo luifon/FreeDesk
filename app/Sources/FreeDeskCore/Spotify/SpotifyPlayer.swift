@@ -282,12 +282,27 @@ public enum SpotifyTone: Equatable, Sendable {
     case bad
 }
 
-/// The two lines of the Dock tile (approved mock: `♫ SPOTIFY` and
-/// `❚❚ Track · Artist`).
+/// The two lines of the Dock tile: the label `SPOTIFY` (after the Spotify
+/// mark, which the tile draws) and the play glyph with the track
+/// (`❚❚ Track · Artist`), as in the approved mock.
 public struct SpotifyTileText: Equatable, Sendable {
     public var label: String
+    /// `❚❚` while Spotify plays, `▶` when it does not; `nil` when the tile
+    /// shows a state without a track or a play button.
+    public var glyph: String?
     public var value: String
     public var tone: SpotifyTone
+    /// Spotify plays: the tile draws the glyph and the position bar in
+    /// Spotify green.
+    public var playing: Bool
+
+    public init(label: String, glyph: String? = nil, value: String, tone: SpotifyTone, playing: Bool = false) {
+        self.label = label
+        self.glyph = glyph
+        self.value = value
+        self.tone = tone
+        self.playing = playing
+    }
 }
 
 /// The buttons of the panel and their state.
@@ -305,21 +320,22 @@ public enum SpotifyDisplay {
     public static let pauseGlyph = "❚❚"
     public static let playGlyph = "▶"
 
-    /// The glyph before the track on the tile: `❚❚` while Spotify plays and
-    /// `▶` when it does not (the same glyphs as the panel's middle button,
-    /// as in the approved mock).
+    /// The tile's text for `status`. The glyph before the track is `❚❚`
+    /// while Spotify plays and `▶` when it does not (the same glyphs as the
+    /// panel's middle button, as in the approved mock).
     public static func tile(_ status: SpotifyStatus) -> SpotifyTileText {
-        let label = "♫ Spotify"
+        let label = "Spotify"
         switch status {
         case .notInstalled:
             return SpotifyTileText(label: label, value: "not installed", tone: .faint)
         case .notRunning(let last):
-            return SpotifyTileText(label: "\(label) · closed",
-                                   value: last.map { "\(playGlyph) \(trackLine($0.track))" } ?? "\(playGlyph) not running",
-                                   tone: .faint)
+            return SpotifyTileText(label: "\(label) · closed", glyph: playGlyph,
+                                   value: last.map { trackLine($0.track) } ?? "not running", tone: .faint)
         case .starting(let last):
-            return SpotifyTileText(label: "\(label) · starting",
-                                   value: last.map { "\(playGlyph) \(trackLine($0.track))" } ?? "starting…", tone: .faint)
+            if let last {
+                return SpotifyTileText(label: "\(label) · starting", glyph: playGlyph, value: trackLine(last.track), tone: .faint)
+            }
+            return SpotifyTileText(label: "\(label) · starting", value: "starting…", tone: .faint)
         case .waiting:
             return SpotifyTileText(label: label, value: "waiting for Spotify…", tone: .faint)
         case .permissionDenied:
@@ -330,12 +346,31 @@ public enum SpotifyDisplay {
             return SpotifyTileText(label: label, value: "cannot read", tone: .bad)
         case .running(let s):
             guard let track = s.track else {
-                return SpotifyTileText(label: label, value: "\(playGlyph) nothing playing", tone: .faint)
+                return SpotifyTileText(label: label, glyph: playGlyph, value: "nothing playing", tone: .faint)
             }
             let playing = s.playback == .playing
-            return SpotifyTileText(label: label, value: "\(playing ? pauseGlyph : playGlyph) \(trackLine(track))",
-                                   tone: playing ? .normal : .faint)
+            return SpotifyTileText(label: label, glyph: playing ? pauseGlyph : playGlyph, value: trackLine(track),
+                                   tone: playing ? .normal : .faint, playing: playing)
         }
+    }
+
+    /// The share of the shown track that has played (0 to 1) for the
+    /// tile's position bar, or `nil` when no track with a known length is
+    /// shown.
+    public static func tileProgress(_ status: SpotifyStatus, readAt: Date, now: Date) -> Double? {
+        let position: Double
+        let duration: Double
+        switch status {
+        case .running(let s):
+            guard let d = s.track?.duration else { return nil }
+            (position, duration) = (self.position(s, readAt: readAt, now: now), d)
+        case .notRunning(let last?), .starting(let last?):
+            (position, duration) = (last.position, last.track.duration)
+        default:
+            return nil
+        }
+        guard duration > 0, duration.isFinite, position.isFinite else { return nil }
+        return min(1, max(0, position / duration))
     }
 
     /// `Name · Artist`, or the one that is not empty.

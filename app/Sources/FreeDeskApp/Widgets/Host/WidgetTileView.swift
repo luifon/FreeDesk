@@ -102,9 +102,14 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
 
     private func textWidth(label: String, value: String) -> CGFloat {
         let l = PanelDrawing.width(labelText(label), Self.labelFont) * 1.08   // letter spacing
+            + (labelIcon?.advance(Self.labelFont) ?? 0)
         let v = PanelDrawing.width(value, Self.valueFont)
         return min(160, max(80, ceil(max(l, v)) + 18))
     }
+
+    /// The icon before the label (`TileLabelIcon`), only on the widgets
+    /// that have one.
+    private var labelIcon: TileLabelIcon? { TileLabelIcon.forWidget(widgetId) }
 
     private func labelText(_ label: String) -> String {
         let base = label.uppercased()
@@ -151,12 +156,17 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
 
     private func drawText(label: String, value: String, valueColor: NSColor) {
         let w = bounds.width - 16
-        let labelAttr = NSMutableAttributedString(string: PanelDrawing.truncate(label.uppercased(), w, Self.labelFont),
+        let labelOrigin = NSPoint(x: 8, y: bounds.midY + 2)
+        var labelX = labelOrigin.x
+        if let icon = labelIcon {
+            labelX = icon.draw(labelOrigin: labelOrigin, font: Self.labelFont, color: Theme.faint)
+        }
+        let labelAttr = NSMutableAttributedString(string: PanelDrawing.truncate(label.uppercased(), w - (labelX - labelOrigin.x), Self.labelFont),
                                                   attributes: [.font: Self.labelFont, .foregroundColor: Theme.faint, .kern: 0.7])
         if let age = staleAge {
             labelAttr.append(NSAttributedString(string: " · \(age)", attributes: [.font: Self.labelFont, .foregroundColor: Theme.warn, .kern: 0.7]))
         }
-        labelAttr.draw(at: NSPoint(x: 8, y: bounds.midY + 2))
+        labelAttr.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
         PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, valueColor)
     }
 

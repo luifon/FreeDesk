@@ -191,19 +191,25 @@ final class CalendarTileFace: TileFace {
         }
         // 10 points of padding at the left (after the color line), 6 at the
         // right.
-        let x = bounds.minX + 10, w = bounds.width - 16
+        // The calendar icon before the label (`TileLabelIcon`), in the
+        // label's color.
+        let labelOrigin = NSPoint(x: bounds.minX + 10, y: bounds.midY + 2)
+        let labelX = TileLabelIcon.forWidget(widget.id)?
+            .draw(labelOrigin: labelOrigin, font: Self.labelFont, color: labelColor) ?? labelOrigin.x
+        let x = labelOrigin.x, w = bounds.width - 16
+        let labelRoom = w - (labelX - x)
         if widget.service.access == .granted, t.event != nil {
             // Only the calendar name is shortened: the start time and the
             // countdown always stay visible.
             let tail = " · " + t.timing.uppercased()
-            let room = w - CalendarDraw.width(tail, Self.labelFont, kern: 0.7)
+            let room = labelRoom - CalendarDraw.width(tail, Self.labelFont, kern: 0.7)
             let name = t.calendarName.uppercased()
             label = (CalendarDraw.width(name, Self.labelFont, kern: 0.7) <= room
                      ? name : PanelDrawing.truncate(name, max(12, room - 0.7 * CGFloat(name.count)), Self.labelFont)) + tail
         }
         let l = NSAttributedString(string: label,
                                    attributes: [.font: Self.labelFont, .foregroundColor: labelColor, .kern: 0.7])
-        l.draw(at: NSPoint(x: x, y: bounds.midY + 2))
+        l.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
         PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: x, y: bounds.midY - 15),
                           Self.valueFont, valueColor)
     }

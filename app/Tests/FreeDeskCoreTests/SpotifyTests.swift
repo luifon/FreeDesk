@@ -116,20 +116,45 @@ struct SpotifyDisplayTests {
         let playing = SpotifySnapshot(playback: .playing, position: 10, track: exampleTrack)
         var paused = playing
         paused.playback = .paused
+        let track = "Example Track · Example Artist"
         let cases: [(SpotifyStatus, SpotifyTileText)] = [
-            (.running(playing), .init(label: "♫ Spotify", value: "❚❚ Example Track · Example Artist", tone: .normal)),
-            (.running(paused), .init(label: "♫ Spotify", value: "▶ Example Track · Example Artist", tone: .faint)),
-            (.running(SpotifySnapshot(playback: .stopped)), .init(label: "♫ Spotify", value: "▶ nothing playing", tone: .faint)),
-            (.notRunning(last: last), .init(label: "♫ Spotify · closed", value: "▶ Example Track · Example Artist", tone: .faint)),
-            (.notRunning(last: nil), .init(label: "♫ Spotify · closed", value: "▶ not running", tone: .faint)),
-            (.starting(last: last), .init(label: "♫ Spotify · starting", value: "▶ Example Track · Example Artist", tone: .faint)),
-            (.waiting, .init(label: "♫ Spotify", value: "waiting for Spotify…", tone: .faint)),
-            (.permissionDenied, .init(label: "♫ Spotify", value: "needs Automation", tone: .warn)),
-            (.noAnswer, .init(label: "♫ Spotify", value: "no answer", tone: .bad)),
-            (.failed("x"), .init(label: "♫ Spotify", value: "cannot read", tone: .bad)),
-            (.notInstalled, .init(label: "♫ Spotify", value: "not installed", tone: .faint)),
+            (.running(playing), .init(label: "Spotify", glyph: "❚❚", value: track, tone: .normal, playing: true)),
+            (.running(paused), .init(label: "Spotify", glyph: "▶", value: track, tone: .faint)),
+            (.running(SpotifySnapshot(playback: .stopped)), .init(label: "Spotify", glyph: "▶", value: "nothing playing", tone: .faint)),
+            (.notRunning(last: last), .init(label: "Spotify · closed", glyph: "▶", value: track, tone: .faint)),
+            (.notRunning(last: nil), .init(label: "Spotify · closed", glyph: "▶", value: "not running", tone: .faint)),
+            (.starting(last: last), .init(label: "Spotify · starting", glyph: "▶", value: track, tone: .faint)),
+            (.starting(last: nil), .init(label: "Spotify · starting", value: "starting…", tone: .faint)),
+            (.waiting, .init(label: "Spotify", value: "waiting for Spotify…", tone: .faint)),
+            (.permissionDenied, .init(label: "Spotify", value: "needs Automation", tone: .warn)),
+            (.noAnswer, .init(label: "Spotify", value: "no answer", tone: .bad)),
+            (.failed("x"), .init(label: "Spotify", value: "cannot read", tone: .bad)),
+            (.notInstalled, .init(label: "Spotify", value: "not installed", tone: .faint)),
         ]
         for (status, expected) in cases { #expect(SpotifyDisplay.tile(status) == expected) }
+    }
+
+    @Test("Tile position bar")
+    func tileProgress() {
+        let read = Date(timeIntervalSince1970: 1000)
+        var track = exampleTrack
+        track.duration = 200
+        let playing = SpotifySnapshot(playback: .playing, position: 50, track: track)
+        #expect(SpotifyDisplay.tileProgress(.running(playing), readAt: read, now: read) == 0.25)
+        // A playing track advances from the read, up to its end.
+        #expect(SpotifyDisplay.tileProgress(.running(playing), readAt: read, now: read.addingTimeInterval(50)) == 0.5)
+        #expect(SpotifyDisplay.tileProgress(.running(playing), readAt: read, now: read.addingTimeInterval(500)) == 1)
+        var paused = playing
+        paused.playback = .paused
+        #expect(SpotifyDisplay.tileProgress(.running(paused), readAt: read, now: read.addingTimeInterval(50)) == 0.25)
+        let closed = SpotifyLastTrack(track: track, position: 100, savedAt: read)
+        #expect(SpotifyDisplay.tileProgress(.notRunning(last: closed), readAt: read, now: read) == 0.5)
+        // No track, or a track without a length: no bar.
+        #expect(SpotifyDisplay.tileProgress(.running(SpotifySnapshot(playback: .stopped)), readAt: read, now: read) == nil)
+        var noLength = playing
+        noLength.track?.duration = 0
+        #expect(SpotifyDisplay.tileProgress(.running(noLength), readAt: read, now: read) == nil)
+        #expect(SpotifyDisplay.tileProgress(.waiting, readAt: read, now: read) == nil)
     }
 
     @Test("Track line with a missing artist or name")

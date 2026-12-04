@@ -71,6 +71,9 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     private var poll = SpotifyPanelPoll()
 
     private nonisolated(unsafe) var panelTimer: Timer?
+    /// Redraws the tile while Spotify plays and a Dock shows the tile, so
+    /// its position bar advances.
+    private nonisolated(unsafe) var tileTimer: Timer?
     private nonisolated(unsafe) var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     let artwork = SpotifyArtwork()
@@ -88,6 +91,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
 
     deinit {
         panelTimer?.invalidate()
+        tileTimer?.invalidate()
         for (center, token) in observers { center.removeObserver(token) }
     }
 
@@ -114,6 +118,27 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         self.inUse = inUse
         if inUse { startObserving() } else { stopObserving() }
         refresh()
+        updateTileTimer()
+    }
+
+    /// Starts or stops `tileTimer`. It fires about once per point of the
+    /// position bar (between 1 and 5 seconds).
+    private func updateTileTimer() {
+        var interval: TimeInterval?
+        if inUse, case .running(let s) = status, s.playback == .playing, let d = s.track?.duration, d > 0 {
+            let barWidth = Self.tileWidth - 2 * SpotifyTileFace.inset
+            interval = min(5, max(1, d / Double(barWidth)))
+        }
+        if let interval, let t = tileTimer, t.isValid, abs(t.timeInterval - interval) < 0.01 { return }
+        tileTimer?.invalidate()
+        tileTimer = nil
+        guard let interval else { return }
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tileSubject.send() }
+        }
+        t.tolerance = interval / 4
+        RunLoop.main.add(t, forMode: .common)
+        tileTimer = t
     }
 
     private func startObserving() {
@@ -311,6 +336,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
             status = new
             tileSubject.send()
         }
+        updateTileTimer()
         if let url = SpotifyDisplay.shownTrack(status)?.track.artworkURL { artwork.load(url) }
         stateChanged.send()
     }
@@ -484,8 +510,10 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     }
 }
 
-/// The Dock tile: `♫ SPOTIFY` and the track with the play state, as in the
-/// approved mock.
+/// The Dock tile: the Spotify mark and `SPOTIFY`, the play glyph and the
+/// track, and a position bar along the bottom. The mark is always in
+/// Spotify green; the glyph and the bar are green while Spotify plays and
+/// gray when it does not. The track text keeps the normal ink colors.
 @MainActor
 final class SpotifyTileFace: TileFace {
     private unowned let widget: SpotifyWidget
@@ -494,6 +522,13 @@ final class SpotifyTileFace: TileFace {
     static let width = SpotifyWidget.tileWidth
     var tileWidth: CGFloat { Self.width }
     var toolTip: String? { SpotifyDisplay.toolTip(widget.status) }
+
+    /// Spotify green (#1DB954).
+    static let green = NSColor(hex: 0x1db954)
+    /// The height of the position bar.
+    static let barHeight: CGFloat = 2
+    /// The left and right inset of the text and the position bar.
+    static let inset: CGFloat = 8
 
     static func color(_ tone: SpotifyTone) -> NSColor {
         switch tone {
@@ -512,12 +547,70 @@ final class SpotifyTileFace: TileFace {
         shape.stroke()
 
         let text = SpotifyDisplay.tile(widget.status)
-        let w = bounds.width - 16
+        let stateColor = text.playing ? Self.green : Theme.faint
+        let w = bounds.width - 2 * Self.inset
         let labelFont = WidgetTileView.labelFont
-        let label = PanelDrawing.truncate(text.label.uppercased(), w / 1.08, labelFont)
-        PanelDrawing.text(label, NSPoint(x: 8, y: bounds.midY + 2), labelFont, Theme.faint, kern: 0.7)
-        PanelDrawing.text(PanelDrawing.truncate(text.value, w, WidgetTileView.valueFont),
-                          NSPoint(x: 8, y: bounds.midY - 15), WidgetTileView.valueFont, Self.color(text.tone))
+        let valueFont = WidgetTileView.valueFont
+
+        // Label line: the mark, as high as the label line, then `SPOTIFY`.
+        let labelOrigin = NSPoint(x: bounds.minX + Self.inset, y: bounds.midY + 2)
+        let baseline = labelOrigin.y - labelFont.descender
+        let markSize = ceil(labelFont.capHeight + 3)
+        let mark = NSRect(x: labelOrigin.x, y: baseline + labelFont.capHeight / 2 - markSize / 2,
+                          width: markSize, height: markSize)
+        SpotifyMark.draw(in: mark, color: Self.green, ink: Theme.surface)
+        let labelX = mark.maxX + 4
+        let label = PanelDrawing.truncate(text.label.uppercased(), (w - (labelX - labelOrigin.x)) / 1.08, labelFont)
+        PanelDrawing.text(label, NSPoint(x: labelX, y: labelOrigin.y), labelFont, Theme.faint, kern: 0.7)
+
+        // Value line: the play glyph in the state color, then the track.
+        var x = bounds.minX + Self.inset
+        let valueY = bounds.midY - 15
+        if let glyph = text.glyph {
+            let g = glyph + " "
+            PanelDrawing.text(g, NSPoint(x: x, y: valueY), valueFont, stateColor)
+            x += PanelDrawing.width(g, valueFont)
+        }
+        PanelDrawing.text(PanelDrawing.truncate(text.value, bounds.maxX - Self.inset - x, valueFont),
+                          NSPoint(x: x, y: valueY), valueFont, Self.color(text.tone))
+
+        // Position bar: a gray track with the played part in the state color.
+        if let progress = SpotifyDisplay.tileProgress(widget.status, readAt: widget.readAt, now: Date()) {
+            // Above the running dot of the app tile (y 1 to 5).
+            let track = NSRect(x: bounds.minX + Self.inset, y: bounds.minY + 7, width: w, height: Self.barHeight)
+            Theme.border.setFill()
+            NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
+            stateColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: track.width * progress, height: track.height),
+                         xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
+/// The Spotify mark drawn in code: a filled circle with three arcs that get
+/// shorter and thinner from top to bottom.
+enum SpotifyMark {
+    static func draw(in rect: NSRect, color: NSColor, ink: NSColor) {
+        color.setFill()
+        NSBezierPath(ovalIn: rect).fill()
+        let d = rect.width
+        let cx = rect.midX
+        // (center height of the arc's middle as a share of the diameter from
+        // the bottom, half width as a share of the diameter, line width as
+        // a share of the diameter)
+        let arcs: [(CGFloat, CGFloat, CGFloat)] = [(0.66, 0.32, 0.12), (0.48, 0.27, 0.10), (0.32, 0.22, 0.08)]
+        ink.setStroke()
+        for (y, half, line) in arcs {
+            let p = NSBezierPath()
+            p.lineWidth = max(0.75, d * line)
+            p.lineCapStyle = .round
+            let top = rect.minY + d * y
+            p.move(to: NSPoint(x: cx - d * half, y: top - d * 0.04))
+            p.curve(to: NSPoint(x: cx + d * half, y: top - d * 0.08),
+                    controlPoint1: NSPoint(x: cx - d * half * 0.4, y: top + d * 0.04),
+                    controlPoint2: NSPoint(x: cx + d * half * 0.5, y: top + d * 0.02))
+            p.stroke()
+        }
     }
 }
 
