@@ -11,7 +11,7 @@ import FreeDeskCore
 /// With `FREEDESK_MOCK=1`, `FREEDESK_MOCK_SYSTEM=ok|warn|bad` shows a
 /// synthetic reading at that level instead of the real values.
 @MainActor
-final class SystemStatusWidget: BuiltInWidgetProvider {
+final class SystemStatusWidget: BuiltInWidgetProvider, UsageAwareWidget {
     let id = BuiltInWidget.system.rawValue
     static let tileWidth = WidgetTileView.metricsWidth(3)
     static let panelSize = NSSize(width: 360, height: 230)
@@ -19,6 +19,8 @@ final class SystemStatusWidget: BuiltInWidgetProvider {
     private let sampler = SystemStatusSampler()
     private var thresholds = SystemThresholds()
     private var mockReading: SystemStatusReading?
+    /// A Dock shows a tile of the widget (set by the widget host).
+    private var inUse = false
     private(set) var display: SystemStatusDisplay
 
     private let tileSubject = PassthroughSubject<Void, Never>()
@@ -37,20 +39,33 @@ final class SystemStatusWidget: BuiltInWidgetProvider {
     func configure(_ config: FreeDeskConfig, mock: Bool) {
         thresholds = config.widgets.system
         if mock {
-            sampler.stop()
             let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_SYSTEM"] ?? ""
             mockReading = .mock(WidgetLevel(rawValue: raw) ?? .ok)
         } else {
             mockReading = nil
-            sampler.start()
         }
+        updateSampling()
         recompute()
+    }
+
+    func setInUse(_ inUse: Bool) {
+        guard inUse != self.inUse else { return }
+        self.inUse = inUse
+        updateSampling()
+    }
+
+    /// The sampler runs only with real data and while a Dock shows the
+    /// widget; stopping it clears the reading, so a later start shows no
+    /// value from before the pause.
+    private func updateSampling() {
+        if inUse && mockReading == nil { sampler.start() } else { sampler.stop() }
     }
 
     func makePanel() -> WidgetPanelSource { SystemStatusPanelSource(widget: self) }
 
     private func recompute() {
-        let next = SystemStatusDisplay.make(mockReading ?? sampler.reading, thresholds)
+        let next = mockReading.map { SystemStatusDisplay.make($0, thresholds) }
+            ?? SystemStatusDisplay.make(sampler.state.reading, thresholds, unreadable: sampler.state.unreadable)
         guard next != display else { return }
         let levelsBefore = display.cells.map(\.level)
         display = next

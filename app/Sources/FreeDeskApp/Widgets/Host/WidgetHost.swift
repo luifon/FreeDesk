@@ -2,6 +2,14 @@ import AppKit
 import Combine
 import FreeDeskCore
 
+/// A built-in widget that does work only while a Dock shows it (for example
+/// timers that read system values). The host calls `setInUse` when the first
+/// tile of the widget enters a window and when the last one leaves.
+@MainActor
+protocol UsageAwareWidget: AnyObject {
+    func setInUse(_ inUse: Bool)
+}
+
 /// The widget tiles of the Dock and their panels.
 ///
 /// The Dock (P3) asks the host for one `WidgetTileView` per widget slot and
@@ -34,6 +42,8 @@ final class WidgetHost {
     private var builtIns: [String: BuiltInWidgetProvider] = [:]
     private var builtInSubscriptions: [String: AnyCancellable] = [:]
     private var builtInConfig: (config: FreeDeskConfig, mock: Bool)?
+    /// One use update per run loop pass, however many tiles moved.
+    private var useUpdatePending = false
 
     init(library: WidgetLibrary) {
         self.library = library
@@ -69,6 +79,23 @@ final class WidgetHost {
         return w
     }
 
+    /// Tells each built-in widget that adopts `UsageAwareWidget` whether a
+    /// tile of it is in a window, once, after the current run loop pass.
+    private func scheduleUseUpdate() {
+        guard !useUpdatePending else { return }
+        useUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.useUpdatePending = false
+                let shown = Set(self.liveTiles.filter { $0.window != nil }.map(\.widgetId))
+                for (id, w) in self.builtIns {
+                    (w as? UsageAwareWidget)?.setInUse(shown.contains(id))
+                }
+            }
+        }
+    }
+
     private func builtInChanged(_ id: String) {
         for t in liveTiles where t.widgetId == id { update(t) }
     }
@@ -93,6 +120,7 @@ final class WidgetHost {
                 MainActor.assumeIsolated { self.reanchorOrClose(leaving: tile) }
             }
         }
+        t.onWindowChanged = { [weak self] _ in self?.scheduleUseUpdate() }
         tiles[ObjectIdentifier(t)] = WeakTile(view: t)
         activators[ObjectIdentifier(t)] = activate
         t.face = builtIn(widgetId)?.tileFace
@@ -120,6 +148,7 @@ final class WidgetHost {
 
     /// The Dock removed `tile` from its row.
     func tileRemoved(_ tile: WidgetTileView) {
+        scheduleUseUpdate()
         tiles[ObjectIdentifier(tile)] = nil
         activators[ObjectIdentifier(tile)] = nil
         if panel?.anchor === tile { closePanel() }

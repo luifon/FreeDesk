@@ -36,32 +36,33 @@ public enum MemoryPressure: String, CaseIterable, Equatable, Sendable {
     }
 }
 
-/// The level rules of the system status widget (W9). A value is compared in
-/// the form it is shown (whole percent, whole GB), so the color always agrees
-/// with the number next to it.
+/// The level rules of the system status widget (W9). Thresholds compare the
+/// measured value, not the shown one: 69.6 % is below a 70 % threshold.
+/// Shown numbers are rounded down, so a number at or above a threshold is
+/// never shown in a lower level's color (69.6 % shows "69%" in blue,
+/// 99.9 GB shows "99 GB" in amber).
 public enum SystemStatusLevels {
     /// CPU use: amber at or above `amber` percent, red at or above `red`.
-    public static func cpu(percent: Int, _ t: ThresholdPair) -> WidgetLevel {
-        if percent >= t.red { return .bad }
-        if percent >= t.amber { return .warn }
+    public static func cpu(percent: Double, _ t: ThresholdPair) -> WidgetLevel {
+        if percent >= Double(t.red) { return .bad }
+        if percent >= Double(t.amber) { return .warn }
         return .ok
     }
 
-    /// Free storage: amber below `amber` GB, red below `red` GB.
-    public static func storage(freeGB: Int, _ t: ThresholdPair) -> WidgetLevel {
-        if freeGB < t.red { return .bad }
-        if freeGB < t.amber { return .warn }
+    /// Free storage: amber below `amber` GB, red below `red` GB (decimal
+    /// gigabytes, 10^9 bytes, as Finder counts).
+    public static func storage(freeBytes: Int64, _ t: ThresholdPair) -> WidgetLevel {
+        if freeBytes < Int64(t.red) * 1_000_000_000 { return .bad }
+        if freeBytes < Int64(t.amber) * 1_000_000_000 { return .warn }
         return .ok
     }
 
-    /// Whole percent as shown: rounded to the nearest percent.
+    /// Whole percent as shown: rounded down.
     public static func shownPercent(_ percent: Double) -> Int {
-        Int(min(100, max(0, percent)).rounded())
+        Int(min(100, max(0, percent)).rounded(.down))
     }
 
-    /// Whole GB as shown: decimal gigabytes (10^9 bytes, as Finder counts),
-    /// rounded down, so "99 GB" is never shown for a value that counts as
-    /// 100 GB or more, and the reverse.
+    /// Whole GB as shown: decimal gigabytes, rounded down.
     public static func shownGB(_ bytes: Int64) -> Int {
         Int(max(0, bytes) / 1_000_000_000)
     }
@@ -123,16 +124,24 @@ public struct SystemStatusDisplay: Equatable, Sendable {
     /// The text for a value that could not be read.
     public static let unknown = "–"
 
-    public static func make(_ r: SystemStatusReading, _ t: SystemThresholds) -> SystemStatusDisplay {
+    /// The detail line of a value whose last query failed.
+    public static let unreadableDetail = "cannot be read; see the FreeDesk log"
+
+    /// `unreadable` names the values whose last query failed (from
+    /// `SystemStatusState`); their rows say so.
+    public static func make(_ r: SystemStatusReading, _ t: SystemThresholds,
+                            unreadable: Set<SystemStatusValue> = []) -> SystemStatusDisplay {
         // CPU
         let cpuShown = r.cpuPercent.map(SystemStatusLevels.shownPercent)
-        let cpuLevel = cpuShown.map { SystemStatusLevels.cpu(percent: $0, t.cpu) }
+        let cpuLevel = r.cpuPercent.map { SystemStatusLevels.cpu(percent: $0, t.cpu) }
         let cpuValue = cpuShown.map { "\($0)%" } ?? unknown
         var cpuDetail: String?
-        if r.cpuPercent == nil {
-            cpuDetail = "measuring (first value after 5 seconds)"
-        } else if r.cpuSeconds < 55 {
-            cpuDetail = "first minute: average of the last \(Int(r.cpuSeconds.rounded())) s"
+        if unreadable.contains(.cpu) {
+            cpuDetail = unreadableDetail
+        } else if r.cpuPercent == nil {
+            cpuDetail = "measuring (first value after \(Int(CPUSampling.interval)) s)"
+        } else if r.cpuSeconds < CPUSampling.window - 0.5 {
+            cpuDetail = "average of the last \(Int(r.cpuSeconds.rounded())) s (sampling started recently)"
         }
 
         // Memory
@@ -141,7 +150,7 @@ public struct SystemStatusDisplay: Equatable, Sendable {
 
         // Storage
         let gb = r.storageFreeBytes.map(SystemStatusLevels.shownGB)
-        let diskLevel = gb.map { SystemStatusLevels.storage(freeGB: $0, t.storageFreeGB) }
+        let diskLevel = r.storageFreeBytes.map { SystemStatusLevels.storage(freeBytes: $0, t.storageFreeGB) }
 
         let cells = [
             WidgetMetric(label: "CPU", value: cpuValue, level: cpuLevel),
@@ -150,8 +159,8 @@ public struct SystemStatusDisplay: Equatable, Sendable {
         ]
         let rows = [
             Row(label: "CPU, 1-minute average", detail: cpuDetail, value: cpuValue, level: cpuLevel),
-            Row(label: "Memory pressure (macOS)", detail: nil, value: memValue, level: memLevel),
-            Row(label: "Free storage", detail: nil, value: gb.map { "\($0) GB" } ?? unknown, level: diskLevel),
+            Row(label: "Memory pressure (macOS)", detail: unreadable.contains(.memory) ? unreadableDetail : nil, value: memValue, level: memLevel),
+            Row(label: "Free storage", detail: unreadable.contains(.storage) ? unreadableDetail : nil, value: gb.map { "\($0) GB" } ?? unknown, level: diskLevel),
         ]
         let legend = "Blue: fine. Amber: CPU ≥ \(t.cpu.amber)%, memory warning, storage under \(t.storageFreeGB.amber) GB. "
             + "Red: CPU ≥ \(t.cpu.red)%, memory critical, storage under \(t.storageFreeGB.red) GB. "

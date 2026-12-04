@@ -17,29 +17,42 @@ public struct CPUTicks: Equatable, Sendable {
     }
 }
 
-/// CPU use averaged over a time window (60 seconds for the system status
+/// CPU use averaged over the last `window` seconds (60 for the system status
 /// widget), from tick samples taken every few seconds.
 ///
-/// The average over the window is the busy ticks divided by all ticks
-/// between the oldest sample in the window and the newest sample. This is
-/// the exact average of the window, not an average of short-interval
-/// percentages, so a missed or late sample does not change the result.
+/// The average is the busy ticks divided by all ticks from the start of the
+/// window to the newest sample. The start of the window rarely falls on a
+/// sample, so the counters at that time are estimated: the samples before
+/// and after the start are kept, and the ticks of the interval between them
+/// are divided in proportion to the time on each side of the start (the load
+/// is taken as even inside that one interval). A late or missed sample
+/// therefore changes only how exact that estimate is; the average still
+/// covers exactly the window and is weighted by real elapsed time.
+///
+/// Until a sample at or before the start of the window exists (the first
+/// minute, or after `reset`), the average covers the time since the first
+/// sample, and `coveredSeconds` says how long that is.
 ///
 /// Times are monotonic seconds (`ProcessInfo.systemUptime`), so a change of
 /// the wall clock does not change the window.
 public struct CPULoadAverage: Sendable {
     /// The length of the average, in seconds.
     public let window: TimeInterval
-    /// A sample this much older than the window is still used as the start
-    /// of the window; it covers timer jitter (a 5-second timer that fires a
-    /// few milliseconds late).
-    public let tolerance: TimeInterval
 
-    private var samples: [(time: TimeInterval, ticks: CPUTicks)] = []
+    private struct Sample: Sendable {
+        var time: TimeInterval
+        var ticks: CPUTicks
+    }
+    private var samples: [Sample] = []
 
-    public init(window: TimeInterval = 60, tolerance: TimeInterval = 2.5) {
+    public init(window: TimeInterval = 60) {
         self.window = window
-        self.tolerance = tolerance
+    }
+
+    /// Removes every sample (after a pause in sampling, so the gap does not
+    /// count as one long interval).
+    public mutating func reset() {
+        samples.removeAll()
     }
 
     /// Adds a sample taken at `time` (monotonic seconds). A time that is not
@@ -49,35 +62,55 @@ public struct CPULoadAverage: Sendable {
         if let last = samples.last, time <= last.time {
             samples.removeAll()
         }
-        samples.append((time, ticks))
-        // Keep the samples not older than `window` plus `tolerance`; the
-        // oldest one kept is the start of the window.
-        let start = time - window - tolerance
-        if let firstInside = samples.firstIndex(where: { $0.time >= start }), firstInside > 0 {
-            samples.removeFirst(firstInside)
+        samples.append(Sample(time: time, ticks: ticks))
+        // Keep the newest sample at or before the start of the window and
+        // everything after it: drop the first sample while the second one is
+        // also at or before the start.
+        let start = time - window
+        while samples.count >= 2, samples[1].time <= start {
+            samples.removeFirst()
         }
     }
 
-    /// CPU use in percent (0–100) over the window, or `nil` until there are
-    /// two samples or when no tick passed between them.
-    public var percent: Double? {
-        guard let first = samples.first, let last = samples.last, samples.count >= 2 else { return nil }
-        let busy = Double(last.ticks.user &- first.ticks.user)
-            + Double(last.ticks.system &- first.ticks.system)
-            + Double(last.ticks.nice &- first.ticks.nice)
-        let idle = Double(last.ticks.idle &- first.ticks.idle)
-        let total = busy + idle
-        guard total > 0 else { return nil }
-        return min(100, max(0, busy / total * 100))
+    /// The busy and total ticks of the window (or of the time since the first
+    /// sample while the window is not full); `nil` with fewer than two
+    /// samples.
+    private var ticksInWindow: (busy: Double, total: Double)? {
+        guard samples.count >= 2, let last = samples.last else { return nil }
+        let start = last.time - window
+        let a = samples[0], b = samples[1]
+        // The share of the first interval (a → b) that lies inside the
+        // window. 1 when the first sample is inside the window.
+        let inside: Double = a.time >= start ? 1 : (b.time - start) / (b.time - a.time)
+
+        func parts(_ from: CPUTicks, _ to: CPUTicks) -> (busy: Double, idle: Double) {
+            (Double(to.user &- from.user) + Double(to.system &- from.system) + Double(to.nice &- from.nice),
+             Double(to.idle &- from.idle))
+        }
+        let first = parts(a.ticks, b.ticks)
+        let rest = parts(b.ticks, last.ticks)
+        let busy = first.busy * inside + rest.busy
+        let idle = first.idle * inside + rest.idle
+        return (busy, busy + idle)
     }
 
-    /// The seconds the current average covers. Shorter than `window` during
-    /// the first minute after the start.
+    /// CPU use in percent (0–100, not rounded) over the window, or `nil`
+    /// until there are two samples or when no tick passed between them.
+    public var percent: Double? {
+        guard let t = ticksInWindow, t.total > 0 else { return nil }
+        return min(100, max(0, t.busy / t.total * 100))
+    }
+
+    /// The seconds the current average covers: `window` once a sample at or
+    /// before the start of the window exists, less before.
     public var coveredSeconds: TimeInterval {
         guard let first = samples.first, let last = samples.last else { return 0 }
-        return last.time - first.time
+        return min(window, last.time - first.time)
     }
 
     /// True when the average covers the whole window.
-    public var isComplete: Bool { coveredSeconds >= window - tolerance }
+    public var isComplete: Bool {
+        guard let first = samples.first, let last = samples.last, samples.count >= 2 else { return false }
+        return first.time <= last.time - window
+    }
 }

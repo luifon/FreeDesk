@@ -54,10 +54,13 @@ final class WidgetTileView: NSView {
     var onRightClick: ((NSEvent, NSView) -> Void)?
     /// The tile left its window (the Dock rebuilt its row).
     var onRemoved: ((WidgetTileView) -> Void)?
+    /// The tile entered or left a window.
+    var onWindowChanged: ((WidgetTileView) -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { onRemoved?(self) }
+        onWindowChanged?(self)
     }
 
     static let height: CGFloat = 46
