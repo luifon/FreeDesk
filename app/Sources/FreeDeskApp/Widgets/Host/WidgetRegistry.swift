@@ -84,9 +84,10 @@ enum WidgetRegistry {
     /// tile asks for them, because they do work while no Dock shows them
     /// (the focus timer reports a phase end in every workspace; the controls
     /// widget owns the dictation keys and the microphone mute; the
-    /// screenshots widget copies new screenshots to the clipboard).
+    /// screenshots widget copies new screenshots to the clipboard; the
+    /// quick-note widget prunes done notes from its queue file).
     static let background: Set<String> = [BuiltInWidget.focus.rawValue, BuiltInWidget.controls.rawValue,
-                                          BuiltInWidget.screenshots.rawValue]
+                                          BuiltInWidget.screenshots.rawValue, BuiltInWidget.quickNote.rawValue]
 
     static func has(_ id: String) -> Bool { factories[id] != nil }
 }

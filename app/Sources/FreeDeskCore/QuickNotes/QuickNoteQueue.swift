@@ -255,18 +255,26 @@ public enum QuickNoteQueue {
         return now.timeIntervalSince(at) > retention
     }
 
-    /// The queue file's new bytes after pruning, or `nil` when nothing is
-    /// pruned. Every line that is not an expired note stays as it is,
-    /// unreadable lines included; a missing newline at the end of the file is
-    /// added.
+    /// The queue file's new bytes after pruning and the number of lines
+    /// removed, or `nil` when nothing is pruned. A note is removed when it
+    /// is expired and its id is on no other readable line: when two lines
+    /// have the same id (a restored or repaired file), both stay, so the
+    /// skipped line's text is never lost. Every other line stays as it is,
+    /// unreadable lines included; a missing newline at the end of the file
+    /// is added.
     public static func pruned(_ data: Data, done: [String: QuickNoteDone], now: Date,
-                              retention: TimeInterval = retention) -> Data? {
+                              retention: TimeInterval = retention) -> (data: Data, removed: Int)? {
         var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
         if lines.last?.isEmpty == true { lines.removeLast() }
+        var count: [String: Int] = [:]
+        for raw in lines {
+            if case .success(let note) = parseLine(Data(raw)) { count[note.id, default: 0] += 1 }
+        }
         var kept: [Data] = []
         var removed = 0
         for raw in lines {
-            if case .success(let note) = parseLine(Data(raw)), isExpired(note.id, done: done, now: now, retention: retention) {
+            if case .success(let note) = parseLine(Data(raw)), count[note.id] == 1,
+               isExpired(note.id, done: done, now: now, retention: retention) {
                 removed += 1
                 continue
             }
@@ -278,6 +286,6 @@ public enum QuickNoteQueue {
             out.append(line)
             out.append(0x0A)
         }
-        return out
+        return (out, removed)
     }
 }

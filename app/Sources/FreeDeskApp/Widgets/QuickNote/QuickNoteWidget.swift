@@ -20,7 +20,9 @@ import FreeDeskCore
 /// runs, also when the panel closes.
 ///
 /// `widgets.quickNote.enabled = false` removes the tile from every Dock
-/// (`WidgetSettings.disabledWidgets`).
+/// (`WidgetSettings.disabledWidgets`). The host makes this widget at start
+/// (`WidgetRegistry.background`), so pruning runs also when no Dock shows
+/// the tile.
 ///
 /// With `FREEDESK_MOCK=1` the files are `quick-notes.mock.jsonl` and
 /// `quick-notes-done.mock.json`, so the real queue is not touched.
@@ -54,6 +56,7 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
     weak var draftField: NSTextView?
 
     private var done: [String: QuickNoteDone] = [:]
+    private var submission = QuickNoteSubmission()
     private var watchers: [FileWatcher] = []
     private nonisolated(unsafe) var pruneTimer: Timer?
 
@@ -103,14 +106,18 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
 
     // MARK: Actions
 
-    /// Adds `draft` to the queue. Returns true when the note was written;
-    /// the draft is then cleared.
+    /// Adds `draft` to the queue. Returns true when the note is on disk;
+    /// the draft is then cleared. After a failure the draft stays and the
+    /// next ⌘↩ with the same text uses the same note id, so a note whose
+    /// line reached the file is confirmed, not added twice.
     @discardableResult
     func addDraft() -> Bool {
         guard let store else { return false }
+        let id = submission.id(for: draft)
         do {
-            let note = try store.append(text: draft)
+            let note = try store.append(text: draft, id: id)
             freedeskLog("quick-note: queued note \(note.id) (\(note.text.count) characters)")
+            submission.finished()
             draft = ""
             addError = nil
             reload()
@@ -118,10 +125,15 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
         } catch QuickNoteStore.StoreError.text(.empty) {
             // ⌘↩ in an empty field does nothing.
             return false
+        } catch QuickNoteStore.StoreError.notOnDisk(_, let reason) {
+            addError = "Written, but not confirmed on disk (\(reason)). ⌘↩ again confirms it without adding a copy."
+            freedeskLog("quick-note: note \(id): \(reason)")
+            reload()
+            return false
         } catch {
             addError = "Not added: \(error)"
             freedeskLog("quick-note: \(addError ?? "")")
-            publish()
+            reload()
             return false
         }
     }
@@ -132,6 +144,17 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
     /// and redraws.
     private func reload() {
         guard let store else { return }
+        // A last line without a newline is the rest of a write that stopped
+        // (FreeDesk is the only writer and is not writing now). Completing
+        // it shows it: as a note when it is complete, else as an unreadable
+        // line in amber. Its bytes stay in the file.
+        do {
+            if let tail = try store.repairTail() {
+                freedeskLog("quick-note: completed an interrupted last line of \(store.queueURL.lastPathComponent) (\(tail.utf8.count) bytes)")
+            }
+        } catch {
+            freedeskLog("quick-note: \(error)")
+        }
         switch store.readDone() {
         case .missing:
             done = [:]

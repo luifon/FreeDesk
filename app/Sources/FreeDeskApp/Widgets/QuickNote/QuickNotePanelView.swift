@@ -69,6 +69,7 @@ final class QuickNotePanelView: NSView, WidgetPanelContent {
         listScroll.horizontalScrollElasticity = .none
         listScroll.documentView = rows
         addSubview(listScroll)
+        rows.onHeightChange = { [weak self] in self?.reload() }
 
         subscription = widget.changed.sink { [weak self] in self?.reload() }
     }
@@ -284,17 +285,28 @@ final class QuickNoteButton: NSView {
     override func mouseDown(with event: NSEvent) { onClick?() }
 }
 
-/// The queued notes, newest first: the text (up to 4 lines) at the left,
-/// its time at the right in faint type, a line between rows. An empty
-/// queue shows one faint line.
+/// The queued notes, newest first: the text at the left, its time at the
+/// right in faint type, a line between rows. A note longer than 4 lines
+/// shows 4 lines ending with `…`; a click on that row shows the whole text
+/// and a second click folds it again (such rows have a hover background and
+/// a pointer cursor; other rows are not clickable). An empty queue shows
+/// one faint line.
 final class QuickNoteRowsView: NSView {
     private unowned let widget: QuickNoteWidget
 
     static let textFont = Theme.mono(11)
     static let timeFont = Theme.mono(10)
     static let rowPad: CGFloat = 6
-    static let maxLines = 4
     static let empty = "No notes in the queue."
+
+    /// Ids of notes shown with their whole text.
+    private var expanded = Set<String>()
+    private var hoverId: String?
+    private var trackingArea: NSTrackingArea?
+    /// The row frames of the last draw, for clicks and hover.
+    private var rowFrames: [(id: String, rect: NSRect, foldable: Bool)] = []
+    /// Called when a row opens or folds; the panel lays the list out again.
+    var onHeightChange: (() -> Void)?
 
     init(widget: QuickNoteWidget) {
         self.widget = widget
@@ -304,41 +316,46 @@ final class QuickNoteRowsView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var notes: [QuickNote] { MainActor.assumeIsolated { widget.pending } }
     private var lineH: CGFloat { ceil(Self.textFont.boundingRectForFont.height) }
 
     private func timeWidth() -> CGFloat { ceil(PanelDrawing.width("28 Nov 2025", Self.timeFont)) }
 
-    private func textLines(_ note: QuickNote, width: CGFloat) -> [String] {
+    /// Every wrapped line of the note; each line of the note wraps on its
+    /// own, so line breaks show.
+    private func allLines(_ note: QuickNote, width: CGFloat) -> [String] {
         let w = width - timeWidth() - 8
-        // Each line of the note wraps on its own, so line breaks show.
         var out: [String] = []
         for part in note.text.split(separator: "\n", omittingEmptySubsequences: true) {
-            out += PanelDrawing.wrapped(String(part), width: w, font: Self.textFont, maxLines: Self.maxLines + 1)
-        }
-        if out.count > Self.maxLines {
-            out = Array(out.prefix(Self.maxLines))
-            var last = out.removeLast()
-            if last.hasSuffix("…") { last.removeLast() }
-            out.append(PanelDrawing.truncate(last + "…", w, Self.textFont))
+            out += PanelDrawing.wrapped(String(part), width: w, font: Self.textFont, maxLines: QuickNoteText.maxExpandedLines)
         }
         return out.isEmpty ? [""] : out
     }
 
-    private func rowHeight(_ note: QuickNote, width: CGFloat) -> CGFloat {
-        CGFloat(textLines(note, width: width).count) * lineH + Self.rowPad * 2
+    private func shownLines(_ note: QuickNote, width: CGFloat) -> (lines: [String], foldable: Bool) {
+        let all = allLines(note, width: width)
+        let shown = QuickNoteText.shownLineCount(total: all.count, expanded: expanded.contains(note.id))
+        guard shown < all.count else { return (all, all.count > QuickNoteText.foldedLines) }
+        var lines = Array(all.prefix(shown))
+        var last = lines.removeLast()
+        if last.hasSuffix("…") { last.removeLast() }
+        lines.append(PanelDrawing.truncate(last + "…", width - timeWidth() - 8, Self.textFont))
+        return (lines, true)
     }
 
     func contentHeight(width: CGFloat) -> CGFloat {
         let n = notes
         guard !n.isEmpty else { return lineH + Self.rowPad * 2 }
-        return n.reduce(0) { $0 + rowHeight($1, width: width) }
+        return n.reduce(0) { $0 + CGFloat(shownLines($1, width: width).lines.count) * lineH + Self.rowPad * 2 }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width
         let n = notes
+        rowFrames = []
+        expanded.formIntersection(n.map(\.id))
         guard !n.isEmpty else {
             PanelDrawing.text(Self.empty, NSPoint(x: 0, y: Self.rowPad), Self.textFont, Theme.faint)
             return
@@ -346,10 +363,16 @@ final class QuickNoteRowsView: NSView {
         let now = Date()
         var y: CGFloat = 0
         for (i, note) in n.enumerated() {
-            let lines = textLines(note, width: w)
+            let (lines, foldable) = shownLines(note, width: w)
             let h = CGFloat(lines.count) * lineH + Self.rowPad * 2
+            let rect = NSRect(x: 0, y: y, width: w, height: h)
+            rowFrames.append((note.id, rect, foldable))
             defer { y += h }
             guard y + h >= dirtyRect.minY, y <= dirtyRect.maxY else { continue }
+            if foldable && hoverId == note.id {
+                Theme.amber.withAlphaComponent(0.06).setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: -4, dy: 1), xRadius: 5, yRadius: 5).fill()
+            }
             if i > 0 {
                 Theme.border2.setFill()
                 NSRect(x: 0, y: y, width: w, height: 1).fill()
@@ -364,5 +387,38 @@ final class QuickNoteRowsView: NSView {
             let ts = time.size()
             time.draw(at: NSPoint(x: w - ts.width, y: y + Self.rowPad + (lineH - ts.height) / 2))
         }
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = trackingArea { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        trackingArea = t
+    }
+
+    private func foldableRow(at p: NSPoint) -> String? {
+        rowFrames.first { $0.foldable && $0.rect.contains(p) }?.id
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let id = foldableRow(at: convert(event.locationInWindow, from: nil))
+        if id != hoverId { hoverId = id; needsDisplay = true }
+        (id != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoverId != nil { hoverId = nil; needsDisplay = true }
+        NSCursor.arrow.set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let id = foldableRow(at: convert(event.locationInWindow, from: nil)) else { return }
+        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        onHeightChange?()
+        needsDisplay = true
     }
 }

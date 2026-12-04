@@ -128,7 +128,8 @@ private func line(_ id: String, _ text: String, _ at: String) -> String {
             + line("recent", "done recently", "2026-11-01T10:00:00Z")
             + line("open", "not done", "2026-10-01T10:00:00Z")
             + line("noTime", "done without a time", "2026-10-01T10:00:00Z")
-        #expect(pruned.map { String(decoding: $0, as: UTF8.self) } == expected)
+        #expect(pruned.map { String(decoding: $0.data, as: UTF8.self) } == expected)
+        #expect(pruned?.removed == 1)
     }
 
     @Test func nothingToPruneGivesNil() {
@@ -136,6 +137,17 @@ private func line(_ id: String, _ text: String, _ at: String) -> String {
         #expect(QuickNoteQueue.pruned(Data(text.utf8), done: [:], now: qnDate("2027-06-01T00:00:00Z")) == nil)
         #expect(QuickNoteQueue.pruned(Data(text.utf8), done: ["a": QuickNoteDone(at: qnDate("2026-12-01T00:00:00Z"))],
                                       now: qnDate("2026-12-02T00:00:00Z")) == nil)
+    }
+
+    @Test func duplicateIdsAreNeverPruned() {
+        let text = line("a", "first text", "2026-10-01T10:00:00Z")
+            + line("a", "other text under the same id", "2026-10-02T10:00:00Z")
+            + line("b", "single", "2026-10-01T10:00:00Z")
+        let done = ["a": QuickNoteDone(at: qnDate("2026-10-05T10:00:00Z")), "b": QuickNoteDone(at: qnDate("2026-10-05T10:00:00Z"))]
+        let pruned = QuickNoteQueue.pruned(Data(text.utf8), done: done, now: qnDate("2026-12-31T10:00:00Z"))
+        #expect(pruned.map { String(decoding: $0.data, as: UTF8.self) }
+                == line("a", "first text", "2026-10-01T10:00:00Z") + line("a", "other text under the same id", "2026-10-02T10:00:00Z"))
+        #expect(pruned?.removed == 1)
     }
 
     // MARK: Store
@@ -203,6 +215,117 @@ private func line(_ id: String, _ text: String, _ at: String) -> String {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".tmp") }
         #expect(leftovers.isEmpty)
+    }
+
+    // MARK: Failed writes
+
+    private final class Calls: @unchecked Sendable {
+        var fsyncFails = false
+        var writeLimit: Int?
+    }
+
+    private func failingStore(_ folder: URL, _ calls: Calls) -> QuickNoteStore {
+        var store = QuickNoteStore(folder: folder)
+        store.operations = QuickNoteStore.Operations(
+            write: { fd, buffer, count in Foundation.write(fd, buffer, min(count, calls.writeLimit ?? count)) },
+            fsync: { fd in calls.fsyncFails ? -1 : Foundation.fsync(fd) })
+        return store
+    }
+
+    @Test func failedSyncThenRetryWithTheSameIdAddsNoCopy() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let calls = Calls()
+        calls.fsyncFails = true
+        let store = failingStore(folder, calls)
+        #expect {
+            try store.append(text: "call the bank", now: qnDate("2026-12-04T13:00:00Z"), id: "n1")
+        } throws: { error in
+            if case QuickNoteStore.StoreError.notOnDisk(let note, _) = error { return note.id == "n1" }
+            return false
+        }
+        // The whole line reached the file.
+        #expect(try store.readQueue().notes.map(\.id) == ["n1"])
+        calls.fsyncFails = false
+        let again = try store.append(text: " call the bank ", now: qnDate("2026-12-04T13:05:00Z"), id: "n1")
+        #expect(again.createdAt == qnDate("2026-12-04T13:00:00Z"))
+        #expect(try store.readQueue().notes.map(\.id) == ["n1"])
+        // The same id with another text is refused.
+        #expect(throws: QuickNoteStore.StoreError.self) { try store.append(text: "something else", id: "n1") }
+        #expect(try store.readQueue().notes.count == 1)
+    }
+
+    @Test func shortWriteLeavesATailThatIsCompletedAndSkipped() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let calls = Calls()
+        let store = failingStore(folder, calls)
+        try store.append(text: "first", now: qnDate("2026-12-04T13:00:00Z"), id: "a")
+        calls.writeLimit = 10
+        #expect(throws: QuickNoteStore.StoreError.self) { try store.append(text: "second", id: "b") }
+        calls.writeLimit = nil
+        let before = try store.readQueue()
+        #expect(before.incompleteTail == "{\"id\":\"b\",")
+        #expect(try store.repairTail() == "{\"id\":\"b\",")
+        let after = try store.readQueue()
+        #expect(after.incompleteTail == nil)
+        #expect(after.notes.map(\.id) == ["a"])
+        #expect(after.issues.map(\.line) == [2])
+        // The retry with the same id writes the note once.
+        try store.append(text: "second", now: qnDate("2026-12-04T13:01:00Z"), id: "b")
+        #expect(try store.readQueue().notes.map(\.id) == ["a", "b"])
+        #expect(try store.repairTail() == nil)
+    }
+
+    @Test func aCompleteNoteWithoutItsNewlineIsRecoveredByRepair() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuickNoteStore(folder: folder)
+        let full = line("a", "one", "2026-12-04T13:00:00Z") + line("b", "two", "2026-12-04T13:01:00Z")
+        try Data(full.dropLast().utf8).write(to: store.queueURL)
+        #expect(try store.readQueue().notes.map(\.id) == ["a"])
+        #expect(try store.repairTail() != nil)
+        #expect(try store.readQueue().notes.map(\.id) == ["a", "b"])
+        #expect(try String(contentsOf: store.queueURL, encoding: .utf8) == full)
+    }
+
+    @Test func failedPruneSyncLeavesTheQueueAsItWas() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let calls = Calls()
+        let store = failingStore(folder, calls)
+        try store.append(text: "old", now: qnDate("2026-10-01T10:00:00Z"), id: "old")
+        try store.append(text: "open", now: qnDate("2026-10-02T10:00:00Z"), id: "open")
+        let original = try Data(contentsOf: store.queueURL)
+        calls.fsyncFails = true
+        #expect(throws: QuickNoteStore.StoreError.self) {
+            try store.prune(done: ["old": QuickNoteDone(at: qnDate("2026-10-05T10:00:00Z"))], now: qnDate("2026-12-01T00:00:00Z"))
+        }
+        #expect(try Data(contentsOf: store.queueURL) == original)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".tmp") }
+        #expect(leftovers.isEmpty)
+    }
+
+    @Test func submissionKeepsItsIdForTheSameText() {
+        let counter = Counter()
+        var submission = QuickNoteSubmission(makeId: { counter.next() })
+        #expect(submission.id(for: "note") == "id1")
+        #expect(submission.id(for: " note \n") == "id1")
+        #expect(submission.id(for: "note, edited") == "id2")
+        submission.finished()
+        #expect(submission.id(for: "note, edited") == "id3")
+    }
+
+    private final class Counter: @unchecked Sendable {
+        var n = 0
+        func next() -> String { n += 1; return "id\(n)" }
+    }
+
+    @Test func longNotesFoldToFourLinesAndOpenToAll() {
+        #expect(QuickNoteText.shownLineCount(total: 3, expanded: false) == 3)
+        #expect(QuickNoteText.shownLineCount(total: 9, expanded: false) == 4)
+        #expect(QuickNoteText.shownLineCount(total: 9, expanded: true) == 9)
+        #expect(QuickNoteText.shownLineCount(total: 900, expanded: true) == QuickNoteText.maxExpandedLines)
     }
 
     // MARK: Setting

@@ -26,12 +26,19 @@ that the panel describes; it is white otherwise.
   note has at most 4,000 characters.
 - Text that was typed and not added stays in the field while FreeDesk runs,
   also when the panel closes.
-- The queued notes, newest first: the text (up to 4 lines) and the time it
-  was added (`14:05` today, `Tue 14:05` in the last 6 days, `28 Nov 14:05`
-  earlier this year, `28 Nov 2025` before).
-- A red line when an add failed (for example a full disk); an amber line
-  when the queue file has lines FreeDesk cannot read or the done file
-  cannot be used.
+- The queued notes, newest first: the text and the time it was added. A
+  note longer than 4 lines shows 4 lines ending with `…`; a click on the row
+  shows the whole text, a second click folds it. Only such rows react to the
+  pointer (hover background, pointer cursor).
+  Times: `14:05` today, `Tue 14:05` in the last 6 days, `28 Nov 14:05`
+  earlier this year, `28 Nov 2025` before.
+- A red line when an add failed (for example a full disk). The text stays
+  in the field. When the note's line reached the file but could not be
+  flushed to disk, the line says so; ⌘↩ again with the same text uses the
+  same note id, finds the line and syncs it again, so the note is never
+  added twice.
+- An amber line when the queue file has lines FreeDesk cannot read or the
+  done file cannot be used.
 
 ## Files
 
@@ -63,12 +70,27 @@ newline. FreeDesk writes the keys in this order:
 How FreeDesk writes it:
 
 - A new note is appended with one `write` call to the end of the file
-  (`O_APPEND`), then `fsync`. The file is created with mode 0600.
+  (`O_APPEND`), then `fsync`. The file is created with mode 0600; when the
+  append creates the file, the folder is flushed to disk too. FreeDesk shows a note
+  as added only after these syncs.
 - FreeDesk rewrites the whole file only to prune done notes (see below). It
-  writes a temporary file in the same folder and renames it over
-  `quick-notes.jsonl`, so a reader sees either the old or the new file.
-- If the file does not end with a newline (an earlier write stopped part
-  way), the next note starts with a newline, so it is a line of its own.
+  writes the new content to a new temporary file in the same folder, syncs
+  it, renames it over `quick-notes.jsonl`, and syncs the folder.
+- If the file does not end with a newline, FreeDesk completes the last line
+  with a newline when it starts and after each change of the file, and
+  starts its next note with a newline. FreeDesk is the only writer and
+  writes each note in one call, so such a line is the rest of a write that
+  stopped (a crash, a full disk). A complete note in it is then read like
+  any other; a broken line is kept and listed in amber.
+
+Guarantees:
+
+- Concurrent readers: a reader sees the whole file before or after a
+  change. During an append it can see the start of the new line without
+  its newline (see the reading rules).
+- Power loss: a note that FreeDesk showed as added is in the file after a
+  restart. A prune leaves the old file or the new file, never a file
+  without a note that the prune keeps.
 
 How to read it (FreeDesk follows the same rules):
 
@@ -77,7 +99,8 @@ How to read it (FreeDesk follows the same rules):
 - Skip a line that is not a JSON object with a non-empty string `id`, a
   string `text` and an ISO 8601 string `createdAt`. FreeDesk keeps such
   lines in the file and shows their count in the panel.
-- When two lines have the same `id`, the first one counts.
+- When two lines have the same `id`, the first one counts; the later one is
+  skipped and kept in the file.
 - Ignore other keys; a later version of this format can add keys.
 
 ### `quick-notes-done.json` (written by the consumer)
@@ -100,9 +123,26 @@ How to read it (FreeDesk follows the same rules):
   does not show it.
 - Other keys are ignored.
 
-Write the file to a temporary file in the same folder and rename it over
-`quick-notes-done.json`. FreeDesk watches the file: a note whose id is in
-`done` leaves the panel and the tile count at once.
+FreeDesk watches the file: a note whose id is in `done` leaves the panel
+and the tile count at once.
+
+### Rules for the consumer
+
+- **Writing the done file.** Take an exclusive `flock` on
+  `quick-notes-done.json.lock` (same folder) for the whole change: read the
+  current done file, add or remove entries, write the result to a temporary
+  file in the same folder, `fsync` it, rename it over
+  `quick-notes-done.json`, `fsync` the folder, then release the lock. Two
+  runs of the consumer at the same time then cannot drop each other's
+  entries.
+- **Reading a consistent pair.** Read the done file, then the queue, then
+  the done file again. When the two done reads differ, start again. A note
+  is pending when its id is not in that done file. FreeDesk removes a note
+  from the queue only after its id has been in the done file for 30 days,
+  so with this order a note that the queue still lists is never missing
+  from a done file that once had it.
+- **Marking a note done.** Mark it only after its change is applied, in
+  the same locked change as above.
 
 When the file is not valid JSON, has no `done` object, or has an entry that
 is not an object, FreeDesk does not use any of it: the done list it read
@@ -113,13 +153,17 @@ in amber.
 
 FreeDesk removes a note from `quick-notes.jsonl` when its `at` in the done
 file is more than 30 days in the past. It checks at start, after every
-change of either file, and every hour. Lines it cannot read and notes that
-are not done are never removed.
+change of either file, and every hour, also when no Dock shows the tile.
+Never removed: lines it cannot read, notes that are not done, and every
+line of an id that is on more than one line (a restored or repaired file),
+so no text is lost.
 
 The done file belongs to the consumer, so FreeDesk does not remove ids from
-it. A consumer can remove a done entry when its id is no longer in
-`quick-notes.jsonl` (the note was pruned); before that, removing the entry
-brings the note back into the panel.
+it. A consumer may remove a done entry only when its id has been absent from
+`quick-notes.jsonl` for at least one more day (read the queue under the
+lock, record the time the id was first seen absent, remove it on a later
+run). Removing an entry while the note is still in the queue brings the
+note back into the panel.
 
 ## Synthetic data
 
