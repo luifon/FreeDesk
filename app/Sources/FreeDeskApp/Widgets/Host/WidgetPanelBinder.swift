@@ -23,6 +23,9 @@ final class WidgetPanelBinder {
     /// surface must stay open meanwhile.
     var onFreeTextEditing: ((Bool) -> Void)?
     var onScrollActivity: ((Bool) -> Void)?
+    /// The content height changed without new data (a card was expanded or
+    /// collapsed); the surface sizes itself again.
+    var onContentHeightChanged: (() -> Void)?
     /// The screen frame of the surface, for placing the free-text editor.
     var surfaceFrame: () -> NSRect = { .zero }
 
@@ -115,6 +118,7 @@ final class WidgetPanelBinder {
                 self.library.perform(action, item: item, widget: self.widgetId)
             }
             v.onScrollActivity = { [weak self] in self?.onScrollActivity?($0) }
+            v.onContentHeightChanged = { [weak self] in self?.onContentHeightChanged?() }
             v.onFilter = { [weak self] tag in
                 guard let self else { return }
                 self.library.toggleTagFilter(tag, widget: self.widgetId)

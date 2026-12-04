@@ -45,7 +45,7 @@ public struct WidgetFormatVersion: Equatable, Sendable, CustomStringConvertible 
     public var minor: Int
 
     public static let prefix = "freedesk.widget/"
-    public static let current = WidgetFormatVersion(major: 1, minor: 1)
+    public static let current = WidgetFormatVersion(major: 1, minor: 2)
     /// The major versions this FreeDesk reads.
     public static let supportedMajors = [1]
 
@@ -194,6 +194,25 @@ public struct ListPanel: Equatable, Sendable {
     /// `tag`. A click on a tag shows only its items; a second click shows
     /// every item again.
     public var tagFilter: Bool
+    /// How the items are drawn (version 1.2).
+    public var style: Style
+    /// The text an expanded card shows when its item has no `body`
+    /// (cards style).
+    public var bodyEmpty: String?
+
+    /// The text an expanded card shows for an item without a body when the
+    /// file sets no `bodyEmpty`.
+    public static let defaultBodyEmpty = "No description"
+
+    public enum Style: String, Equatable, Sendable, CaseIterable {
+        /// Compact rows: tag column, title (at most two lines), meta line,
+        /// badge and buttons at the right. A click on a row opens it.
+        case rows
+        /// One full-width card per item: the whole title wrapped, then a
+        /// line with the tag, the meta text, the badge and the buttons. A
+        /// click on a card shows or hides its `body` below that line.
+        case cards
+    }
 
     public struct Group: Equatable, Sendable {
         public var title: String?
@@ -224,10 +243,13 @@ public struct ListPanel: Equatable, Sendable {
         /// that `tagColors` of the widget's `config.json` entry gives it.
         /// The panel's tag filter selects items by this value.
         public var tag: String?
+        /// A longer text (version 1.2), for example a description. The cards
+        /// style shows it when the card is expanded; line breaks are kept.
+        public var body: String?
 
         public init(id: String, version: String? = nil, changedAt: Date? = nil, title: String, meta: String? = nil,
                     badge: WidgetBadge? = nil, openURL: URL? = nil, openAction: String? = nil,
-                    actions: [WidgetItemAction] = [], tag: String? = nil) {
+                    actions: [WidgetItemAction] = [], tag: String? = nil, body: String? = nil) {
             self.id = id
             self.version = version
             self.changedAt = changedAt
@@ -238,7 +260,11 @@ public struct ListPanel: Equatable, Sendable {
             self.openAction = openURL == nil ? openAction : nil
             self.actions = actions
             self.tag = tag
+            self.body = body
         }
+
+        /// True when a click on the row or card opens something.
+        public var hasOpenTarget: Bool { openURL != nil || openAction != nil }
 
         /// The button-like action a row click runs, when the item has an
         /// open action. Its label is shown while the command runs.
@@ -248,12 +274,14 @@ public struct ListPanel: Equatable, Sendable {
     }
 
     public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil,
-                tagFilter: Bool = false) {
+                tagFilter: Bool = false, style: Style = .rows, bodyEmpty: String? = nil) {
         self.header = header
         self.empty = empty
         self.groups = groups
         self.note = note
         self.tagFilter = tagFilter
+        self.style = style
+        self.bodyEmpty = bodyEmpty
     }
 
     public var allItems: [Item] { groups.flatMap(\.items) }
@@ -288,6 +316,16 @@ public struct ListPanel: Equatable, Sendable {
     /// The filter after a click on `clicked`: the same tag again clears it.
     public static func toggledFilter(current: String?, clicked: String) -> String? {
         current == clicked ? nil : clicked
+    }
+
+    /// The expanded cards after a click on the card of item `id`: an
+    /// expanded card collapses, a collapsed card expands. The ids of items
+    /// that left the list stay in the set, so a card that comes back after
+    /// a refresh is still expanded while the panel is open.
+    public static func toggledExpansion(_ expanded: Set<String>, clicked id: String) -> Set<String> {
+        var next = expanded
+        if next.remove(id) == nil { next.insert(id) }
+        return next
     }
 }
 

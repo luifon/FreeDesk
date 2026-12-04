@@ -343,11 +343,12 @@ final class WidgetPanelWindow: NSPanel {
     private var observers: [NSObjectProtocol] = []
     private var editingFreeText = false
 
-    /// Panel width per content kind, from the approved mock.
+    /// Panel width per content kind, from the approved mocks (the cards
+    /// style of a list: 520).
     static func width(for view: NSView) -> CGFloat {
         switch view {
         case is RankedListPanelView: return 470
-        case is ListPanelView: return 460
+        case let list as ListPanelView: return list.style == .cards ? 520 : 460
         default: return 360
         }
     }
@@ -357,7 +358,10 @@ final class WidgetPanelWindow: NSPanel {
     /// The highest panel for a widget: the approved mock's panel height for
     /// the list panels (needs-me 420, agents 380), `maxHeight` for others.
     /// A longer list scrolls inside the panel.
-    static func maxHeight(widgetId: String) -> CGFloat {
+    /// A list in the cards style is limited only by the screen: it grows
+    /// with expanded cards and scrolls when it reaches the screen's top.
+    static func maxHeight(widgetId: String, view: NSView) -> CGFloat {
+        if let list = view as? ListPanelView, list.style == .cards { return .greatestFiniteMagnitude }
         switch widgetId {
         case "needs-me": return 420
         case "agents": return 380
@@ -384,6 +388,8 @@ final class WidgetPanelWindow: NSPanel {
         binder.onViewReplaced = { [weak self] in self?.installContent() }
         binder.onOpenedURL = { [weak self] in self?.dismissFromInside() }
         binder.onFreeTextEditing = { [weak self] editing in self?.editingFreeText = editing }
+        // A list card was expanded or collapsed.
+        (binder as? WidgetPanelBinder)?.onContentHeightChanged = { [weak self] in self?.layoutPanel() }
         binder.surfaceFrame = { [weak self] in self?.frame ?? .zero }
         installContent()
     }
@@ -454,7 +460,7 @@ final class WidgetPanelWindow: NSPanel {
         let screen = tileWindow.screen ?? NSScreen.main
         let visible = screen?.frame ?? tileRect
         let bottom = max(tileWindow.frame.maxY, tileRect.maxY) + Self.gapAboveDock
-        let h = min(max(120, wanted), binder.fixedSize?.height ?? Self.maxHeight(widgetId: binder.widgetId), visible.maxY - bottom - 40)
+        let h = min(max(120, wanted), binder.fixedSize?.height ?? Self.maxHeight(widgetId: binder.widgetId, view: binder.view), visible.maxY - bottom - 40)
         var x = tileRect.midX - w / 2
         x = max(visible.minX + 8, min(visible.maxX - w - 8, x))
         let frame = NSRect(x: x, y: bottom, width: w, height: h)

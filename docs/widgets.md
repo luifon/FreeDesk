@@ -52,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.1`. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.2`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -75,8 +75,8 @@ normal text color.
 ### Panels
 
 **`list`**: `header` (text at the right of the panel header), `empty` (text
-when nothing is listed), `note` (text below the list), `tagFilter`, and
-`groups`: each `{ "title", "items": [...] }`. FreeDesk shows the groups and
+when nothing is listed), `note` (text below the list), `tagFilter`, `style`,
+`bodyEmpty`, and `groups`: each `{ "title", "items": [...] }`. FreeDesk shows the groups and
 items in the file's order, so the producer decides the grouping and the
 order.
 
@@ -88,6 +88,29 @@ keeps the selected tag per widget while it runs (the Dock panel and the
 notch page share it) and forgets it when it quits. While the selected tag
 has no item in the file, every item is shown.
 
+`style` (version 1.2) selects how the items are drawn:
+
+- `rows` (the default): compact rows. The tag chips form a column at the
+  start of the row, the title has at most two lines, and the badge and the
+  buttons are at the right. A click on a row does what its `open` says.
+- `cards`: one full-width card per item, with a dashed line after each
+  group title. The card shows the whole title, wrapped over as many lines as
+  it needs. The line below it has the tag chip, the `meta` text, the badge,
+  and the buttons at the right; when the tag, the meta text and the badge do
+  not fit beside the buttons, they continue on the next line. The card has a
+  colored left edge in the tag's color, and its border has the badge's level
+  color (`warn` amber, `bad` red). A click on a card (not on a button)
+  expands it: the item's `body` is shown below that line, every line
+  wrapped and the line breaks kept, or `bodyEmpty` (default "No
+  description") when the item has no body. A second click collapses it. An
+  expanded card stays expanded while the panel is open, also when the
+  producer writes the file again; the Dock panel forgets it when it closes,
+  the notch page when the notch collapses. An expanded card whose item has
+  an `open` target shows an "Open" button at its bottom right; the click on
+  the card itself only expands it. The Dock panel is 520 points wide (460
+  for `rows`), grows with expanded cards up to the top of the screen, and
+  scrolls when the cards need more height.
+
 An item:
 
 | Key | Meaning |
@@ -95,7 +118,8 @@ An item:
 | `id` | Required; unique in the file. |
 | `title` | Required. |
 | `meta` | A second, smaller line. |
-| `tag` | A short category name (version 1.1), drawn as a chip at the start of the row in the color `tagColors` gives it. The chips of all rows have the width of the widest one, so the titles start at the same position. |
+| `tag` | A short category name (version 1.1), drawn as a chip in the color `tagColors` gives it. In `rows`, the chips of all rows have the width of the widest one, so the titles start at the same position; in `cards`, the chip starts the line below the title and the card's left edge has the tag's color. |
+| `body` | A longer text (version 1.2), for example a description; up to 4,000 characters. Shown only by an expanded card (`cards` style). |
 | `version` | Passed to actions as `{itemVersion}` (for example the version an edit must match). |
 | `changedAt` | ISO 8601; used by "dismiss until changed". |
 | `badge` | `{ "text", "level" }` |

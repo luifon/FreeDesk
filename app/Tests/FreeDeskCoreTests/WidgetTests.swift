@@ -772,3 +772,141 @@ struct WidgetTagTests {
         #expect(TagColor.nextColor(used: all) == TagColor.palette[0])
     }
 }
+
+@Suite("Widget format: cards style and item body")
+struct WidgetCardsTests {
+    @Test("The cards example decodes with its style, bodies and empty-body text")
+    func example() throws {
+        let r = WidgetDecoder.decode(try widgetExample("example-cards.widget.example.json"), expectedId: "chores")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty, "\(r.warnings)")
+        #expect(d.version == WidgetFormatVersion(major: 1, minor: 2))
+        guard case .list(let p)? = d.panel else { Issue.record("not a list"); return }
+        #expect(p.style == .cards)
+        #expect(p.bodyEmpty == "No description")
+        #expect(p.allItems.map(\.body) == ["Call the garage in the morning.\nAsk for the oil change and the brake check.", nil])
+    }
+
+    @Test("Style defaults to rows; an unknown style is a warning and rows is used; a blank body is no body")
+    func defaults() throws {
+        let plain = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "1", "title": "A", "body": " \n "}]}]}"#), expectedId: "w")
+        guard case .list(let p)? = plain.document?.panel else { Issue.record("not a list"); return }
+        #expect(p.style == .rows)
+        #expect(p.bodyEmpty == nil)
+        #expect(p.allItems.first?.body == nil)
+        #expect(plain.warnings.isEmpty)
+
+        let odd = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "style": "tiles", "groups": []}"#), expectedId: "w")
+        guard case .list(let q)? = odd.document?.panel else { Issue.record("not a list"); return }
+        #expect(q.style == .rows)
+        #expect(odd.warnings.map(\.path.description) == ["panel.style"])
+    }
+
+    @Test("A body longer than the long-text limit is shortened with a warning")
+    func longBody() throws {
+        let body = String(repeating: "a", count: WidgetLimits.maxLongTextLength + 10)
+        let r = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "1", "title": "A", "body": "\#(body)"}]}]}"#), expectedId: "w")
+        guard case .list(let p)? = r.document?.panel else { Issue.record("not a list"); return }
+        #expect(p.allItems.first?.body?.count == WidgetLimits.maxLongTextLength)
+        #expect(r.warnings.count == 1)
+    }
+
+    @Test("A click expands a card, a second click collapses it; other cards keep their state")
+    func toggle() {
+        var e: Set<String> = []
+        e = ListPanel.toggledExpansion(e, clicked: "a")
+        e = ListPanel.toggledExpansion(e, clicked: "b")
+        #expect(e == ["a", "b"])
+        e = ListPanel.toggledExpansion(e, clicked: "a")
+        #expect(e == ["b"])
+    }
+}
+
+@Suite("List card layout")
+struct ListCardLayoutTests {
+    /// Every character is 6 points wide; chips and buttons use the same.
+    let measure = ListCardLayout.Measure { s, _ in CGFloat(s.count) * 6 }
+    let done = WidgetItemAction(id: "x.done", label: "Done")
+    let snooze = WidgetItemAction(id: "x.snooze", label: "Snooze")
+
+    private func item(title: String = "Short", meta: String? = "due 5 Dec", body: String? = nil,
+                      badge: WidgetBadge? = nil, url: URL? = nil) -> ListPanel.Item {
+        ListPanel.Item(id: "1", title: title, meta: meta, badge: badge, openURL: url, actions: [done, snooze], tag: "Home", body: body)
+    }
+
+    @Test("A long title wraps over as many lines as it needs and keeps every word")
+    func fullTitle() {
+        let title = Array(repeating: "word", count: 60).joined(separator: " ")
+        let l = ListCardLayout.card(item(title: title), width: 300, expanded: false, measure: measure)
+        #expect(l.titleLines.count > 4)
+        #expect(l.titleLines.joined(separator: " ") == title)
+        #expect(!l.titleLines.joined().contains("…"))
+        let inner = 300 - ListCardLayout.contentX - ListCardLayout.Metrics.padX
+        #expect(l.titleLines.allSatisfy { CGFloat($0.count) * 6 <= inner })
+    }
+
+    @Test("The buttons sit at the right of the info line, after the tag, meta and badge")
+    func infoLine() throws {
+        let l = ListCardLayout.card(item(badge: WidgetBadge(text: "urgent", level: .warn)), width: 500, expanded: false, measure: measure)
+        #expect(l.buttons.count == 2)
+        let last = try #require(l.buttons.last)
+        #expect(last.maxX == 500 - ListCardLayout.Metrics.padX)
+        #expect(l.pieces.map(\.kind) == [.tag, .text, .text, .text, .badge])
+        #expect(l.pieces.allSatisfy { $0.rect.midY == l.buttons[0].midY })
+        #expect(l.pieces.allSatisfy { $0.rect.maxX <= l.buttons[0].minX })
+        #expect(l.pieces.first?.rect.minX == ListCardLayout.contentX)
+    }
+
+    @Test("A meta text that does not fit beside the buttons continues on the next line without cutting words")
+    func metaWraps() {
+        let meta = "do 5 Dec · due 9 Dec · overdue 3 d · planned with the example team"
+        let l = ListCardLayout.card(item(meta: meta), width: 260, expanded: false, measure: measure)
+        let lines = Set(l.pieces.map(\.rect.minY))
+        #expect(lines.count > 1)
+        #expect(l.pieces.filter { $0.kind == .text }.map(\.text).joined(separator: " ") == meta)
+        #expect(l.pieces.allSatisfy { $0.rect.maxX <= 260 - ListCardLayout.Metrics.padX })
+        let oneLine = ListCardLayout.card(item(), width: 260, expanded: false, measure: measure)
+        #expect(l.height > oneLine.height)
+    }
+
+    @Test("An expanded card shows the body below the info line, paragraphs kept, and is taller")
+    func expandedBody() throws {
+        let body = "First paragraph of the example description that is long enough to wrap.\n\nThird line."
+        let closed = ListCardLayout.card(item(body: body), width: 300, expanded: false, measure: measure)
+        let open = ListCardLayout.card(item(body: body), width: 300, expanded: true, measure: measure)
+        #expect(closed.bodyLines.isEmpty)
+        #expect(open.height > closed.height)
+        #expect(!open.bodyIsEmptyText)
+        let first = try #require(open.bodyLines.first)
+        #expect(first.y > open.buttons[0].maxY)
+        #expect(open.bodyLines.contains { $0.text.isEmpty })
+        #expect(open.bodyLines.last?.text == "Third line.")
+        #expect(open.bodyLines.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+                == "First paragraph of the example description that is long enough to wrap. Third line.")
+        #expect(open.openButton == nil)
+    }
+
+    @Test("An expanded card without a body shows the empty-body text")
+    func emptyBody() {
+        let l = ListCardLayout.card(item(), width: 300, expanded: true, emptyBody: "Nothing here", measure: measure)
+        #expect(l.bodyIsEmptyText)
+        #expect(l.bodyLines.map(\.text) == ["Nothing here"])
+        let d = ListCardLayout.card(item(), width: 300, expanded: true, measure: measure)
+        #expect(d.bodyLines.map(\.text) == [ListPanel.defaultBodyEmpty])
+    }
+
+    @Test("An expanded card with an open target has an Open button at the bottom right")
+    func openButton() throws {
+        let l = ListCardLayout.card(item(url: URL(string: "https://example.com")), width: 300, expanded: true, measure: measure)
+        let open = try #require(l.openButton)
+        #expect(open.maxX == 300 - ListCardLayout.Metrics.padX)
+        #expect(open.minY > (l.bodyLines.last?.y ?? 0))
+        #expect(open.maxY < l.height)
+    }
+
+    @Test("The status text replaces the meta text")
+    func status() {
+        let l = ListCardLayout.card(item(), width: 400, expanded: false, infoText: "Done failed: refused", measure: measure)
+        #expect(l.pieces.filter { $0.kind == .text }.map(\.text).joined(separator: " ") == "Done failed: refused")
+    }
+}

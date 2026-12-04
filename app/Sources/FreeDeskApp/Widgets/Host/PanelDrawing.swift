@@ -158,11 +158,15 @@ protocol WidgetPanelContent: NSView {
     /// Esc: returns true when the content used it (for example to close a
     /// details box); the panel closes otherwise.
     func handleCancel() -> Bool
+    /// The surface that shows this view closed (the notch collapsed); the
+    /// view drops state that lasts only while it is open.
+    func panelClosed()
 }
 
 extension WidgetPanelContent {
     func surroundingClicked() {}
     func handleCancel() -> Bool { false }
+    func panelClosed() {}
 }
 
 /// Colors of the approved mock that the notch did not use before the Dock

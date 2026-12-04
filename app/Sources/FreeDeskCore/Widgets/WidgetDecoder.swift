@@ -249,6 +249,8 @@ private final class WidgetReading {
         let empty = o.string("empty")
         let note = o.string("note", limit: WidgetLimits.maxLongTextLength)
         let tagFilter = o.bool("tagFilter") ?? false
+        let style = listStyle(o)
+        let bodyEmpty = o.string("bodyEmpty")
         var groups: [ListPanel.Group] = []
         var itemCount = 0, dropped = 0
         var seenIds = Set<String>()
@@ -278,7 +280,20 @@ private final class WidgetReading {
             warn(o.path.appending("groups"), "has more than \(WidgetLimits.maxItems) items; FreeDesk shows the first \(WidgetLimits.maxItems)")
         }
         guard o.has("groups") else { return nil }
-        return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter)
+        return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter,
+                         style: style, bodyEmpty: bodyEmpty)
+    }
+
+    /// A list's `style`: `rows` (the default) or `cards`. Another value is
+    /// a warning and the list uses `rows`.
+    func listStyle(_ o: Obj) -> ListPanel.Style {
+        guard let s = o.string("style") else { return .rows }
+        guard let style = ListPanel.Style(rawValue: s) else {
+            let names = ListPanel.Style.allCases.map(\.rawValue).joined(separator: " or ")
+            warn(o.path.appending("style"), "unknown style \"\(s)\"; expected \(names); rows is used")
+            return .rows
+        }
+        return style
     }
 
     func listItem(_ v: JSONValue, _ p: JSONPath) -> ListPanel.Item? {
@@ -290,6 +305,8 @@ private final class WidgetReading {
         let changedAt = i.date("changedAt")
         let meta = i.string("meta")
         let tag = i.string("tag").flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        let body = i.string("body", limit: WidgetLimits.maxLongTextLength)
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let badge = i.object("badge").flatMap { b -> WidgetBadge? in
             defer { b.finish() }
             guard let text = b.optionalRequired("text") else { return nil }
@@ -302,7 +319,8 @@ private final class WidgetReading {
             return nil
         }
         return ListPanel.Item(id: id, version: version, changedAt: changedAt, title: title, meta: meta,
-                              badge: badge, openURL: open?.url, openAction: open?.action, actions: actions, tag: tag)
+                              badge: badge, openURL: open?.url, openAction: open?.action, actions: actions, tag: tag,
+                              body: body)
     }
 
     /// A list item's `open`: `{ "url" }` or `{ "action" }` (an action id

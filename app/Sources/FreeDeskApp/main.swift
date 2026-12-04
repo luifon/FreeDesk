@@ -428,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.onOpenedURL = { [weak self] in self?.setExpanded(false) }
             b.onFreeTextEditing = { [weak self] editing in self?.freeTextEditing(editing) }
             b.onScrollActivity = { [weak self] active in self?.scrollActivityChanged(active) }
+            b.onContentHeightChanged = { [weak self] in self?.resizeToCurrentPage() }
             b.surfaceFrame = { [weak self] in self?.panel.frame ?? .zero }
             notchBinders[id] = b
             return b
@@ -613,7 +614,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setExpanded(_ expanded: Bool, force: Bool = false) {
         guard expanded != isExpanded || force else { return }
-        if !expanded { endReasonMode() }
+        if !expanded {
+            endReasonMode()
+            // Expanded list cards last only while the notch is open.
+            MainActor.assumeIsolated { for b in notchBinders.values { b.view.panelClosed() } }
+        }
         isExpanded = expanded
         bandView.cornerRadius = expanded ? 0 : 11
 

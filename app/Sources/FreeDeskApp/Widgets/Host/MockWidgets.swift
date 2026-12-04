@@ -149,8 +149,9 @@ enum MockWidgets {
                        ], note: "Synthetic example data.")))
     }
 
-    /// "What needs me": tasks grouped by urgency, each with a tag, the tag
-    /// filter, and the most pressing task on the tile.
+    /// "What needs me": tasks grouped by urgency as cards, each with a tag
+    /// and most with a description, the tag filter, and the most pressing
+    /// task on the tile.
     static func needsMe(_ now: Date) -> WidgetDocument {
         typealias I = ListPanel.Item
         let buttons = [WidgetItemAction(id: "needs-me.done", label: "Done"), WidgetItemAction(id: "needs-me.snooze", label: "Snooze")]
@@ -158,17 +159,21 @@ enum MockWidgets {
         let items: [ListPanel.Group] = [
             .init(title: "Overdue", items: [
                 I(id: "nm1", version: "1", changedAt: at(20), title: "Renew the example.com domain",
-                  meta: "due 2 Dec · 2 d overdue", badge: .init(text: "overdue", level: .bad), actions: buttons, tag: "Admin"),
+                  meta: "due 2 Dec · 2 d overdue", badge: .init(text: "overdue", level: .bad), actions: buttons, tag: "Admin",
+                  body: "The registrar sends the invoice to the shared mailbox.\nPay it with the example card and keep the receipt."),
             ]),
             .init(title: "Today", items: [
                 I(id: "nm2", version: "1", changedAt: at(45), title: "Book the dentist appointment",
-                  meta: "due today", badge: .init(text: "urgent", level: .warn), actions: buttons, tag: "Health"),
+                  meta: "due today", badge: .init(text: "urgent", level: .warn), actions: buttons, tag: "Health",
+                  body: "Ask for a morning slot next week; the clinic opens at 08:00."),
                 I(id: "nm3", version: "1", changedAt: at(90), title: "Water the plants on the balcony",
                   meta: "do today", actions: buttons, tag: "Home"),
             ]),
             .init(title: "This week", items: [
-                I(id: "nm4", version: "1", changedAt: at(600), title: "Check in for the train to the coast",
-                  meta: "due Sat 6 Dec", actions: buttons, tag: "Travel"),
+                I(id: "nm4", version: "1", changedAt: at(600),
+                  title: "Check in for the train to the coast and choose the seats for the return trip on Sunday evening",
+                  meta: "due Sat 6 Dec", actions: buttons, tag: "Travel",
+                  body: "The booking code is in the example travel app. Window seats if there are any."),
                 I(id: "nm5", version: "1", changedAt: at(1500), title: "Fix the dripping kitchen tap",
                   meta: "do Sun 7 Dec", actions: buttons, tag: "Home"),
             ]),
@@ -181,7 +186,7 @@ enum MockWidgets {
                               tile: .item(label: "Needs me · 6", title: "Renew the example.com domain",
                                           detail: "overdue 2 d", level: .bad),
                               panel: .list(ListPanel(header: "6 open · 1 urgent · 1 overdue", empty: "Nothing open", groups: items,
-                                                     note: "Synthetic example data.", tagFilter: true)))
+                                                     note: "Synthetic example data.", tagFilter: true, style: .cards)))
     }
 
     /// "Agents": coding sessions that wait for an answer or still work.
