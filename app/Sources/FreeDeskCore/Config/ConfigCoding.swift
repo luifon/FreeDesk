@@ -272,6 +272,7 @@ extension WidgetSettings {
             w.screenshots.folder = s.string("folder", default: w.screenshots.folder)
             w.screenshots.copyToClipboard = s.bool("copyToClipboard", default: w.screenshots.copyToClipboard)
             w.screenshots.keep = s.int("keep", default: w.screenshots.keep)
+            w.screenshots.changeMacOSSettings = s.bool("changeMacOSSettings", default: w.screenshots.changeMacOSSettings)
             s.finish()
         }
         if let q = r.object("quickNote") {
@@ -325,7 +326,7 @@ extension WidgetSettings {
             ("calendar", .object(calendarObject)),
             ("screenshots", .object(JSONObject([
                 ("folder", .string(screenshots.folder)), ("copyToClipboard", .bool(screenshots.copyToClipboard)),
-                ("keep", .int(screenshots.keep)),
+                ("keep", .int(screenshots.keep)), ("changeMacOSSettings", .bool(screenshots.changeMacOSSettings)),
             ]))),
             ("quickNote", .object(JSONObject([("enabled", .bool(quickNote.enabled))]))),
             ("focus", .object(JSONObject([

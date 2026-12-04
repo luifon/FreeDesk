@@ -194,6 +194,9 @@ public enum ConfigValidator {
             }
         }
         if isBlank(w.screenshots.folder) { v.add("widgets.screenshots.folder", "must not be empty") }
+        else if !(w.screenshots.folder.hasPrefix("/") || w.screenshots.folder.hasPrefix("~/") || w.screenshots.folder == "~") {
+            v.add("widgets.screenshots.folder", "\"\(w.screenshots.folder)\" must be an absolute path or start with ~/")
+        }
         if !(1...100).contains(w.screenshots.keep) { v.add("widgets.screenshots.keep", "must be from 1 to 100") }
         for (key, value) in [("focus", w.focus.focus), ("short", w.focus.short), ("long", w.focus.long)] where !(1...240).contains(value) {
             v.add("widgets.focus.\(key)", "must be from 1 to 240 minutes")

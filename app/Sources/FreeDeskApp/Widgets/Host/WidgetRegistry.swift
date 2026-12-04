@@ -68,13 +68,16 @@ enum WidgetRegistry {
         BuiltInWidget.controls.rawValue: { ControlsWidget() },
         BuiltInWidget.workspace.rawValue: { WorkspaceWidget() },
         BuiltInWidget.quickNote.rawValue: { QuickNoteWidget() },
+        BuiltInWidget.screenshots.rawValue: { ScreenshotsWidget() },
     ]
 
     /// Built-in widgets that the host makes at start and not only when a
     /// tile asks for them, because they do work while no Dock shows them
     /// (the focus timer reports a phase end in every workspace; the controls
-    /// widget owns the dictation keys and the microphone mute).
-    static let background: Set<String> = [BuiltInWidget.focus.rawValue, BuiltInWidget.controls.rawValue]
+    /// widget owns the dictation keys and the microphone mute; the
+    /// screenshots widget copies new screenshots to the clipboard).
+    static let background: Set<String> = [BuiltInWidget.focus.rawValue, BuiltInWidget.controls.rawValue,
+                                          BuiltInWidget.screenshots.rawValue]
 
     static func has(_ id: String) -> Bool { factories[id] != nil }
 }

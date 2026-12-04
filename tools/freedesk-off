@@ -13,7 +13,14 @@
 #      holds the same lock as FreeDesk (macos-dock.lock, through lockf(1)),
 #      reads every value back, restarts the Dock, checks that a new Dock
 #      process runs, and only then deletes the backup.
-#   4. Run the operator's hook hooks/after-off if it exists and is executable
+#   4. Restore the macOS screenshot settings (com.apple.screencapture
+#      location-screenshot, location, show-thumbnail) from
+#      screencapture-backup.json in the same folder, under the lock
+#      screencapture.lock, read them back, and only then delete the backup.
+#      FreeDesk's screenshots widget sets them (docs/screenshots.md); they do
+#      not change on a normal quit. macOS reads them at the next screenshot;
+#      no process is restarted.
+#   5. Run the operator's hook hooks/after-off if it exists and is executable
 #      (for example: start a fallback notch app).
 #
 # Exit status 0 only when every step was checked. Otherwise the script lists
@@ -27,13 +34,17 @@ set -uo pipefail
 LABEL="dev.freedesk.app"
 DOMAIN="gui/$(id -u)"
 # Test overrides (only for tests of the restore step with a test copy):
-# FREEDESK_SUPPORT_DIR and FREEDESK_DOCK_DOMAIN. With a domain other than
-# com.apple.dock the Dock is not restarted.
+# FREEDESK_SUPPORT_DIR, FREEDESK_DOCK_DOMAIN and FREEDESK_SCREENCAPTURE_DOMAIN.
+# With a domain other than com.apple.dock the Dock is not restarted.
 SUPPORT="${FREEDESK_SUPPORT_DIR:-$HOME/Library/Application Support/FreeDesk}"
 BACKUP="$SUPPORT/macos-dock-backup.json"
 LOCK="$SUPPORT/macos-dock.lock"
 DOCK_DOMAIN="${FREEDESK_DOCK_DOMAIN:-com.apple.dock}"
 KEYS=(autohide autohide-delay autohide-time-modifier)
+SHOT_BACKUP="$SUPPORT/screencapture-backup.json"
+SHOT_LOCK="$SUPPORT/screencapture.lock"
+SHOT_DOMAIN="${FREEDESK_SCREENCAPTURE_DOMAIN:-com.apple.screencapture}"
+SHOT_KEYS=(location-screenshot location show-thumbnail)
 LOG_DIR="$HOME/Library/Logs/FreeDesk"
 
 # ---------------------------------------------------------------------------
@@ -136,28 +147,25 @@ restart_dock() {
   start_dock "no new Dock process kept running after launchctl kickstart -k"
 }
 
-restore_locked() {
-  if [ ! -f "$BACKUP" ]; then
-    local delay
-    delay="$(defaults read "$DOCK_DOMAIN" autohide-delay 2>/dev/null || true)"
-    if [ -n "$delay" ] && awk -v d="$delay" 'BEGIN { exit !(d + 0 == 1000) }'; then
-      echo "error: no backup, and $DOCK_DOMAIN autohide-delay is still FreeDesk's value 1000" >&2
-      return 3
-    fi
-    echo "macOS Dock: no backup; the settings are not FreeDesk's"
-    return 0
-  fi
-
+# Writes the values of a backup file (format 1 or 2, see
+# PreferenceBackup in MacDockSettings.swift) to a preference domain and
+# reads them back. Arguments: domain, backup file, the saved keys. Exit
+# status: 0 written and checked, 4 the backup is not usable, 5 a value did
+# not read back. Used for com.apple.dock and com.apple.screencapture.
+apply_backup() {
+  local domain="$1" backup="$2"
+  shift 2
+  local -a keys=("$@")
   local format count
-  if ! format="$(plutil -extract format raw -o - "$BACKUP" 2>/dev/null)"; then
-    echo "error: the backup $BACKUP cannot be read (not valid JSON or no \"format\")" >&2
+  if ! format="$(plutil -extract format raw -o - "$backup" 2>/dev/null)"; then
+    echo "error: the backup $backup cannot be read (not valid JSON or no \"format\")" >&2
     return 4
   fi
   if [ "$format" != 1 ] && [ "$format" != 2 ]; then
     echo "error: the backup has an unknown format $format" >&2
     return 4
   fi
-  if ! count="$(plutil -extract entries raw -o - "$BACKUP" 2>/dev/null)"; then
+  if ! count="$(plutil -extract entries raw -o - "$backup" 2>/dev/null)"; then
     echo "error: the backup has no \"entries\" list" >&2
     return 4
   fi
@@ -166,21 +174,21 @@ restore_locked() {
   local -a ekey epresent etype evalue
   local i key present type value t
   for ((i = 0; i < count; i++)); do
-    key="$(plutil -extract "entries.$i.key" raw -o - "$BACKUP" 2>/dev/null)" || { echo "error: entry $i has no key" >&2; return 4; }
+    key="$(plutil -extract "entries.$i.key" raw -o - "$backup" 2>/dev/null)" || { echo "error: entry $i has no key" >&2; return 4; }
     if [ "$format" = 2 ]; then
-      present="$(plutil -extract "entries.$i.present" raw -o - "$BACKUP" 2>/dev/null)" || { echo "error: $key has no \"present\"" >&2; return 4; }
+      present="$(plutil -extract "entries.$i.present" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no \"present\"" >&2; return 4; }
       if [ "$present" = true ]; then
-        type="$(plutil -extract "entries.$i.type" raw -o - "$BACKUP" 2>/dev/null)" || { echo "error: $key has no type" >&2; return 4; }
-        value="$(plutil -extract "entries.$i.value" raw -o - "$BACKUP" 2>/dev/null)" || { echo "error: $key has no value" >&2; return 4; }
+        type="$(plutil -extract "entries.$i.type" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no type" >&2; return 4; }
+        value="$(plutil -extract "entries.$i.value" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no value" >&2; return 4; }
       else
         type=""; value=""
       fi
     else
       # Format 1: {"key": k} or {"key": k, "value": {"<type>": {"_0": v}}}.
-      if plutil -extract "entries.$i.value" json -o - "$BACKUP" >/dev/null 2>&1; then
+      if plutil -extract "entries.$i.value" json -o - "$backup" >/dev/null 2>&1; then
         present=true; type=""
         for t in bool int double string; do
-          if value="$(plutil -extract "entries.$i.value.$t._0" raw -o - "$BACKUP" 2>/dev/null)"; then
+          if value="$(plutil -extract "entries.$i.value.$t._0" raw -o - "$backup" 2>/dev/null)"; then
             type="$t"; [ "$t" = double ] && type=float
             break
           fi
@@ -196,19 +204,19 @@ restore_locked() {
 
   # Exactly one entry for each saved key.
   local k n j
-  for k in "${KEYS[@]}"; do
+  for k in "${keys[@]}"; do
     n=0
     for ((j = 0; j < ${#ekey[@]}; j++)); do [ "${ekey[$j]}" = "$k" ] && n=$((n + 1)); done
     [ "$n" = 1 ] || { echo "error: the backup has $n entries for $k (expected 1)" >&2; return 4; }
   done
-  [ "${#ekey[@]}" = "${#KEYS[@]}" ] || { echo "error: the backup has unknown keys" >&2; return 4; }
+  [ "${#ekey[@]}" = "${#keys[@]}" ] || { echo "error: the backup has unknown keys" >&2; return 4; }
 
   # Write.
   for ((j = 0; j < ${#ekey[@]}; j++)); do
     if [ "${epresent[$j]}" = true ]; then
-      defaults write "$DOCK_DOMAIN" "${ekey[$j]}" "-${etype[$j]}" "${evalue[$j]}"
+      defaults write "$domain" "${ekey[$j]}" "-${etype[$j]}" "${evalue[$j]}"
     else
-      defaults delete "$DOCK_DOMAIN" "${ekey[$j]}" 2>/dev/null || true
+      defaults delete "$domain" "${ekey[$j]}" 2>/dev/null || true
     fi
   done
 
@@ -216,24 +224,41 @@ restore_locked() {
   local actual
   for ((j = 0; j < ${#ekey[@]}; j++)); do
     key="${ekey[$j]}"
-    if actual="$(defaults read "$DOCK_DOMAIN" "$key" 2>/dev/null)"; then
+    if actual="$(defaults read "$domain" "$key" 2>/dev/null)"; then
       if [ "${epresent[$j]}" != true ]; then
-        echo "error: com.apple.dock $key is $actual after deleting it" >&2; return 5
+        echo "error: $domain $key is $actual after deleting it" >&2; return 5
       fi
       case "${etype[$j]}" in
         bool)
           [ "$actual" = "$([ "${evalue[$j]}" = true ] && echo 1 || echo 0)" ] ||
-            { echo "error: com.apple.dock $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
+            { echo "error: $domain $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
         int|float)
           awk -v a="$actual" -v e="${evalue[$j]}" 'BEGIN { exit !(a + 0 == e + 0) }' ||
-            { echo "error: com.apple.dock $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
+            { echo "error: $domain $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
         string)
-          [ "$actual" = "${evalue[$j]}" ] || { echo "error: com.apple.dock $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
+          [ "$actual" = "${evalue[$j]}" ] || { echo "error: $domain $key is $actual, expected ${evalue[$j]}" >&2; return 5; } ;;
       esac
     elif [ "${epresent[$j]}" = true ]; then
-      echo "error: com.apple.dock $key is not set after writing ${evalue[$j]}" >&2; return 5
+      echo "error: $domain $key is not set after writing ${evalue[$j]}" >&2; return 5
     fi
   done
+
+  return 0
+}
+
+restore_locked() {
+  if [ ! -f "$BACKUP" ]; then
+    local delay
+    delay="$(defaults read "$DOCK_DOMAIN" autohide-delay 2>/dev/null || true)"
+    if [ -n "$delay" ] && awk -v d="$delay" 'BEGIN { exit !(d + 0 == 1000) }'; then
+      echo "error: no backup, and $DOCK_DOMAIN autohide-delay is still FreeDesk's value 1000" >&2
+      return 3
+    fi
+    echo "macOS Dock: no backup; the settings are not FreeDesk's"
+    return 0
+  fi
+
+  apply_backup "$DOCK_DOMAIN" "$BACKUP" "${KEYS[@]}" || return $?
 
   # Restart the Dock and wait for a new Dock process.
   local before after
@@ -255,6 +280,25 @@ restore_locked() {
   return 0
 }
 
+# Restores the macOS screenshot settings from their backup. Runs as
+# "freedesk-off --restore-screencapture-locked" under lockf. Exit status:
+# 0 restored or no backup, 4 the backup is not usable, 5 a value did not
+# read back, 7 the backup could not be deleted after a checked restore.
+restore_screencapture_locked() {
+  if [ ! -f "$SHOT_BACKUP" ]; then
+    echo "macOS screenshots: no backup; the settings are not FreeDesk's"
+    return 0
+  fi
+  apply_backup "$SHOT_DOMAIN" "$SHOT_BACKUP" "${SHOT_KEYS[@]}" || return $?
+  rm -f "$SHOT_BACKUP"
+  if [ -e "$SHOT_BACKUP" ]; then
+    echo "error: screenshot settings restored and checked, but $SHOT_BACKUP could not be deleted" >&2
+    return 7
+  fi
+  echo "macOS screenshots: settings restored from the backup and checked (location and floating preview)"
+  return 0
+}
+
 # Restarts the macOS Dock only, with the rules above (for checks).
 if [ "${1:-}" = "--restart-dock" ]; then
   if restart_dock; then echo "macOS Dock: restarted (pid $(dock_pid))"; exit 0; fi
@@ -263,6 +307,11 @@ fi
 
 if [ "${1:-}" = "--restore-locked" ]; then
   restore_locked
+  exit $?
+fi
+
+if [ "${1:-}" = "--restore-screencapture-locked" ]; then
+  restore_screencapture_locked
   exit $?
 fi
 
@@ -332,10 +381,24 @@ if [ -n "${SELF:-}" ] && [ -f "$SELF" ]; then
     75) fail "another process holds $LOCK (FreeDesk or its guard); the restore did not run" ;;
     *) fail "the restore step exited with status $rc; the backup is kept" ;;
   esac
+fi
+
+# 4. macOS screenshot settings, under their lock.
+if [ -n "${SELF:-}" ] && [ -f "$SELF" ]; then
+  lockf -k -t 20 "$SHOT_LOCK" /bin/bash "$SELF" --restore-screencapture-locked
+  rc=$?
+  case $rc in
+    0) ;;
+    4) fail "the screenshot settings backup $SHOT_BACKUP is not usable; it is kept. Look at it, then restore with defaults write com.apple.screencapture … (or defaults delete com.apple.screencapture location-screenshot; defaults delete com.apple.screencapture location; defaults delete com.apple.screencapture show-thumbnail for the macOS defaults)" ;;
+    5) fail "the restored screenshot settings did not read back; the backup is kept at $SHOT_BACKUP" ;;
+    7) fail "the screenshot settings are restored, but $SHOT_BACKUP could not be deleted; delete it by hand" ;;
+    75) fail "another process holds $SHOT_LOCK; the screenshot settings were not restored" ;;
+    *) fail "the screenshot restore step exited with status $rc; the backup is kept" ;;
+  esac
   rm -f "$SELF"
 fi
 
-# 4. Operator hook.
+# 5. Operator hook.
 HOOK="$SUPPORT/hooks/after-off"
 if [ -x "$HOOK" ]; then
   echo "running $HOOK"
@@ -347,4 +410,4 @@ if [ "${#FAILED[@]}" -gt 0 ]; then
   for f in "${FAILED[@]}"; do echo "  - $f" >&2; done
   exit 1
 fi
-echo "FreeDesk is off; the macOS Dock settings are restored and checked. Turn it on again with: freedesk-on"
+echo "FreeDesk is off; the macOS Dock and screenshot settings are restored and checked. Turn it on again with: freedesk-on"

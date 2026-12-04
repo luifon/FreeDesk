@@ -85,7 +85,24 @@ public enum MacDockError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The values of `com.apple.dock` before FreeDesk changed them.
+/// Why a preference backup file could not be decoded.
+public enum PreferenceBackupError: Error, Equatable, CustomStringConvertible {
+    /// The file is not valid JSON.
+    case unreadable(String)
+    /// The file is JSON, but not a complete, known backup.
+    case invalid(String)
+
+    public var description: String {
+        switch self {
+        case .unreadable(let s): return s
+        case .invalid(let s): return s
+        }
+    }
+}
+
+/// The values of some keys of one preference domain before FreeDesk changed
+/// them: `com.apple.dock` (`MacDockSettings`) and `com.apple.screencapture`
+/// (`ScreenCaptureSettings`).
 ///
 /// File format 2 (written by FreeDesk; `freedesk-off` reads it with
 /// `plutil`):
@@ -96,9 +113,9 @@ public enum MacDockError: Error, Equatable, CustomStringConvertible {
 ///                { "key": "autohide-delay", "present": true, "type": "float", "value": 0.5 } ] }
 /// ```
 ///
-/// Each key in `MacDockSettings.savedKeys` appears exactly once. Format 1
-/// (the first P3 build) is still read.
-public struct MacDockBackup: Equatable, Sendable {
+/// Each saved key appears exactly once. Format 1 (the first P3 build, only
+/// for `com.apple.dock`) is still read.
+public struct PreferenceBackup: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public var key: String
         /// `nil`: the key was not set; restoring deletes it.
@@ -113,7 +130,7 @@ public struct MacDockBackup: Equatable, Sendable {
     public var ownerPid: Int32
     public var entries: [Entry]
 
-    public init(format: Int = MacDockBackup.currentFormat, savedAt: Date, ownerPid: Int32, entries: [Entry]) {
+    public init(format: Int = PreferenceBackup.currentFormat, savedAt: Date, ownerPid: Int32, entries: [Entry]) {
         self.format = format
         self.savedAt = savedAt
         self.ownerPid = ownerPid
@@ -145,48 +162,48 @@ public struct MacDockBackup: Equatable, Sendable {
 
     /// Decodes and checks a backup: a known format, and exactly one valid
     /// entry for each key in `keys`.
-    public static func decode(_ data: Data, keys: [String]) throws -> MacDockBackup {
+    public static func decode(_ data: Data, keys: [String]) throws -> PreferenceBackup {
         let raw: Any
         do { raw = try JSONSerialization.jsonObject(with: data) } catch {
-            throw MacDockError.backupUnreadable("not valid JSON (\(error.localizedDescription))")
+            throw PreferenceBackupError.unreadable("not valid JSON (\(error.localizedDescription))")
         }
-        guard let object = raw as? [String: Any] else { throw MacDockError.backupInvalid("the top level is not an object") }
-        guard let format = object["format"] as? Int else { throw MacDockError.backupInvalid("\"format\" is missing") }
-        guard format == 1 || format == 2 else { throw MacDockError.backupInvalid("unknown format \(format)") }
+        guard let object = raw as? [String: Any] else { throw PreferenceBackupError.invalid("the top level is not an object") }
+        guard let format = object["format"] as? Int else { throw PreferenceBackupError.invalid("\"format\" is missing") }
+        guard format == 1 || format == 2 else { throw PreferenceBackupError.invalid("unknown format \(format)") }
         let savedAt = (object["savedAt"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) } ?? .distantPast
         let ownerPid = Int32((object["ownerPid"] as? Int) ?? 0)
-        guard let list = object["entries"] as? [[String: Any]] else { throw MacDockError.backupInvalid("\"entries\" is not a list") }
+        guard let list = object["entries"] as? [[String: Any]] else { throw PreferenceBackupError.invalid("\"entries\" is not a list") }
 
         var entries: [Entry] = []
         for item in list {
-            guard let key = item["key"] as? String else { throw MacDockError.backupInvalid("an entry has no key") }
-            guard keys.contains(key) else { throw MacDockError.backupInvalid("unknown key \(key)") }
-            guard !entries.contains(where: { $0.key == key }) else { throw MacDockError.backupInvalid("\(key) appears twice") }
+            guard let key = item["key"] as? String else { throw PreferenceBackupError.invalid("an entry has no key") }
+            guard keys.contains(key) else { throw PreferenceBackupError.invalid("unknown key \(key)") }
+            guard !entries.contains(where: { $0.key == key }) else { throw PreferenceBackupError.invalid("\(key) appears twice") }
             let value = format == 2 ? try decodeV2(item, key: key) : try decodeV1(item, key: key)
             entries.append(Entry(key: key, value: value))
         }
         for key in keys where !entries.contains(where: { $0.key == key }) {
-            throw MacDockError.backupInvalid("\(key) is missing")
+            throw PreferenceBackupError.invalid("\(key) is missing")
         }
-        return MacDockBackup(format: format, savedAt: savedAt, ownerPid: ownerPid,
+        return PreferenceBackup(format: format, savedAt: savedAt, ownerPid: ownerPid,
                              entries: keys.compactMap { k in entries.first { $0.key == k } })
     }
 
     private static func decodeV2(_ item: [String: Any], key: String) throws -> PreferenceValue? {
-        guard let present = item["present"] as? Bool else { throw MacDockError.backupInvalid("\(key): \"present\" is missing") }
+        guard let present = item["present"] as? Bool else { throw PreferenceBackupError.invalid("\(key): \"present\" is missing") }
         guard present else {
-            guard item["value"] == nil else { throw MacDockError.backupInvalid("\(key): a value for a key that was not set") }
+            guard item["value"] == nil else { throw PreferenceBackupError.invalid("\(key): a value for a key that was not set") }
             return nil
         }
         guard let type = item["type"] as? String, let raw = item["value"] else {
-            throw MacDockError.backupInvalid("\(key): \"type\" or \"value\" is missing")
+            throw PreferenceBackupError.invalid("\(key): \"type\" or \"value\" is missing")
         }
         switch (type, raw) {
         case ("bool", let n as NSNumber) where CFGetTypeID(n) == CFBooleanGetTypeID(): return .bool(n.boolValue)
         case ("int", let n as NSNumber) where CFGetTypeID(n) != CFBooleanGetTypeID(): return .int(n.intValue)
         case ("float", let n as NSNumber) where CFGetTypeID(n) != CFBooleanGetTypeID(): return .double(n.doubleValue)
         case ("string", let s as String): return .string(s)
-        default: throw MacDockError.backupInvalid("\(key): value does not match type \(type)")
+        default: throw PreferenceBackupError.invalid("\(key): value does not match type \(type)")
         }
     }
 
@@ -197,14 +214,14 @@ public struct MacDockBackup: Equatable, Sendable {
         guard let wrapped = item["value"] else { return nil }
         guard let dict = wrapped as? [String: Any], dict.count == 1, let (type, inner) = dict.first,
               let box = inner as? [String: Any], let raw = box["_0"] else {
-            throw MacDockError.backupInvalid("\(key): unknown value encoding")
+            throw PreferenceBackupError.invalid("\(key): unknown value encoding")
         }
         switch (type, raw) {
         case ("bool", let n as NSNumber): return .bool(n.boolValue)
         case ("int", let n as NSNumber): return .int(n.intValue)
         case ("double", let n as NSNumber): return .double(n.doubleValue)
         case ("string", let s as String): return .string(s)
-        default: throw MacDockError.backupInvalid("\(key): unknown value type \(type)")
+        default: throw PreferenceBackupError.invalid("\(key): unknown value type \(type)")
         }
     }
 }
@@ -252,13 +269,19 @@ public final class MacDockSettings {
 
     /// The backup, or `nil` when there is none. Throws when the file exists
     /// but is unreadable or invalid; the file is left as it is.
-    public func readBackup() throws -> MacDockBackup? {
+    public func readBackup() throws -> PreferenceBackup? {
         guard hasBackup else { return nil }
         let data: Data
         do { data = try Data(contentsOf: backupURL) } catch {
             throw MacDockError.backupUnreadable(error.localizedDescription)
         }
-        return try MacDockBackup.decode(data, keys: Self.savedKeys)
+        do {
+            return try PreferenceBackup.decode(data, keys: Self.savedKeys)
+        } catch PreferenceBackupError.unreadable(let s) {
+            throw MacDockError.backupUnreadable(s)
+        } catch PreferenceBackupError.invalid(let s) {
+            throw MacDockError.backupInvalid(s)
+        }
     }
 
     /// True when every value FreeDesk sets is in place.
@@ -287,7 +310,7 @@ public final class MacDockSettings {
             changed = true
         }
         guard store.synchronize() else { throw MacDockError.syncFailed }
-        try verify(Self.hiddenValues.map { MacDockBackup.Entry(key: $0.0, value: $0.1) })
+        try verify(Self.hiddenValues.map { PreferenceBackup.Entry(key: $0.0, value: $0.1) })
         if changed {
             log("macOS Dock: autohide on, delay 1000 s; restarting the Dock")
             try restarter.restartDock()
@@ -330,7 +353,7 @@ public final class MacDockSettings {
     }
 
     /// Reads the values back from the preferences and compares them.
-    private func verify(_ entries: [MacDockBackup.Entry]) throws {
+    private func verify(_ entries: [PreferenceBackup.Entry]) throws {
         _ = store.synchronize()
         for entry in entries {
             let actual = store.value(forKey: entry.key)
@@ -348,8 +371,8 @@ public final class MacDockSettings {
     /// reason for that value. Saving it would keep the macOS Dock hidden
     /// after every restore, so FreeDesk saves both keys it sets as "not set"
     /// (the macOS default) instead.
-    func currentBackup(ownerPid: Int32) -> MacDockBackup {
-        var entries = Self.savedKeys.map { MacDockBackup.Entry(key: $0, value: store.value(forKey: $0)) }
+    func currentBackup(ownerPid: Int32) -> PreferenceBackup {
+        var entries = Self.savedKeys.map { PreferenceBackup.Entry(key: $0, value: store.value(forKey: $0)) }
         if Self.equal(store.value(forKey: "autohide-delay"), .double(1000)) {
             log("macOS Dock: autohide-delay is already 1000 without a backup; the backup records the macOS defaults")
             for i in entries.indices where Self.hiddenValues.contains(where: { $0.0 == entries[i].key }) {
@@ -358,10 +381,10 @@ public final class MacDockSettings {
         }
         // Whole seconds: the file stores ISO 8601 without fractions.
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        return MacDockBackup(savedAt: now, ownerPid: ownerPid, entries: entries)
+        return PreferenceBackup(savedAt: now, ownerPid: ownerPid, entries: entries)
     }
 
-    private func writeBackup(_ backup: MacDockBackup) throws {
+    private func writeBackup(_ backup: PreferenceBackup) throws {
         try FileManager.default.createDirectory(at: backupURL.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try backup.encoded().write(to: backupURL, options: .atomic)

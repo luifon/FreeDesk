@@ -119,6 +119,11 @@ struct WidgetsTab: View {
                 IntField(value: w.screenshots.keep, invalid: model.hasIssue("widgets.screenshots.keep"))
                 Text("screenshots").foregroundStyle(SettingsStyle.muted)
             }
+            FieldRow(label: "macOS") {
+                FDCheckbox(label: "Save ⇧⌘3 / ⇧⌘4 screenshots to this folder, with no floating preview",
+                           isOn: w.screenshots.changeMacOSSettings)
+            }
+            Note(text: "FreeDesk makes the folder when it is missing, and copies each new screenshot in it to the clipboard while a workspace shows the screenshots widget. The macOS setting changes the macOS screenshot location and turns off the floating preview, so the file exists at once. FreeDesk saves your earlier macOS values first; turning this off, removing the widget from every workspace, or freedesk-off puts them back. Screenshots taken to the clipboard (⌃⇧⌘4) write no file and are not listed.")
 
             SectionTitle(text: "Quick note")
             FieldRow(label: "Quick note") { FDCheckbox(label: "Show the quick-note widget", isOn: w.quickNote.enabled) }

@@ -77,7 +77,12 @@
       { "city": "Tokyo", "short": "TYO", "timeZone": "Asia/Tokyo" }
     ],
     "calendar": {},
-    "screenshots": { "folder": "~/Pictures/Screenshots", "copyToClipboard": true, "keep": 9 },
+    "screenshots": {
+      "folder": "~/Pictures/Screenshots",
+      "copyToClipboard": true,
+      "keep": 9,
+      "changeMacOSSettings": true
+    },
     "quickNote": { "enabled": true },
     "focus": { "focus": 25, "short": 5, "long": 15, "longEvery": 4 },
     "custom": [

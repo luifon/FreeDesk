@@ -304,14 +304,22 @@ public struct CalendarOverride: Equatable, Sendable {
 }
 
 public struct ScreenshotSettings: Equatable, Sendable {
+    /// The folder FreeDesk watches; made when missing.
     public var folder: String
+    /// Each new screenshot in the folder is copied to the clipboard.
     public var copyToClipboard: Bool
     /// How many recent screenshots the panel shows.
     public var keep: Int
-    public init(folder: String = "~/Pictures/Screenshots", copyToClipboard: Bool = true, keep: Int = 9) {
+    /// macOS saves screenshots to `folder` and shows no floating preview
+    /// (`com.apple.screencapture`, see `ScreenCaptureSettings`). Turning it
+    /// off restores the macOS settings saved before FreeDesk changed them.
+    public var changeMacOSSettings: Bool
+    public init(folder: String = "~/Pictures/Screenshots", copyToClipboard: Bool = true, keep: Int = 9,
+                changeMacOSSettings: Bool = true) {
         self.folder = folder
         self.copyToClipboard = copyToClipboard
         self.keep = keep
+        self.changeMacOSSettings = changeMacOSSettings
     }
 }
 

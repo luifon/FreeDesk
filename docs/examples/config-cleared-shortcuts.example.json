@@ -35,7 +35,12 @@
     "system": { "cpu": [70, 90], "memory": "macos-pressure", "storageFreeGB": [100, 50] },
     "clocks": [],
     "calendar": {},
-    "screenshots": { "folder": "~/Pictures/Screenshots", "copyToClipboard": true, "keep": 9 },
+    "screenshots": {
+      "folder": "~/Pictures/Screenshots",
+      "copyToClipboard": true,
+      "keep": 9,
+      "changeMacOSSettings": true
+    },
     "quickNote": { "enabled": true },
     "focus": { "focus": 25, "short": 5, "long": 15, "longEvery": 4 },
     "custom": []
