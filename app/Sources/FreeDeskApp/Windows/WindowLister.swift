@@ -36,6 +36,15 @@ enum WindowLister {
         if trusted {
             for pid in pids {
                 guard Date() < deadline, let (records, list) = accessibilityWindows(pid: pid, deadline: deadline) else { continue }
+                // An app whose accessibility answer misses windows that are
+                // on screen (seen on macOS 27.2 as a successful empty list,
+                // P5 review): its cards come from the window server, as for
+                // an app that does not answer.
+                let onScreen = cg.filter { $0.pid == pid && $0.layer == 0 && $0.isOnScreen && $0.alpha > 0 }
+                    .map { (id: $0.windowId, bounds: $0.bounds) }
+                if !WindowCoverage.missing(accessibility: Set(records.compactMap(\.windowId)), onScreen: onScreen).isEmpty {
+                    continue
+                }
                 axRecords[pid] = records
                 elements[pid] = list
             }

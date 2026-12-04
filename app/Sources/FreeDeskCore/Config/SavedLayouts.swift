@@ -62,6 +62,10 @@ public struct SavedWindow: Equatable, Sendable {
     /// origin at the top left of the main display (the Accessibility API's
     /// coordinates).
     public var frame: Frame
+    /// The usable frame of `display` when the layout was saved. A display
+    /// that is connected again in another place of the arrangement moves the
+    /// frame with it. Optional: layouts saved before it existed lack it.
+    public var displayFrame: Frame?
 
     public struct Frame: Equatable, Sendable {
         public var x: Double, y: Double, width: Double, height: Double
@@ -70,7 +74,9 @@ public struct SavedWindow: Equatable, Sendable {
         }
     }
 
-    public init(app: String, title: String? = nil, document: String? = nil, display: String, frame: Frame) {
+    public init(app: String, title: String? = nil, document: String? = nil, display: String, frame: Frame,
+                displayFrame: Frame? = nil) {
+        self.displayFrame = displayFrame
         self.app = app
         self.title = title
         self.document = document
@@ -104,8 +110,17 @@ extension SavedLayouts: ConfigDocument {
                             sink.add(wp.appending("frame"), "expected [x, y, width, height]")
                             return nil
                         }
+                        var displayFrame: SavedWindow.Frame?
+                        if let raw = o.raw("displayFrame") {
+                            guard case .array(let d) = raw, d.count == 4, case let v = d.compactMap(Self.number), v.count == 4 else {
+                                sink.add(wp.appending("displayFrame"), "expected [x, y, width, height]")
+                                return nil
+                            }
+                            displayFrame = .init(x: v[0], y: v[1], width: v[2], height: v[3])
+                        }
                         return SavedWindow(app: app, title: title, document: document, display: display,
-                                           frame: .init(x: values[0], y: values[1], width: values[2], height: values[3]))
+                                           frame: .init(x: values[0], y: values[1], width: values[2], height: values[3]),
+                                           displayFrame: displayFrame)
                     }
                 }
                 return layout
@@ -164,6 +179,9 @@ extension SavedLayouts: ConfigDocument {
                         if let d = w.document { o["document"] = .string(d) }
                         o["display"] = .string(w.display)
                         o["frame"] = .array([num(w.frame.x), num(w.frame.y), num(w.frame.width), num(w.frame.height)])
+                        if let d = w.displayFrame {
+                            o["displayFrame"] = .array([num(d.x), num(d.y), num(d.width), num(d.height)])
+                        }
                         return .object(o)
                     })),
                 ]))

@@ -46,6 +46,21 @@ final class WorkspaceWidget: BuiltInWidgetProvider {
     var workspaces: [Workspace] { manager?.workspaces ?? mockWorkspaces }
     var activeId: String { manager?.activeId ?? workspaces.first?.id ?? "" }
     var activeName: String { workspaces.first { $0.id == activeId }?.name ?? "—" }
+    /// Apps whose windows FreeDesk cannot list completely (P5 review).
+    var degradedApps: [String] { manager?.degradedApps ?? [] }
+    var switchError: String? { manager?.switchError }
+
+    /// Warnings shown at the bottom of the panel, most important first.
+    var warnings: [String] {
+        var out: [String] = []
+        if let e = switchError { out.append(e) }
+        if !degradedApps.isEmpty {
+            out.append("Window list incomplete: \(degradedApps.joined(separator: ", ")). Their windows keep their workspace, "
+                + "but a switch cannot minimize or restore them until the app lists them again; quitting and reopening "
+                + "the app usually fixes it.")
+        }
+        return out
+    }
 
     func switchTo(_ id: String) {
         manager?.switchTo(id, source: "workspace tile")
@@ -66,8 +81,8 @@ final class WorkspaceTileFace: TileFace {
 
     var tileWidth: CGFloat { 80 }
     var toolTip: String? {
-        widget.workspaces.map { "\($0.id == widget.activeId ? "●" : "○") \($0.name)  \(WorkspaceWidget.shortcutText($0))" }
-            .joined(separator: "\n")
+        let rows = widget.workspaces.map { "\($0.id == widget.activeId ? "●" : "○") \($0.name)  \(WorkspaceWidget.shortcutText($0))" }
+        return (rows + widget.warnings).joined(separator: "\n")
     }
 
     func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
@@ -77,8 +92,14 @@ final class WorkspaceTileFace: TileFace {
         (open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
         let w = bounds.width - 16
-        let label = NSAttributedString(string: "SPACE", attributes: [.font: WidgetTileView.labelFont,
-                                                                     .foregroundColor: Theme.faint, .kern: 0.7])
+        let label = NSMutableAttributedString(string: "SPACE", attributes: [.font: WidgetTileView.labelFont,
+                                                                            .foregroundColor: Theme.faint, .kern: 0.7])
+        // Amber "!": a warning in the panel (an app whose windows FreeDesk
+        // cannot list, or a switch that did not start).
+        if !widget.warnings.isEmpty {
+            label.append(NSAttributedString(string: " · !", attributes: [.font: WidgetTileView.labelFont,
+                                                                          .foregroundColor: Theme.warn, .kern: 0.7]))
+        }
         label.draw(at: NSPoint(x: 8, y: bounds.midY + 2))
         PanelDrawing.text(PanelDrawing.truncate(widget.activeName, w, WidgetTileView.valueFont),
                           NSPoint(x: 8, y: bounds.midY - 15), WidgetTileView.valueFont, Theme.ink)
@@ -91,7 +112,15 @@ final class WorkspacePanelSource: WidgetPanelSource {
     let view: NSView & WidgetPanelContent
     var title: String { "Workspaces" }
     var headerRight: String? { nil }
-    var fixedSize: NSSize? { WorkspaceWidget.panelSize }
+    /// The mock's 260 × 170 for two workspaces without warnings; otherwise
+    /// the panel takes the height of its content, up to the host's limit
+    /// for the screen, and the rows scroll.
+    var fixedSize: NSSize? {
+        MainActor.assumeIsolated {
+            widget.workspaces.count <= 2 && widget.warnings.isEmpty ? WorkspaceWidget.panelSize : nil
+        }
+    }
+    private unowned let widget: WorkspaceWidget
     var drawsOwnHeader: Bool { false }
     var onViewReplaced: (() -> Void)?
     var onOpenedURL: (() -> Void)?
@@ -99,6 +128,7 @@ final class WorkspacePanelSource: WidgetPanelSource {
     var surfaceFrame: () -> NSRect = { .zero }
 
     init(widget: WorkspaceWidget) {
+        self.widget = widget
         widgetId = widget.id
         view = WorkspacePanelView(widget: widget)
     }
@@ -134,19 +164,44 @@ final class WorkspacePanelView: NSView, WidgetPanelContent {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private static let note = "Names and shortcuts can be changed in Settings → Workspaces."
+    /// How far the content is scrolled (points from the top).
+    private var offset: CGFloat = 0
+
+    private func notes(_ width: CGFloat) -> [(String, NSColor)] {
+        let (warnings, error) = MainActor.assumeIsolated { (widget.warnings, widget.switchError) }
+        var lines: [(String, NSColor)] = []
+        for w in warnings {
+            let color = w == error ? Theme.down : Theme.warn
+            lines += PanelDrawing.wrapped(w, width: width, font: Self.noteFont, maxLines: 8).map { ($0, color) }
+        }
+        lines += PanelDrawing.wrapped(Self.note, width: width, font: Self.noteFont, maxLines: 3).map { ($0, Theme.faint) }
+        return lines
+    }
+
+    private var contentHeight: CGFloat {
+        let rows = MainActor.assumeIsolated { CGFloat(widget.workspaces.count) } * Self.rowH
+        return rows + 8 + CGFloat(notes(bounds.width).count) * 14
+    }
 
     func preferredHeight(width: CGFloat) -> CGFloat {
-        let notes = PanelDrawing.wrapped(Self.note, width: width, font: Self.noteFont, maxLines: 3).count
-        return MainActor.assumeIsolated { CGFloat(widget.workspaces.count) } * Self.rowH + 8 + CGFloat(notes) * 14
+        let rows = MainActor.assumeIsolated { CGFloat(widget.workspaces.count) } * Self.rowH
+        return rows + 8 + CGFloat(notes(width).count) * 14
     }
 
     func surroundingClicked() {}
     func handleCancel() -> Bool { false }
 
+    override func scrollWheel(with event: NSEvent) {
+        let maxOffset = max(0, contentHeight - bounds.height)
+        offset = min(max(0, offset - event.scrollingDeltaY), maxOffset)
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let (list, active) = MainActor.assumeIsolated { (widget.workspaces, widget.activeId) }
         let w = bounds.width
-        var y: CGFloat = 0
+        offset = min(offset, max(0, contentHeight - bounds.height))
+        var y: CGFloat = -offset
         rows = []
         for (i, ws) in list.enumerated() {
             let rect = NSRect(x: 0, y: y, width: w, height: Self.rowH)
@@ -178,8 +233,8 @@ final class WorkspacePanelView: NSView, WidgetPanelContent {
             y += Self.rowH
         }
         y += 8
-        for line in PanelDrawing.wrapped(Self.note, width: w, font: Self.noteFont, maxLines: 3) {
-            PanelDrawing.text(line, NSPoint(x: 0, y: y), Self.noteFont, Theme.faint)
+        for (line, color) in notes(w) {
+            PanelDrawing.text(line, NSPoint(x: 0, y: y), Self.noteFont, color)
             y += 14
         }
     }

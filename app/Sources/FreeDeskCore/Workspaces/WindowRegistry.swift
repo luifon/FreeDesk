@@ -18,10 +18,18 @@ public struct WindowScan: Sendable {
     public var runningApps: [Int32: String]
     /// UUIDs of the connected displays.
     public var connectedDisplays: Set<String>
+    /// The usable frame of each connected display (global coordinates).
+    public var displayFrames: [String: CGRect]
+    /// Processes whose accessibility answer misses windows that are on
+    /// screen (`WindowCoverage`): their records stay as they are.
+    public var degradedPids: Set<Int32>
     public var now: Date
 
     public init(observed: [ObservedWindow], aliveWindowIds: Set<UInt32>? = nil, unresponsivePids: Set<Int32> = [],
-                runningApps: [Int32: String]? = nil, connectedDisplays: Set<String>, now: Date) {
+                runningApps: [Int32: String]? = nil, connectedDisplays: Set<String>, displayFrames: [String: CGRect] = [:],
+                degradedPids: Set<Int32> = [], now: Date) {
+        self.displayFrames = displayFrames
+        self.degradedPids = degradedPids
         self.observed = observed
         self.aliveWindowIds = aliveWindowIds ?? Set(observed.map(\.windowId))
         self.unresponsivePids = unresponsivePids
@@ -69,8 +77,8 @@ public struct ReconcileResult: Equatable, Sendable {
     /// minimized window; some apps restore a window themselves): minimize
     /// them again; they keep their workspace.
     public var reminimize: [WindowKey] = []
-    /// Windows that the last switch un-minimized and that are still
-    /// minimized (the app answered late or not at all): un-minimize again.
+    /// Windows whose goal is "visible" and that are still minimized (the app
+    /// answered late, refused, or was not reachable): un-minimize again.
     public var retryRestore: [WindowKey] = []
     /// Records whose window is gone in this scan.
     public var gone: Int = 0
@@ -105,9 +113,12 @@ public enum WindowRegistry {
     public static let maxGoneRecords = 400
 
     public struct Options: Sendable {
-        /// The first scan after FreeDesk started: windows without a record
-        /// were open before FreeDesk and are not moved.
-        public var firstScan: Bool
+        /// Which scan this is: the first one of a first use (no
+        /// `windows.json`: windows are recorded where they are), the first
+        /// one after a FreeDesk restart (the saved layout is applied to the
+        /// active workspace's windows), or any later one.
+        public var startup: Startup
+        public var firstScan: Bool { startup != .running }
         /// False while a switch runs or is unfinished: a window of another
         /// workspace that is still on screen is then expected, not
         /// un-minimized by the operator.
@@ -122,20 +133,21 @@ public enum WindowRegistry {
         /// every minimized window, so on-screen windows of other workspaces
         /// are minimized again instead of joining the active workspace.
         public var dockRestarted: Bool
-        /// Windows that the last switch un-minimized. While one of them is
-        /// still minimized, it is not taken as minimized by the operator.
-        public var expectRestored: Set<WindowKey>
 
-        public init(firstScan: Bool = false, allowAdoption: Bool = true, refusedMinimize: Set<UInt32> = [],
-                    layouts: SavedLayouts = SavedLayouts(), dockRestarted: Bool = false,
-                    expectRestored: Set<WindowKey> = []) {
-            self.expectRestored = expectRestored
-            self.firstScan = firstScan
+        public init(firstScan: Bool = false, startup: Startup? = nil, allowAdoption: Bool = true,
+                    refusedMinimize: Set<UInt32> = [], layouts: SavedLayouts = SavedLayouts(), dockRestarted: Bool = false) {
+            self.startup = startup ?? (firstScan ? .firstUse : .running)
             self.allowAdoption = allowAdoption
             self.refusedMinimize = refusedMinimize
             self.layouts = layouts
             self.dockRestarted = dockRestarted
         }
+    }
+
+    public enum Startup: Equatable, Sendable {
+        case running
+        case firstUse
+        case restart
     }
 
     public static func reconcile(_ state: inout WorkspaceState, scan: WindowScan, options: Options) -> ReconcileResult {
@@ -169,27 +181,54 @@ public enum WindowRegistry {
                 // A full-screen window has its own Space; its frame is not
                 // a position to restore.
             } else if r.workspace == active {
+                let key = WindowKey(pid: w.pid, windowId: w.windowId)
                 if !w.isMinimized {
                     r.minimized = false
                     r.shownSinceActive = true
-                } else if options.expectRestored.contains(WindowKey(pid: w.pid, windowId: w.windowId)) {
-                    result.retryRestore.append(WindowKey(pid: w.pid, windowId: w.windowId))
+                    if r.goal == .visible { r.goal = nil }
+                    if options.startup == .restart, let saved = layoutFrame(for: w, workspace: active, state: state,
+                                                                           options: options, scan: scan),
+                       !sameFrame(saved.frame, w.frame) {
+                        // After a FreeDesk restart the saved layout is the
+                        // target of the active workspace's windows.
+                        r.frame = saved.frame
+                        r.display = saved.display
+                        r.displayFrame = scan.displayFrames[saved.display]
+                        result.placements.append(WindowPlacement(windowId: w.windowId, pid: w.pid, workspace: active,
+                                                                 arrival: .found, frame: saved.frame, minimize: false))
+                    } else {
+                        follow(&r, w, scan: scan)
+                    }
+                } else if r.goal == .visible {
+                    // A switch wants it on screen and it is not yet: not the
+                    // operator's minimize.
+                    result.retryRestore.append(key)
                 } else if r.shownSinceActive == true {
                     // It was on screen in this workspace and is minimized
                     // now: the operator minimized it.
                     r.minimized = true
                 }
-                if !w.isMinimized { follow(&r, w, connected: scan.connectedDisplays) }
-            } else if !w.isMinimized && options.dockRestarted {
+                if r.goal == .minimized { r.goal = nil }
+            } else if w.isMinimized {
+                if r.goal == .minimized { r.goal = nil }
+                if r.goal == .visible { r.goal = nil }
+            } else if r.goal == .minimized {
+                // The last switch minimized it, or tried to; it is on screen
+                // again or still. It keeps its workspace whatever has focus.
+                if !options.refusedMinimize.contains(w.windowId) {
+                    result.reminimize.append(WindowKey(pid: w.pid, windowId: w.windowId))
+                }
+            } else if options.dockRestarted {
                 // Tried again on every scan of the period, also when an
                 // earlier minimize failed during the restore animation.
                 result.reminimize.append(WindowKey(pid: w.pid, windowId: w.windowId))
-            } else if !w.isMinimized && options.allowAdoption && !options.refusedMinimize.contains(w.windowId) {
+            } else if options.allowAdoption && !options.refusedMinimize.contains(w.windowId) {
                 if w.isFocused {
                     result.adopted.append((w.windowId, w.pid, r.workspace))
                     r.workspace = active
                     r.minimized = false
-                    follow(&r, w, connected: scan.connectedDisplays)
+                    r.shownSinceActive = true
+                    follow(&r, w, scan: scan)
                 } else {
                     result.reminimize.append(WindowKey(pid: w.pid, windowId: w.windowId))
                 }
@@ -201,7 +240,7 @@ public enum WindowRegistry {
         for i in state.records.indices where state.records[i].goneSince == nil && !seenRecords.contains(i) {
             let r = state.records[i]
             if scan.aliveWindowIds.contains(r.windowId) && scan.runningApps[r.pid] == r.app { continue }
-            if scan.unresponsivePids.contains(r.pid) { continue }
+            if scan.unresponsivePids.contains(r.pid) || scan.degradedPids.contains(r.pid) { continue }
             state.records[i].goneSince = now
             result.gone += 1
         }
@@ -224,11 +263,13 @@ public enum WindowRegistry {
             // The saved layout is the target after a restart; the record's
             // own frame otherwise.
             var target: CGRect?
-            if let saved = layoutFrame(for: w, workspace: r.workspace, state: state, options: options,
-                                       connected: scan.connectedDisplays) {
+            if let saved = layoutFrame(for: w, workspace: r.workspace, state: state, options: options, scan: scan) {
                 target = saved.frame
                 r.frame = saved.frame
                 r.display = saved.display
+                r.displayFrame = scan.displayFrames[saved.display]
+            } else if let d = r.display, let current = scan.displayFrames[d] {
+                target = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
             } else if let d = r.display, scan.connectedDisplays.contains(d) {
                 target = r.frame
             }
@@ -252,13 +293,17 @@ public enum WindowRegistry {
                                  minimized: w.isMinimized, zIndex: w.zIndex, creationRank: rank[w.windowId] ?? 0,
                                  firstSeen: now, lastSeen: now)
             r.shownSinceActive = !w.isMinimized
+            r.displayFrame = w.display.flatMap { scan.displayFrames[$0] }
             var frame: CGRect?
-            if !options.firstScan, !w.isMinimized, !w.isFullScreen,
-               let saved = layoutFrame(for: w, workspace: active, state: state, options: options,
-                                       connected: scan.connectedDisplays) {
+            // First use: windows stay where they are. After a restart or
+            // later: a saved-layout entry places the window.
+            if options.startup != .firstUse, !w.isMinimized, !w.isFullScreen,
+               let saved = layoutFrame(for: w, workspace: active, state: state, options: options, scan: scan),
+               !sameFrame(saved.frame, w.frame) {
                 frame = saved.frame
                 r.frame = saved.frame
                 r.display = saved.display
+                r.displayFrame = scan.displayFrames[saved.display]
             }
             state.records.append(r)
             result.placements.append(WindowPlacement(windowId: w.windowId, pid: w.pid, workspace: active,
@@ -278,7 +323,8 @@ public enum WindowRegistry {
     /// record keeps its target while the window is still where macOS put it
     /// (`DisplayReturn` moves it back); once the window is elsewhere, the
     /// record follows it again.
-    static func follow(_ r: inout WindowRecord, _ w: ObservedWindow, connected: Set<String>) {
+    static func follow(_ r: inout WindowRecord, _ w: ObservedWindow, scan: WindowScan) {
+        let connected = scan.connectedDisplays
         if let d = r.display, !connected.contains(d) {
             r.displacedFrame = w.frame
         } else if let displaced = r.displacedFrame, WindowMatcher.near(displaced, w.frame) {
@@ -286,6 +332,7 @@ public enum WindowRegistry {
         } else {
             r.frame = w.frame
             r.display = w.display
+            r.displayFrame = w.display.flatMap { scan.displayFrames[$0] } ?? r.displayFrame
             r.displacedFrame = nil
         }
         r.zIndex = w.zIndex
@@ -300,7 +347,8 @@ public enum WindowRegistry {
     /// A saved-layout frame for a window that a scan just recorded, or `nil`
     /// when the layout has no free entry for its app on a connected display.
     static func layoutFrame(for w: ObservedWindow, workspace: String, state: WorkspaceState, options: Options,
-                            connected: Set<String>) -> (frame: CGRect, display: String)? {
+                            scan: WindowScan) -> (frame: CGRect, display: String)? {
+        let connected = scan.connectedDisplays
         guard let layout = options.layouts.layout(for: workspace) else { return nil }
         let others = state.records.filter {
             $0.isAlive && $0.workspace == workspace && $0.app == w.app && !($0.windowId == w.windowId && $0.pid == w.pid)
@@ -309,7 +357,8 @@ public enum WindowRegistry {
         guard let i = SavedLayoutMatcher.entry(app: w.app, title: w.title, document: w.document, layout: layout,
                                                connected: connected, taken: taken) else { return nil }
         let s = layout.windows[i]
-        return (s.frame.rect, s.display)
+        guard let current = scan.displayFrames[s.display] else { return (s.frame.rect, s.display) }
+        return (ScreenPlacement.place(s.frame.rect, recordedDisplay: s.displayFrame?.rect, current: current), s.display)
     }
 
     /// Removes gone records older than `goneRecordLifetime` and keeps at
@@ -336,7 +385,9 @@ public enum WindowRegistry {
         guard let i = state.records.firstIndex(where: { $0.isAlive && $0.windowId == windowId && $0.pid == pid }),
               state.records[i].workspace != workspace else { return false }
         state.records[i].workspace = workspace
-        return workspace != state.active && !state.records[i].minimized
+        let minimize = workspace != state.active && !state.records[i].minimized
+        state.records[i].goal = minimize ? .minimized : nil
+        return minimize
     }
 
     /// Workspaces were removed from the configuration: their windows join

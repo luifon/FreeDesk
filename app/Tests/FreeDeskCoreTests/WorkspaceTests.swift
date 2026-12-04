@@ -10,6 +10,14 @@ final class WorkspaceTests: XCTestCase {
     private let left = "22222222-2222-2222-2222-222222222222"
     private let wide = "44444444-4444-4444-4444-444444444444"
     private lazy var displays: Set<String> = [builtIn, left, wide]
+    /// Usable display frames (global coordinates): built-in at the origin,
+    /// a 1920 display at its left, the ultrawide at its right.
+    private lazy var frames: [String: CGRect] = [
+        builtIn: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        left: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        wide: CGRect(x: 1512, y: 0, width: 2560, height: 1080),
+    ]
+    private func frames(_ ids: Set<String>) -> [String: CGRect] { frames.filter { ids.contains($0.key) } }
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func w(_ id: UInt32, pid: Int32 = 100, app: String = "com.example.browser", title: String? = nil,
@@ -22,7 +30,8 @@ final class WorkspaceTests: XCTestCase {
     private func scan(_ windows: [ObservedWindow], at time: Date? = nil, displays: Set<String>? = nil,
                       running: [Int32: String]? = nil, alive: Set<UInt32>? = nil) -> WindowScan {
         WindowScan(observed: windows, aliveWindowIds: alive, runningApps: running,
-                   connectedDisplays: displays ?? self.displays, now: time ?? t0)
+                   connectedDisplays: displays ?? self.displays, displayFrames: frames(displays ?? self.displays),
+                   now: time ?? t0)
     }
 
     private func state(active: String = "work") -> WorkspaceState { WorkspaceState(active: active) }
@@ -82,26 +91,25 @@ final class WorkspaceTests: XCTestCase {
     }
 
     func testRestoreThatHasNotHappenedIsNotTakenAsMinimizedByHand() {
-        var s = state()
-        _ = WindowRegistry.reconcile(&s, scan: scan([w(1)]), options: .init(firstScan: true))
+        var s = state(active: "personal")
+        s.records.append(WindowRecord(windowId: 1, pid: 100, app: "com.example.browser", workspace: "work",
+                                      frame: CGRect(x: 0, y: 30, width: 800, height: 600), display: builtIn,
+                                      firstSeen: t0, lastSeen: t0))
         let key = WindowKey(pid: 100, windowId: 1)
-        var r = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init(expectRestored: [key]))
-        XCTAssertEqual(r.retryRestore, [key])
-        XCTAssertFalse(s.records[0].minimized)
-        r = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init())
-        XCTAssertEqual(r.retryRestore, [])
-        XCTAssertTrue(s.records[0].minimized, "it was on screen in this workspace, then minimized: by the operator")
-
-        // After a switch to its workspace, a window that has not come back
-        // yet keeps its state.
-        s.records[0].minimized = false
-        s.active = "personal"
         _ = SwitchPlanner.begin(&s, to: "work", now: t0)
-        _ = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init())
-        XCTAssertFalse(s.records[0].minimized, "not seen on screen since the switch")
+        XCTAssertEqual(s.records[0].goal, .visible)
+        // The restore did not happen (slow app): retried, not taken as the
+        // operator's minimize, on every scan until it is on screen.
+        for _ in 0..<3 {
+            let r = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init())
+            XCTAssertEqual(r.retryRestore, [key])
+            XCTAssertFalse(s.records[0].minimized)
+        }
         _ = WindowRegistry.reconcile(&s, scan: scan([w(1)]), options: .init())
-        _ = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init())
-        XCTAssertTrue(s.records[0].minimized)
+        XCTAssertNil(s.records[0].goal, "seen on screen: the goal is met")
+        let r = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true)]), options: .init())
+        XCTAssertEqual(r.retryRestore, [])
+        XCTAssertTrue(s.records[0].minimized, "on screen in this workspace, then minimized: by the operator")
     }
 
     func testOperatorUnminimizedWindowOfOtherWorkspaceJoinsTheActiveOne() {
@@ -229,8 +237,10 @@ final class WorkspaceTests: XCTestCase {
     func testRunningProcessWindowIsMatchedOnlyByTitleAndOnlyForTenMinutes() {
         let records = [gone(1, ws: "personal", title: nil, goneAt: t0)]
         let running: [Int32: String] = [100: "com.example.browser"]
-        // Same process, no title or document: a new window, not the closed one.
-        XCTAssertEqual(WindowMatcher.match(new: [w(2)], records: records, runningApps: running, now: t0), [])
+        // Same process, no title or document, another frame: a new window,
+        // not the closed one.
+        XCTAssertEqual(WindowMatcher.match(new: [w(2, frame: CGRect(x: 600, y: 400, width: 500, height: 300))],
+                                           records: records, runningApps: running, now: t0), [])
         let titled = [gone(1, ws: "personal", title: "Notes", goneAt: t0)]
         XCTAssertEqual(WindowMatcher.match(new: [w(2, title: "Notes")], records: titled, runningApps: running,
                                            now: t0.addingTimeInterval(60)).map(\.reason), [.title])
@@ -280,11 +290,11 @@ final class WorkspaceTests: XCTestCase {
         s.records = [gone(1, ws: "work", title: "Board", frame: CGRect(x: 0, y: 30, width: 900, height: 700))]
         let saved = CGRect(x: 100, y: 130, width: 1000, height: 800)
         let layouts = SavedLayouts(workspaces: [WorkspaceLayout(workspace: "work", savedAt: "", windows: [
-            SavedWindow(app: "com.example.browser", title: "Board", display: left, frame: .init(saved)),
+            SavedWindow(app: "com.example.browser", title: "Board", display: builtIn, frame: .init(saved)),
         ])])
         let r = WindowRegistry.reconcile(&s, scan: scan([w(50, pid: 500, title: "Board")]), options: .init(layouts: layouts))
         XCTAssertEqual(r.placements.first?.frame, saved)
-        XCTAssertEqual(s.record(windowId: 50, pid: 500)?.display, left)
+        XCTAssertEqual(s.record(windowId: 50, pid: 500)?.display, builtIn)
     }
 
     // MARK: Switch planner
@@ -323,7 +333,7 @@ final class WorkspaceTests: XCTestCase {
     func testSwitchMinimizesLeavingAndRestoresTargetBackToFront() {
         let (s, observed) = sample()
         let plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: observed,
-                                      connectedDisplays: displays, layouts: SavedLayouts())
+                                      displays: frames, layouts: SavedLayouts())
         XCTAssertEqual(Set(plan.minimize), [WindowKey(pid: 10, windowId: 1), WindowKey(pid: 11, windowId: 2)],
                        "every on-screen Work window, on every display; the operator-minimized one is already minimized")
         XCTAssertEqual(plan.restore.map(\.window.windowId), [4, 5], "back (z 1) to front (z 0)")
@@ -346,7 +356,7 @@ final class WorkspaceTests: XCTestCase {
         observed[3].isMinimized = false
         observed[4].isMinimized = false
         let plan = SwitchPlanner.plan(state: s, from: "personal", to: "work", observed: observed,
-                                      connectedDisplays: displays, layouts: SavedLayouts())
+                                      displays: frames, layouts: SavedLayouts())
         XCTAssertEqual(Set(plan.minimize.map(\.windowId)), [4, 5])
         XCTAssertEqual(plan.restore.map(\.window.windowId), [1, 2], "window 3 stays minimized")
         XCTAssertEqual(plan.restore[1].frame, CGRect(x: -1920, y: 0, width: 1920, height: 1050))
@@ -359,7 +369,7 @@ final class WorkspaceTests: XCTestCase {
         let (s, observed) = sample()
         let noWide: Set<String> = [builtIn, left]
         var plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: observed,
-                                      connectedDisplays: noWide, layouts: SavedLayouts())
+                                      displays: frames(noWide), layouts: SavedLayouts())
         let four = plan.restore.first { $0.window.windowId == 4 }
         XCTAssertEqual(four?.source, .noTarget)
         XCTAssertNil(four?.frame)
@@ -370,7 +380,7 @@ final class WorkspaceTests: XCTestCase {
             SavedWindow(app: "com.example.browser", display: left, frame: .init(x: -1900, y: 0, width: 1800, height: 1000)),
         ])])
         plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: observed,
-                                  connectedDisplays: noWide, layouts: layouts)
+                                  displays: frames(noWide), layouts: layouts)
         let placed = plan.restore.first { $0.window.windowId == 4 }
         XCTAssertEqual(placed?.source, .savedLayout)
         XCTAssertEqual(placed?.frame, CGRect(x: -1900, y: 0, width: 1800, height: 1000), "the entry on a connected display")
@@ -382,7 +392,7 @@ final class WorkspaceTests: XCTestCase {
         observed.remove(at: 4)                      // Personal chat on another Space
         s.records[4].zIndex = 0
         let plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: observed,
-                                      connectedDisplays: displays, layouts: SavedLayouts())
+                                      displays: frames, layouts: SavedLayouts())
         XCTAssertEqual(plan.minimize.map(\.windowId), [1])
         XCTAssertEqual(plan.restore.map(\.window.windowId), [4])
         XCTAssertEqual(plan.unreachable, 1)
@@ -409,7 +419,7 @@ final class WorkspaceTests: XCTestCase {
             let from = s.active, to = from == "work" ? "personal" : "work"
             _ = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init(allowAdoption: false))
             let plan = SwitchPlanner.plan(state: s, from: from, to: to, observed: observed,
-                                          connectedDisplays: displays, layouts: SavedLayouts())
+                                          displays: frames, layouts: SavedLayouts())
             _ = SwitchPlanner.begin(&s, to: to, now: t0.addingTimeInterval(Double(n)))
             for ref in plan.minimize {
                 let i = observed.firstIndex { $0.windowId == ref.windowId }!
@@ -449,19 +459,19 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(s.records[0].frame, CGRect(x: 1600, y: 10, width: 1000, height: 800), "the target is kept")
         XCTAssertEqual(s.records[0].display, wide)
         XCTAssertEqual(s.records[0].displacedFrame, displaced)
-        XCTAssertEqual(DisplayReturn.plan(state: s, observed: [w(1, frame: displaced)], connected: [builtIn, left]), [],
+        XCTAssertEqual(DisplayReturn.plan(state: s, observed: [w(1, frame: displaced)], displays: frames([builtIn, left])), [],
                        "the display is still away")
         // The ultrawide returns; the window is still where macOS put it.
         _ = WindowRegistry.reconcile(&s, scan: scan([w(1, frame: displaced, display: builtIn)]), options: .init())
         XCTAssertEqual(s.records[0].frame, CGRect(x: 1600, y: 10, width: 1000, height: 800), "the target survives the scan")
-        let back = DisplayReturn.plan(state: s, observed: [w(1, frame: displaced, display: builtIn)], connected: displays)
+        let back = DisplayReturn.plan(state: s, observed: [w(1, frame: displaced, display: builtIn)], displays: frames)
         XCTAssertEqual(back.map(\.frame), [CGRect(x: 1600, y: 10, width: 1000, height: 800)])
         // After the move the record follows the window again.
         _ = WindowRegistry.reconcile(&s, scan: scan([w(1, frame: CGRect(x: 1600, y: 10, width: 1000, height: 800), display: wide)]),
                                      options: .init())
         XCTAssertNil(s.records[0].displacedFrame)
         XCTAssertEqual(DisplayReturn.plan(state: s, observed: [w(1, frame: CGRect(x: 1600, y: 10, width: 1000, height: 800), display: wide)],
-                                          connected: displays), [])
+                                          displays: frames), [])
     }
 
     // MARK: Saved layout
@@ -556,5 +566,188 @@ final class WorkspaceTests: XCTestCase {
                                         moveTargets: [(id: "personal", name: "Personal")])
         XCTAssertTrue(items.contains(.moveWindows(workspaceId: "personal", workspaceName: "Personal")))
         XCTAssertEqual(DockMenuItem.moveWindows(workspaceId: "personal", workspaceName: "Personal").title, "Move windows to Personal")
+    }
+
+    // MARK: Review fixes (P5 review, 2026-12-04)
+
+    func testCoverageFindsOnScreenWindowsMissingFromAccessibility() {
+        let onScreen: [(id: UInt32, bounds: CGRect)] = [
+            (1, CGRect(x: 0, y: 0, width: 800, height: 600)),
+            (2, CGRect(x: 0, y: 0, width: 800, height: 600)),
+            (3, CGRect(x: 0, y: 0, width: 20, height: 20)),      // helper window, not counted
+        ]
+        XCTAssertEqual(WindowCoverage.missing(accessibility: [1], onScreen: onScreen), [2])
+        XCTAssertEqual(WindowCoverage.missing(accessibility: [], onScreen: onScreen), [1, 2], "success with an empty list")
+        XCTAssertEqual(WindowCoverage.missing(accessibility: [1, 2], onScreen: onScreen), [])
+    }
+
+    func testRetryBackoffGrowsAndResets() {
+        var b = RetryBackoff<Int32>()
+        XCTAssertTrue(b.due(7, now: t0))
+        b.failed(7, now: t0)
+        XCTAssertFalse(b.due(7, now: t0.addingTimeInterval(1)))
+        XCTAssertTrue(b.due(7, now: t0.addingTimeInterval(2)))
+        var now = t0
+        for _ in 0..<10 { b.failed(7, now: now); now = now.addingTimeInterval(100) }
+        XCTAssertEqual(b.interval(7), RetryBackoff<Int32>.maximum)
+        b.succeeded(7)
+        XCTAssertTrue(b.due(7, now: now))
+        b.failed(8, now: now)
+        b.retain([7])
+        XCTAssertNil(b.interval(8))
+    }
+
+    func testDegradedAppKeepsRecordsAndStaysInTheDock() {
+        var s = state()
+        _ = WindowRegistry.reconcile(&s, scan: scan([w(1, pid: 300, app: "com.example.chat")]), options: .init(firstScan: true))
+        _ = WindowRegistry.move(&s, windowId: 1, pid: 300, to: "personal")
+        // Accessibility answers with an empty list; the window server still
+        // lists the window as alive.
+        var degraded = scan([], running: [300: "com.example.chat"], alive: [1])
+        degraded.degradedPids = [300]
+        var r = WindowRegistry.reconcile(&s, scan: degraded, options: .init())
+        XCTAssertEqual(r.gone, 0)
+        XCTAssertEqual(s.records[0].workspace, "personal", "membership unchanged")
+        XCTAssertTrue(s.records[0].isAlive)
+        // Even when the window server no longer lists the id (another Space),
+        // a degraded app's record is not closed.
+        degraded.aliveWindowIds = []
+        r = WindowRegistry.reconcile(&s, scan: degraded, options: .init())
+        XCTAssertEqual(r.gone, 0)
+        let app = DockAppEntry(id: "chat", kind: .app(bundleId: "com.example.chat"), label: "Chat", pids: [300], isPinned: false)
+        XCTAssertEqual(WorkspaceVisibility.hiddenDockEntries(apps: [app], state: s), ["chat"])
+        XCTAssertEqual(WorkspaceVisibility.hiddenDockEntries(apps: [app], state: s, degraded: [300]), [],
+                       "FreeDesk cannot see all its windows: not hidden")
+    }
+
+    func testUnreachableWindowKeepsItsGoalAcrossARestartAndIsNotAdopted() throws {
+        var (s, observed) = sample()
+        // Chrome (pid 11) does not answer during Work → Personal.
+        let reachable = observed.filter { $0.pid != 11 }
+        let plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: reachable,
+                                      displays: frames, layouts: SavedLayouts())
+        XCTAssertEqual(Set(plan.unreachableWindows), [WindowKey(pid: 11, windowId: 2), WindowKey(pid: 11, windowId: 4)])
+        _ = SwitchPlanner.begin(&s, to: "personal", now: t0)
+        XCTAssertEqual(s.records.first { $0.windowId == 2 }?.goal, .minimized)
+        XCTAssertEqual(s.records.first { $0.windowId == 4 }?.goal, .visible)
+
+        // FreeDesk restarts: the goals are in windows.json.
+        s = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(s))
+        XCTAssertEqual(s.records.first { $0.windowId == 2 }?.goal, .minimized)
+
+        // Chrome answers again; its Work window is on screen and focused.
+        observed[1].isFocused = true
+        let r = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init())
+        XCTAssertEqual(r.adopted.count, 0, "a window with an open minimize goal is never adopted")
+        XCTAssertTrue(r.reminimize.contains(WindowKey(pid: 11, windowId: 2)))
+        XCTAssertTrue(r.retryRestore.contains(WindowKey(pid: 11, windowId: 4)), "the Personal window is still minimized")
+        XCTAssertEqual(s.records.first { $0.windowId == 2 }?.workspace, "work")
+
+        // The next scan sees both goals met.
+        observed[1].isMinimized = true
+        observed[3].isMinimized = false
+        _ = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init())
+        XCTAssertNil(s.records.first { $0.windowId == 2 }?.goal)
+        XCTAssertNil(s.records.first { $0.windowId == 4 }?.goal)
+    }
+
+    func testMoveSetsTheGoal() {
+        var s = state()
+        _ = WindowRegistry.reconcile(&s, scan: scan([w(1)]), options: .init(firstScan: true))
+        XCTAssertTrue(WindowRegistry.move(&s, windowId: 1, pid: 100, to: "personal"))
+        XCTAssertEqual(s.records[0].goal, .minimized)
+        XCTAssertFalse(WindowRegistry.move(&s, windowId: 1, pid: 100, to: "work"))
+        XCTAssertNil(s.records[0].goal)
+    }
+
+    func testDisplayConnectedInAnotherPlaceMovesTheFrameWithIt() {
+        // The ultrawide was at the right of the built-in display; it comes
+        // back at the left (same UUID, new origin).
+        let oldWide = CGRect(x: 1512, y: 0, width: 2560, height: 1080)
+        let newWide = CGRect(x: -2560, y: 0, width: 2560, height: 1080)
+        let recorded = CGRect(x: 1600, y: 10, width: 1000, height: 800)
+        XCTAssertEqual(ScreenPlacement.place(recorded, recordedDisplay: oldWide, current: newWide),
+                       CGRect(x: -2472, y: 10, width: 1000, height: 800))
+        // An older record without the display frame, far from the display:
+        // centered on it instead of being sent off-screen.
+        let legacy = ScreenPlacement.place(recorded, recordedDisplay: nil, current: newWide)
+        XCTAssertEqual(legacy, CGRect(x: -1780, y: 140, width: 1000, height: 800))
+        XCTAssertTrue(newWide.contains(legacy))
+        // Larger than the display: limited to it.
+        XCTAssertEqual(ScreenPlacement.clamp(CGRect(x: 100, y: -50, width: 3000, height: 2000), to: newWide), newWide)
+        // A fixed-size window wider than wanted stays inside the display.
+        XCTAssertEqual(ScreenPlacement.origin(for: CGPoint(x: -400, y: 900), actualSize: CGSize(width: 600, height: 400),
+                                              display: newWide), CGPoint(x: -600, y: 680))
+
+        // The planner uses it.
+        var s = state(active: "personal")
+        s.records = [WindowRecord(windowId: 9, pid: 5, app: "a", workspace: "work", frame: recorded, display: wide,
+                                  firstSeen: t0, lastSeen: t0)]
+        s.records[0].displayFrame = oldWide
+        var moved = frames
+        moved[wide] = newWide
+        let plan = SwitchPlanner.plan(state: s, from: "personal", to: "work",
+                                      observed: [w(9, pid: 5, app: "a", frame: CGRect(x: 0, y: 0, width: 10, height: 10), min: true)],
+                                      displays: moved, layouts: SavedLayouts())
+        XCTAssertEqual(plan.restore.first?.frame, CGRect(x: -2472, y: 10, width: 1000, height: 800))
+        XCTAssertEqual(plan.restore.first?.display, newWide)
+    }
+
+    func testRestartAppliesTheSavedLayoutButFirstUseDoesNot() {
+        let saved = CGRect(x: 100, y: 130, width: 1000, height: 700)
+        let layouts = SavedLayouts(workspaces: [WorkspaceLayout(workspace: "work", savedAt: "", windows: [
+            SavedWindow(app: "com.example.mail", title: "Inbox", display: builtIn, frame: .init(saved)),
+            SavedWindow(app: "com.example.browser", display: left, frame: .init(x: -1800, y: 40, width: 1200, height: 900)),
+        ])])
+        let mail = w(1, pid: 10, app: "com.example.mail", title: "Inbox", frame: CGRect(x: 300, y: 200, width: 900, height: 600))
+        let browser = w(2, pid: 11, frame: CGRect(x: 0, y: 30, width: 800, height: 600))
+
+        // First use: windows stay where they are.
+        var first = state()
+        var r = WindowRegistry.reconcile(&first, scan: scan([mail, browser]), options: .init(startup: .firstUse, layouts: layouts))
+        XCTAssertEqual(r.placements.compactMap(\.frame), [])
+
+        // Restart: Mail has a record at another place; the browser window has
+        // no record. Both go to their saved entries.
+        var s = state()
+        s.records = [WindowRecord(windowId: 1, pid: 10, app: "com.example.mail", title: "Inbox", workspace: "work",
+                                  frame: CGRect(x: 300, y: 200, width: 900, height: 600), display: builtIn,
+                                  firstSeen: t0, lastSeen: t0)]
+        r = WindowRegistry.reconcile(&s, scan: scan([mail, browser]), options: .init(startup: .restart, layouts: layouts))
+        let byId = Dictionary(uniqueKeysWithValues: r.placements.map { ($0.windowId, $0.frame) })
+        XCTAssertEqual(byId[1] ?? nil, saved)
+        XCTAssertEqual(byId[2] ?? nil, CGRect(x: -1800, y: 40, width: 1200, height: 900))
+        XCTAssertEqual(s.record(windowId: 1, pid: 10)?.frame, saved)
+    }
+
+    func testIdenticalTitlesRecreatedInReverseOrderAreMatchedByFrame() {
+        let records = [
+            gone(1, ws: "work", title: "New Tab", frame: CGRect(x: -1900, y: 30, width: 1200, height: 900), rank: 0, display: left),
+            gone(2, ws: "personal", title: "New Tab", frame: CGRect(x: 1600, y: 30, width: 1400, height: 900), rank: 1, display: wide),
+        ]
+        // The restarted app opens the ultrawide window first.
+        let new = [w(31, pid: 300, title: "New Tab", frame: CGRect(x: 1602, y: 32, width: 1400, height: 900)),
+                   w(32, pid: 300, title: "New Tab", frame: CGRect(x: -1898, y: 30, width: 1200, height: 900))]
+        let m = WindowMatcher.match(new: new, records: records, runningApps: [300: "com.example.browser"], now: t0)
+        let ws = Dictionary(uniqueKeysWithValues: m.map { (new[$0.window].windowId, records[$0.record].workspace) })
+        XCTAssertEqual(ws[31], "personal")
+        XCTAssertEqual(ws[32], "work")
+    }
+
+    func testRunningAppReopeningAWindowIsMatchedByFrame() {
+        let records = [gone(1, ws: "personal", title: nil, frame: CGRect(x: 300, y: 300, width: 640, height: 480), goneAt: t0)]
+        let m = WindowMatcher.match(new: [w(5, frame: CGRect(x: 302, y: 298, width: 640, height: 480))], records: records,
+                                    runningApps: [100: "com.example.browser"], now: t0.addingTimeInterval(30))
+        XCTAssertEqual(m.map(\.reason), [.frame])
+    }
+
+    func testSavedLayoutDisplayFrameRoundTrip() {
+        let layouts = SavedLayouts(workspaces: [WorkspaceLayout(workspace: "work", savedAt: "2026-12-04T09:00:00Z", windows: [
+            SavedWindow(app: "a", display: builtIn, frame: .init(x: 1, y: 2, width: 3, height: 4),
+                        displayFrame: .init(x: 0, y: 0, width: 1512, height: 982)),
+        ])])
+        let sink = IssueSink()
+        XCTAssertEqual(SavedLayouts.read(layouts.json(), sink: sink), layouts)
+        XCTAssertEqual(sink.issues, [])
     }
 }

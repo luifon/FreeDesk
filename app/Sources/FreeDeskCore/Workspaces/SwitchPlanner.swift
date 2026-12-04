@@ -24,12 +24,17 @@ public struct SwitchPlan: Equatable, Sendable {
         /// The frame to set; `nil` leaves position and size.
         public var frame: CGRect?
         public var source: FrameSource
+        /// The usable frame of the display the window goes to. An app that
+        /// keeps another size gets its position corrected with its actual
+        /// size inside this frame.
+        public var display: CGRect?
 
-        public init(window: WindowKey, unminimize: Bool, frame: CGRect?, source: FrameSource) {
+        public init(window: WindowKey, unminimize: Bool, frame: CGRect?, source: FrameSource, display: CGRect? = nil) {
             self.window = window
             self.unminimize = unminimize
             self.frame = frame
             self.source = source
+            self.display = display
         }
     }
 
@@ -46,6 +51,9 @@ public struct SwitchPlan: Equatable, Sendable {
     /// another macOS Space (Accessibility lists only the current Space) or
     /// in an app that does not answer.
     public var unreachable: Int
+    /// The windows behind `unreachable`. Their goals stay in the records
+    /// until a later scan reaches them.
+    public var unreachableWindows: [WindowKey] = []
 }
 
 /// Plans a workspace switch from the window records (plan part P5).
@@ -62,17 +70,20 @@ public struct SwitchPlan: Equatable, Sendable {
 /// - Windows that belong to no workspace (FreeDesk's own, system windows,
 ///   apps hidden from the Dock) have no record and are not touched.
 public enum SwitchPlanner {
+    /// `displays`: the usable frame of each connected display, by UUID.
     public static func plan(state: WorkspaceState, from: String, to: String, observed: [ObservedWindow],
-                            connectedDisplays: Set<String>, layouts: SavedLayouts) -> SwitchPlan {
+                            displays: [String: CGRect], layouts: SavedLayouts) -> SwitchPlan {
+        let connectedDisplays = Set(displays.keys)
         var seen: [WindowKey: ObservedWindow] = [:]
         for w in observed { seen[WindowKey(pid: w.pid, windowId: w.windowId)] = w }
         var unreachable = 0
+        var unreachableWindows: [WindowKey] = []
 
         var minimize: [WindowKey] = []
         if from != to {
             for r in state.alive(in: from) {
                 let ref = WindowKey(pid: r.pid, windowId: r.windowId)
-                guard let w = seen[ref], w.app == r.app else { unreachable += 1; continue }
+                guard let w = seen[ref], w.app == r.app else { unreachable += 1; unreachableWindows.append(ref); continue }
                 if !w.isMinimized && !w.isFullScreen { minimize.append(ref) }
             }
         }
@@ -82,20 +93,27 @@ public enum SwitchPlanner {
         var steps: [(SwitchPlan.Restore, Int?)] = []
         for r in state.alive(in: to).sorted(by: { ($0.app, $0.creationRank) < ($1.app, $1.creationRank) }) {
             let ref = WindowKey(pid: r.pid, windowId: r.windowId)
-            guard let w = seen[ref], w.app == r.app else { unreachable += 1; continue }
+            guard let w = seen[ref], w.app == r.app else { unreachable += 1; unreachableWindows.append(ref); continue }
             if w.isFullScreen { continue }
             // The operator minimized it in this workspace: it stays so.
             if w.isMinimized && r.minimized { continue }
             var frame: CGRect?
+            var display: CGRect?
             var source = FrameSource.noTarget
-            if let d = r.display, connectedDisplays.contains(d) {
-                frame = r.frame
+            if let d = r.display, let current = displays[d] {
+                // The display may be connected in another place of the
+                // arrangement now: the frame moves with it and stays on it.
+                frame = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
+                display = current
                 source = .record
             } else if let layout,
                       let i = SavedLayoutMatcher.entry(app: r.app, title: r.title, document: r.document, layout: layout,
-                                                       connected: connectedDisplays, taken: taken) {
+                                                       connected: connectedDisplays, taken: taken),
+                      let current = displays[layout.windows[i].display] {
                 taken.insert(i)
-                frame = layout.windows[i].frame.rect
+                let entry = layout.windows[i]
+                frame = ScreenPlacement.place(entry.frame.rect, recordedDisplay: entry.displayFrame?.rect, current: current)
+                display = current
                 source = .savedLayout
             }
             // A minimized window comes back to the frame it had (measured on
@@ -107,7 +125,8 @@ public enum SwitchPlanner {
                 source = .unchanged
             }
             guard w.isMinimized || frame != nil else { continue }
-            steps.append((SwitchPlan.Restore(window: ref, unminimize: w.isMinimized, frame: frame, source: source), r.zIndex))
+            steps.append((SwitchPlan.Restore(window: ref, unminimize: w.isMinimized, frame: frame, source: source,
+                                             display: display), r.zIndex))
         }
         // Back to front: windows without a known order first, then from the
         // largest index (back) to 0 (front).
@@ -131,16 +150,28 @@ public enum SwitchPlanner {
             front = WindowKey(pid: r.pid, windowId: r.windowId)
         }
         return SwitchPlan(from: from, to: to, minimize: minimize, restore: steps.map(\.0), front: front,
-                          unreachable: unreachable)
+                          unreachable: unreachable, unreachableWindows: unreachableWindows)
     }
 
     /// Starts a switch in the state: the leaving workspace's records were
-    /// updated by the last scan; the target becomes active and the switch
-    /// is marked pending until `finish`.
+    /// updated by the last scan; the target becomes active, the switch is
+    /// marked pending until `finish`, and every live window of the two
+    /// workspaces gets its goal (leaving: minimized; target: on screen,
+    /// except the ones the operator minimized). A goal stays until a scan
+    /// sees the window in that state, also across a FreeDesk restart, so
+    /// windows that the switch could not reach are handled when they can be.
     public static func begin(_ state: inout WorkspaceState, to: String, now: Date) -> PendingSwitch {
-        let pending = PendingSwitch(from: state.active, to: to, startedAt: now)
+        let from = state.active
+        let pending = PendingSwitch(from: from, to: to, startedAt: now)
         state.active = to
-        for i in state.records.indices where state.records[i].workspace == to { state.records[i].shownSinceActive = false }
+        for i in state.records.indices where state.records[i].isAlive {
+            if state.records[i].workspace == to {
+                state.records[i].shownSinceActive = false
+                state.records[i].goal = state.records[i].minimized ? nil : .visible
+            } else if state.records[i].workspace == from && from != to {
+                state.records[i].goal = .minimized
+            }
+        }
         state.pendingSwitch = pending
         return pending
     }
@@ -159,15 +190,17 @@ public enum SwitchPlanner {
 /// that are still where macOS put them go back to their recorded frames; the
 /// other workspaces' windows go back at their next switch.
 public enum DisplayReturn {
-    public static func plan(state: WorkspaceState, observed: [ObservedWindow], connected: Set<String>) -> [SwitchPlan.Restore] {
+    public static func plan(state: WorkspaceState, observed: [ObservedWindow], displays: [String: CGRect]) -> [SwitchPlan.Restore] {
         var seen: [WindowKey: ObservedWindow] = [:]
         for w in observed { seen[WindowKey(pid: w.pid, windowId: w.windowId)] = w }
         var out: [SwitchPlan.Restore] = []
         for r in state.alive(in: state.active) {
-            guard let d = r.display, connected.contains(d), let displaced = r.displacedFrame else { continue }
+            guard let d = r.display, let current = displays[d], let displaced = r.displacedFrame else { continue }
             let ref = WindowKey(pid: r.pid, windowId: r.windowId)
             guard let w = seen[ref], !w.isMinimized, !w.isFullScreen, WindowMatcher.near(displaced, w.frame) else { continue }
-            out.append(SwitchPlan.Restore(window: ref, unminimize: false, frame: r.frame, source: .record))
+            out.append(SwitchPlan.Restore(window: ref, unminimize: false,
+                                          frame: ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current),
+                                          source: .record, display: current))
         }
         return out
     }
@@ -214,7 +247,7 @@ public enum SavedLayoutMatcher {
             .sorted { ($0.app, $0.creationRank) < ($1.app, $1.creationRank) }
             .map { r in
                 SavedWindow(app: r.app, title: r.title, document: r.document, display: r.display!,
-                            frame: SavedWindow.Frame(r.frame))
+                            frame: SavedWindow.Frame(r.frame), displayFrame: r.displayFrame.map(SavedWindow.Frame.init))
             }
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]

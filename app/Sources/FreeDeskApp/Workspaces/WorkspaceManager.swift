@@ -17,9 +17,9 @@ import FreeDeskCore
 /// - The switch is written to `windows.json` as pending before the first
 ///   window changes; a FreeDesk that stopped during a switch finishes it at
 ///   its next start.
-/// - Windows are scanned every 2 seconds, on app launch, quit and
-///   activation, and when an app creates or un-minimizes a window (an
-///   `AXObserver` per app). A scan keeps the records in step
+/// - Windows are scanned every 2 seconds and on app launch, quit and
+///   activation (no `AXObserver`: P5 registers nothing in other apps). A
+///   scan keeps the records in step
 ///   (`WindowRegistry`): a new window joins the active workspace and goes to
 ///   its saved-layout entry; a recreated window rejoins its workspace.
 /// - Accessibility calls to other apps run on one serial queue, never on the
@@ -60,7 +60,6 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private var timer: Timer?
     private var tokens: [NSObjectProtocol] = []
     private var subscriptions: Set<AnyCancellable> = []
-    private var observers: [pid_t: AXObserver] = [:]
     private var hotkeyProblems: [String] = []
     private var lastConfigWorkspaces: [Workspace] = []
     private var warnedNoAccessibility = false
@@ -75,16 +74,24 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     /// scan: an app that changes a window's frame after its restore gets it
     /// set back.
     private var verify: (targets: [WindowKey: CGRect], notBefore: Date, until: Date)?
-    /// Windows that the last switch un-minimized, with the number of tries;
-    /// a scan that still sees one minimized tries again (at most 3 times).
-    private var expectRestored: [WindowKey: Int] = [:]
+    /// Windows whose goal is not met yet are acted on again with a growing
+    /// interval (2 s … 60 s), so a slow or stuck app is not called on every
+    /// scan.
+    private var actionBackoff = RetryBackoff<WindowKey>()
+    /// The other discovery paths for an app with missing windows run with a
+    /// growing interval too.
+    private var discoveryBackoff = RetryBackoff<Int32>()
+    /// Apps whose accessibility answer misses on-screen windows.
+    private(set) var degradedPids = Set<Int32>()
+    /// Their names, for the workspace tile and panel.
+    private(set) var degradedApps: [String] = []
+    /// The last switch that did not start, for the panel.
+    private(set) var switchError: String?
+    /// `windows.json` existed at start: the first scan is a restart, not a
+    /// first use.
+    private var hadStateFile = false
     /// When each window was minimized again lately (loop guard).
     private var reminimized: [WindowKey: [Date]] = [:]
-    /// Tries of a switch that was pending at start. Right after a start the
-    /// apps can be slow (the macOS Dock restarts), so a try that could not
-    /// reach every window leaves the switch pending for the next scan.
-    private var resumeTries = 0
-    static let maxResumeTries = 5
     /// Seconds from the switch request to the end of its scan.
     private var lastScanSeconds: Double = 0
 
@@ -115,6 +122,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             switch WorkspaceStateStore.load(fileURL) {
             case .loaded(let s):
                 state = s
+                hadStateFile = true
                 let alive = s.records.filter(\.isAlive).count
                 freedeskLog("workspaces: windows.json read: active \(s.active), \(alive) window records")
             case .missing:
@@ -136,17 +144,13 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         let nc = NSWorkspace.shared.notificationCenter
         tokens.append(nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            MainActor.assumeIsolated {
-                if let pid { self?.observe(pid) }
-                self?.requestScan(after: 0.5)
-            }
+            _ = pid
+            MainActor.assumeIsolated { self?.requestScan(after: 0.5) }
         })
         tokens.append(nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            MainActor.assumeIsolated {
-                if let pid { self?.observers[pid] = nil }
-                self?.requestScan(after: 0.3)
-            }
+            _ = pid
+            MainActor.assumeIsolated { self?.requestScan(after: 0.3) }
         })
         tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.requestScan(after: 0.2) }
@@ -160,13 +164,10 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             }
         })
         tokens.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveNow() }
+            MainActor.assumeIsolated { _ = self?.saveNow() }
         })
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.requestScan(after: 0) }
-        }
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-            observe(app.processIdentifier)
         }
         requestScan(after: 0)
     }
@@ -210,32 +211,6 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         hotkeyProblems = problems
         for p in problems { freedeskLog("workspaces: hotkey: \(p)") }
         freedeskLog("workspaces: hotkeys \(registrations.map(\.hotkey.symbols).joined(separator: ", "))")
-    }
-
-    // MARK: observers
-
-    /// Scans soon after an app creates or un-minimizes a window, so a new
-    /// window gets its workspace and saved-layout frame without waiting for
-    /// the 2-second scan.
-    private func observe(_ pid: pid_t) {
-        guard !mock, pid != getpid(), observers[pid] == nil, AXIsProcessTrusted() else { return }
-        var observer: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, refcon in
-            guard let refcon else { return }
-            let manager = Unmanaged<WorkspaceManager>.fromOpaque(refcon).takeUnretainedValue()
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { manager.requestScan(after: 0.15) }
-            }
-        }
-        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, WindowScanner.messagingTimeout)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        for name in [kAXWindowCreatedNotification, kAXWindowDeminiaturizedNotification] {
-            AXObserverAddNotification(observer, app, name as CFString, refcon)
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        observers[pid] = observer
     }
 
     // MARK: scanning
@@ -300,8 +275,10 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         let processes = processes()
         let displays = WorkspaceDisplay.current()
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let now = Date()
+        let discover = Set(processes.keys.filter { discoveryBackoff.due($0, now: now) })
         queue.async {
-            let out = WindowScanner.scan(processes: processes, displays: displays, frontmost: frontmost)
+            let out = WindowScanner.scan(processes: processes, displays: displays, frontmost: frontmost, discover: discover)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { then(out) }
             }
@@ -331,28 +308,26 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         }
         elements = out.elements
         lastObserved = out.scan.observed
+        updateCoverage(out)
         let firstScan = !firstScanDone
         let options = WindowRegistry.Options(
-            firstScan: firstScan,
+            startup: firstScan ? (hadStateFile ? .restart : .firstUse) : .running,
             allowAdoption: allowAdoption && state.pendingSwitch == nil && Date() >= adoptionBlockedUntil,
             refusedMinimize: refusedMinimize,
             layouts: appConfig.layouts.active,
-            dockRestarted: Date() < reminimizeUntil,
-            expectRestored: Set(expectRestored.keys))
+            dockRestarted: Date() < reminimizeUntil)
         let hiddenBefore = hiddenSignature()
         var result = WindowRegistry.reconcile(&state, scan: out.scan, options: options)
         firstScanDone = true
-        // Restores that happened are done; the others are tried again.
-        let retry = Set(result.retryRestore)
-        expectRestored = expectRestored.filter { retry.contains($0.key) }.mapValues { $0 + 1 }
-        let gaveUp = expectRestored.filter { $0.value > 3 }.keys
-        for key in gaveUp {
-            expectRestored[key] = nil
-            freedeskLog("workspaces: window \(key.windowId) did not come back from the Dock after 3 tries; left minimized")
-        }
-        let retrySteps = result.retryRestore.filter { expectRestored[$0] != nil }
-            .map { SwitchPlan.Restore(window: $0, unminimize: true, frame: nil, source: .record) }
-        if !retrySteps.isEmpty { freedeskLog("workspaces: \(retrySteps.count) windows are still minimized after the switch; restoring them again") }
+        // Goals that are not met: acted on again, each window with a growing
+        // interval. Keys that are no longer needed are forgotten.
+        let now = Date()
+        actionBackoff.retain(Set(result.retryRestore + result.reminimize))
+        let retryKeys = result.retryRestore.filter { actionBackoff.due($0, now: now) }
+        result.reminimize = result.reminimize.filter { actionBackoff.due($0, now: now) }
+        for key in retryKeys + result.reminimize { actionBackoff.failed(key, now: now) }
+        let retrySteps = retryKeys.map { SwitchPlan.Restore(window: $0, unminimize: true, frame: nil, source: .record) }
+        if !retrySteps.isEmpty { freedeskLog("workspaces: \(retrySteps.count) windows of the active workspace are still minimized after the switch; restoring them again") }
         for c in corrections {
             // The record keeps the target, not the frame the app moved to.
             if let i = state.records.firstIndex(where: { $0.isAlive && $0.windowId == c.window.windowId && $0.pid == c.window.pid }),
@@ -385,7 +360,6 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
 
         // An app that restores the same window again and again is left
         // alone after 3 times in a minute (no loop).
-        let now = Date()
         reminimized = reminimized.mapValues { $0.filter { now.timeIntervalSince($0) < 60 } }.filter { !$0.value.isEmpty }
         for key in result.reminimize { reminimized[key, default: []].append(now) }
         let looping = Set(reminimized.filter { $0.value.count > 3 }.keys)
@@ -403,7 +377,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             guard let f = p.frame else { return nil }
             return SwitchPlan.Restore(window: WindowKey(pid: p.pid, windowId: p.windowId), unminimize: false, frame: f, source: .savedLayout)
         }
-        let back = DisplayReturn.plan(state: state, observed: out.scan.observed, connected: out.scan.connectedDisplays)
+        let back = DisplayReturn.plan(state: state, observed: out.scan.observed, displays: out.scan.displayFrames)
         if !back.isEmpty {
             freedeskLog("workspaces: a display returned; \(back.count) windows go back to it")
             restore += back
@@ -422,7 +396,33 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     /// Which apps have windows in which workspaces (the Dock's hidden
     /// entries depend on it).
     private func hiddenSignature() -> [String] {
-        state.records.filter(\.isAlive).map { "\($0.pid):\($0.workspace)" }.sorted()
+        state.records.filter(\.isAlive).map { "\($0.pid):\($0.workspace)" }.sorted() + degradedPids.map { "degraded:\($0)" }.sorted()
+    }
+
+    /// Apps whose accessibility answer misses on-screen windows: logged when
+    /// the set changes, named in the workspace tile and panel; the other
+    /// discovery paths run again with a growing interval.
+    private func updateCoverage(_ out: WindowScanOutput) {
+        let now = Date()
+        for pid in out.discoveryTried {
+            if out.scan.degradedPids.contains(pid) { discoveryBackoff.failed(pid, now: now) } else { discoveryBackoff.succeeded(pid) }
+        }
+        discoveryBackoff.retain(Set(out.scan.runningApps.keys))
+        // A degraded app that was not tried in this scan stays degraded.
+        var degraded = out.scan.degradedPids
+        for pid in degradedPids where !out.discoveryTried.contains(pid) && out.scan.runningApps[pid] != nil
+            && !out.scan.observed.contains(where: { $0.pid == pid }) {
+            degraded.insert(pid)
+        }
+        guard degraded != degradedPids else { return }
+        degradedPids = degraded
+        degradedApps = degraded.compactMap { NSRunningApplication(processIdentifier: $0)?.localizedName }.sorted()
+        if degraded.isEmpty {
+            freedeskLog("workspaces: every app lists its windows again")
+        } else {
+            freedeskLog("workspaces: Accessibility does not list all on-screen windows of \(degradedApps.joined(separator: ", ")); their windows keep their workspace, a switch cannot move them, FreeDesk tries again")
+        }
+        changed.send()
     }
 
     // MARK: switching
@@ -457,10 +457,23 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             self.lastScanSeconds = Date().timeIntervalSince(started)
             // The leaving workspace's records get its last frames and order.
             self.reconcile(out, allowAdoption: true)
+            let before = self.state
             _ = SwitchPlanner.begin(&self.state, to: id, now: started)
             self.switchTarget = nil
-            self.saveNow()
-            self.execute(from: from, to: id, observed: out.scan.observed, connected: out.scan.connectedDisplays,
+            // No window changes before the switch and its goals are on disk:
+            // after a crash, the next start must know what was intended.
+            guard self.saveNow() else {
+                self.state = before
+                self.switching = false
+                self.dock?.currentWorkspaceId = before.active
+                self.switchError = "The switch to \(self.name(id)) did not start: windows.json could not be written."
+                freedeskLog("workspaces: \(self.switchError!) No window was changed.")
+                NSSound.beep()
+                self.changed.send()
+                return
+            }
+            self.switchError = nil
+            self.execute(from: from, to: id, observed: out.scan.observed, displays: out.scan.displayFrames,
                          started: started, source: source)
         }
     }
@@ -475,16 +488,17 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         freedeskLog("workspaces: finishing the switch \(pending.from) → \(pending.to) that was pending at start")
         switching = true
         dock?.currentWorkspaceId = pending.to
-        resumeTries += 1
+        // The goals written before the interruption stay in the records;
+        // windows that this run cannot reach are handled by later scans.
         execute(from: pending.from, to: pending.to, observed: lastObserved,
-                connected: Set(WorkspaceDisplay.current().map(\.uuid)), started: Date(),
-                source: "pending switch, try \(resumeTries)", resume: true)
+                displays: WorkspaceDisplay.usableFrames(WorkspaceDisplay.current()), started: Date(),
+                source: "pending switch")
     }
 
-    private func execute(from: String, to: String, observed: [ObservedWindow], connected: Set<String>,
-                         started: Date, source: String, resume: Bool = false) {
+    private func execute(from: String, to: String, observed: [ObservedWindow], displays: [String: CGRect],
+                         started: Date, source: String) {
         let plan = SwitchPlanner.plan(state: state, from: from, to: to, observed: observed,
-                                      connectedDisplays: connected, layouts: appConfig.layouts.active)
+                                      displays: displays, layouts: appConfig.layouts.active)
         let names = Dictionary(workspaces.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         // Targets for the check after the switch: every restored window
         // whose record has a connected display.
@@ -492,20 +506,14 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         for step in plan.restore {
             if let f = step.frame { targets[step.window] = f; continue }
             if let r = state.record(windowId: step.window.windowId, pid: step.window.pid),
-               let d = r.display, connected.contains(d) { targets[step.window] = r.frame }
+               let d = r.display, let current = displays[d] {
+                targets[step.window] = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
+            }
         }
         run(minimize: plan.minimize, restore: plan.restore, front: plan.front) { [weak self] report in
             guard let self else { return }
             // After the restore animations (about half a second).
-            if resume && plan.unreachable > 0 && self.resumeTries < Self.maxResumeTries {
-                freedeskLog("workspaces: pending switch: \(plan.unreachable) windows not reachable yet; trying again")
-                self.switching = false
-                self.requestScan(after: 2)
-                return
-            }
-            self.resumeTries = 0
             self.verify = (targets, Date().addingTimeInterval(0.8), Date().addingTimeInterval(5))
-            self.expectRestored = Dictionary(plan.restore.filter(\.unminimize).map { ($0.window, 0) }, uniquingKeysWith: { a, _ in a })
             SwitchPlanner.finish(&self.state)
             self.saveNow()
             self.switching = false
@@ -515,7 +523,9 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             let sources = Dictionary(grouping: plan.restore, by: \.source).map { "\($0.key.rawValue) \($0.value.count)" }.sorted()
             var line = "workspaces: \(names[from] ?? from) → \(names[to] ?? to) (\(source)) in \(String(format: "%.2f", seconds)) s: "
                 + "\(report.minimized) minimized, \(report.restored) restored, \(report.framesSet) frames set (\(sources.joined(separator: ", ")))"
-            if plan.unreachable > 0 { line += ", \(plan.unreachable) on another Space or in an app that did not answer" }
+            if plan.unreachable > 0 {
+                line += ", \(plan.unreachable) not reachable (another Space, an app that did not answer or does not list them; their goals stay until a scan reaches them)"
+            }
             if !report.refusedMinimize.isEmpty { line += ", \(report.refusedMinimize.count) refused to minimize" }
             if !report.refusedSize.isEmpty {
                 line += ", size refused by \(report.refusedSize.count) (position set, size left)"
@@ -541,22 +551,23 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
                      done: @escaping (WindowActuator.Report) -> Void) {
         let elements = self.elements
         queue.async {
-            let deadline = Date().addingTimeInterval(8)
+            // One health state for all phases: an app that stopped answering
+            // in one phase is not called in the next ones.
+            let health = ActionHealth(deadline: Date().addingTimeInterval(8))
             var report = WindowActuator.Report()
-            let t1 = WindowActuator.perProcess(minimize, pid: \.pid, deadline: deadline, into: &report) { a, ref in
+            let t1 = WindowActuator.perProcess(minimize, pid: \.pid, health: health, into: &report) { a, ref in
                 a.minimize(ref, elements[ref])
             }
             let unminimize = restore.filter(\.unminimize)
-            let t2 = WindowActuator.perProcess(unminimize, pid: \.window.pid, deadline: deadline, into: &report) { a, step in
-                a.restore(SwitchPlan.Restore(window: step.window, unminimize: true, frame: nil, source: step.source),
-                          elements[step.window])
+            let t2 = WindowActuator.perProcess(unminimize, pid: \.window.pid, health: health, into: &report) { a, step in
+                a.unminimize(step.window, elements[step.window])
             }
             // A window that is still coming back from the Dock can ignore a
             // new frame.
             let framed = restore.filter { $0.frame != nil && elements[$0.window] != nil }
             if !unminimize.isEmpty && !framed.isEmpty { usleep(350_000) }
-            let t3 = WindowActuator.perProcess(framed, pid: \.window.pid, deadline: deadline, into: &report) { a, step in
-                a.setFrame(step.frame!, elements[step.window]!, step.window)
+            let t3 = WindowActuator.perProcess(framed, pid: \.window.pid, health: health, into: &report) { a, step in
+                a.setFrame(step.frame!, elements[step.window]!, step.window, display: step.display)
             }
             report.phases = [t1, t2, t3]
             DispatchQueue.main.async {
@@ -569,7 +580,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             guard !restore.isEmpty || front != nil else { return }
             if !unminimize.isEmpty { usleep(450_000) }
             let start = Date()
-            let actuator = WindowActuator(deadline: Date().addingTimeInterval(4))
+            let actuator = WindowActuator(health: ActionHealth(deadline: Date().addingTimeInterval(4)))
             for step in restore where step.window != front { actuator.raise(step.window, elements[step.window], activate: false) }
             if let front { actuator.raise(front, elements[front], activate: true) }
             let seconds = Date().timeIntervalSince(start)
@@ -646,7 +657,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     /// Running apps that are not pinned here and have windows only in other
     /// workspaces.
     func hiddenDockEntries(_ apps: [DockAppEntry]) -> Set<String> {
-        WorkspaceVisibility.hiddenDockEntries(apps: apps, state: state)
+        WorkspaceVisibility.hiddenDockEntries(apps: apps, state: state, degraded: degradedPids)
     }
 
     func windowCounts(pids: [pid_t]) -> (active: Int, other: Int) {
@@ -663,17 +674,23 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private func scheduleSave() {
         guard !mock else { return }
         saveWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.saveNow() } }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { _ = self?.saveNow() } }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
-    func saveNow() {
-        guard !mock else { return }
+    /// Writes `windows.json` now. Returns false when the write failed.
+    @discardableResult
+    func saveNow() -> Bool {
+        guard !mock else { return true }
         saveWork?.cancel()
         saveWork = nil
-        do { try WorkspaceStateStore.save(state, to: fileURL) } catch {
+        do {
+            try WorkspaceStateStore.save(state, to: fileURL)
+            return true
+        } catch {
             freedeskLog("workspaces: cannot write windows.json: \(error)")
+            return false
         }
     }
 }

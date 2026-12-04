@@ -45,11 +45,14 @@ public enum WorkspaceVisibility {
     /// apps that are not pinned there and whose every window belongs to
     /// another workspace (their minimized windows do not show in this
     /// workspace's Dock). An app without windows stays, as in the macOS Dock.
-    public static func hiddenDockEntries(apps: [DockAppEntry], state: WorkspaceState) -> Set<String> {
+    /// An app in `degraded` (its accessibility answer misses on-screen
+    /// windows) is never hidden: FreeDesk cannot see all its windows.
+    public static func hiddenDockEntries(apps: [DockAppEntry], state: WorkspaceState,
+                                         degraded: Set<Int32> = []) -> Set<String> {
         var byPid: [Int32: [WindowRecord]] = [:]
         for r in state.records where r.isAlive { byPid[r.pid, default: []].append(r) }
         var out = Set<String>()
-        for app in apps where app.isRunning && !app.isPinned {
+        for app in apps where app.isRunning && !app.isPinned && !app.pids.contains(where: degraded.contains) {
             let records = app.pids.flatMap { byPid[$0] ?? [] }
             if !records.isEmpty && records.allSatisfy({ $0.workspace != state.active }) { out.insert(app.id) }
         }

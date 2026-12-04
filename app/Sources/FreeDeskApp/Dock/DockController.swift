@@ -400,19 +400,27 @@ final class DockController {
 
     /// Activates one process. macOS 14 and later may refuse activation from
     /// an app that is not active; setting the process's `AXFrontmost` through
-    /// Accessibility works in that case.
+    /// Accessibility works in that case. The accessibility calls run on a
+    /// background queue with a 0.3-second timeout per element, so an app
+    /// that does not answer never holds the Dock.
     static func bringForward(_ pid: pid_t) {
         guard let running = NSRunningApplication(processIdentifier: pid) else { return }
         running.activate(options: [.activateAllWindows])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid, AXIsProcessTrusted() else { return }
-            let element = AXUIElementCreateApplication(pid)
-            AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            if let windows: [AXUIElement] = AX.value(element, kAXWindowsAttribute), let first = windows.first {
-                AXUIElementPerformAction(first, kAXRaiseAction as CFString)
+            activationQueue.async {
+                let element = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(element, 0.3)
+                AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                if let windows: [AXUIElement] = AX.value(element, kAXWindowsAttribute), let first = windows.first {
+                    AXUIElementSetMessagingTimeout(first, 0.3)
+                    AXUIElementPerformAction(first, kAXRaiseAction as CFString)
+                }
             }
         }
     }
+
+    private static let activationQueue = DispatchQueue(label: "dev.freedesk.dock.activation")
 
     private func start(_ app: DockAppEntry) {
         if case .instance(let rule) = app.kind {

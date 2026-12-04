@@ -69,6 +69,16 @@ public struct WindowRecord: Codable, Equatable, Sendable {
     public var workspace: String
     public var frame: CGRect
     public var display: String?
+    /// The usable frame of `display` when `frame` was recorded (global
+    /// coordinates). A display that is connected again in another place
+    /// moves the frame with it (`ScreenPlacement`). `nil` in records written
+    /// before this field existed.
+    public var displayFrame: CGRect?
+    /// What the last switch wants for this window, until a scan sees it:
+    /// minimized (its workspace was left) or on screen (its workspace was
+    /// entered). Written to `windows.json` before the first window action,
+    /// so it survives a FreeDesk restart.
+    public var goal: WindowGoal?
     /// Where macOS put the window while `display` was disconnected.
     public var displacedFrame: CGRect?
     /// The operator minimized the window in its own workspace. A switch to
@@ -122,6 +132,12 @@ public struct WindowRecord: Codable, Equatable, Sendable {
     public func describes(_ w: ObservedWindow) -> Bool {
         windowId == w.windowId && pid == w.pid && app == w.app
     }
+}
+
+/// The state a switch wants for one window.
+public enum WindowGoal: String, Codable, Equatable, Sendable {
+    case minimized
+    case visible
 }
 
 /// A switch that started and has not finished. It is written to

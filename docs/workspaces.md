@@ -20,14 +20,24 @@ A switch does this, in this order:
 1. The Dock shows the target workspace's collection, and the tile its name.
 2. FreeDesk reads every window once more, so the leaving workspace's record
    has each window's display, position, size and front-to-back order.
-3. `windows.json` gets the switch as *pending*.
+3. `windows.json` gets the switch as *pending*, and every window of the two
+   workspaces gets a goal: *minimized* (leaving workspace) or *visible*
+   (target workspace, except windows minimized by hand). If the file cannot
+   be written, the switch does not start, no window changes, and the
+   workspace panel says so.
 4. Every on-screen window of the leaving workspace is minimized, on every
    display.
 5. Every window of the target workspace is un-minimized (except a window that
    was minimized by hand in that workspace) and gets its recorded display,
    position and size. Windows are restored from back to front, and the window
    that was in front is raised and its app activated.
-6. The pending mark is removed.
+6. The pending mark is removed. A goal stays in `windows.json` until a scan
+   sees the window in that state, also across a FreeDesk restart: a window
+   that the switch could not reach (another Space, an app that answered
+   late or does not list its windows) is minimized or restored when a later
+   scan reaches it, with a growing interval between tries (2 s to 60 s). A
+   window with an open *minimized* goal never joins the active workspace,
+   even when it gets the focus.
 
 Windows are never moved off-screen. A minimized window stays reachable from
 its app's Window menu (and Mission Control) whatever happens to FreeDesk, so
@@ -40,10 +50,31 @@ removes (test browsers), windows in full screen (they have their own Space),
 and windows on another macOS Space (Accessibility lists only the windows of
 the current Space; they are counted as "on another Space" in the log).
 
-An app that does not answer Accessibility gets at most one call that waits
-for the 0.3-second timeout; FreeDesk then skips that app's other windows and
-the switch finishes for the others. A switch stops calling apps after 8
-seconds.
+Every accessibility element gets its own messaging timeout (0.3 s when
+reading, 1 s when acting). Apps are read and acted on at the same time, each
+app at most 1 second per scan; an app that times out twice gets no further
+calls in that switch, in any phase, and a switch stops calling apps after 8
+seconds. No accessibility call runs on the main thread, and FreeDesk
+registers no accessibility observers in other apps.
+
+## Apps whose window list is incomplete
+
+On macOS 27.2 some apps (seen with Chrome and Obsidian on 2026-12-04, after
+interrupted window actions and restarts of the macOS Dock) answer the
+accessibility window list with an empty list while their windows are on
+screen. FreeDesk compares each app's answer with the window server's
+on-screen windows. When windows are missing, it tries other ways to reach
+them (the app's window children, its main and focused window, the element at
+the center of each missing window) and checks each one by process and window
+id. If windows are still missing, the app is *degraded*:
+
+- its windows keep their workspace and are not taken as closed;
+- it is not left out of the Dock;
+- its preview cards come from the window server (no close or minimize);
+- the workspace tile shows "SPACE · !" and the panel names the app;
+- FreeDesk tries again after 2, 4, 8 … 60 seconds.
+
+Quitting and reopening the app usually makes it list its windows again.
 
 ## Which window belongs where
 
@@ -72,10 +103,12 @@ gives the window a new id. FreeDesk keeps the records of closed windows for
 4. position and size within 8 points;
 5. same place in the app's window order (creation order).
 
-Steps 4 and 5 are used only when the app's process has quit (the app or the
-Mac restarted); a window that a running app closed is matched only by document
-or title, and only for 10 minutes. Two windows of one app with identical
-titles and no document can swap places. A matched window keeps its workspace:
+When several windows share a document or title, they are paired by the
+closest position and size. Step 5 is used only when the app's process has
+quit (the app or the Mac restarted); a window that a running app closed is
+matched by document, title or position, and only for 10 minutes. Two windows
+of one app with identical titles, no document and changed positions can
+swap places. A matched window keeps its workspace:
 it is minimized at once when that workspace is not active.
 
 ## Where windows go back to
@@ -86,6 +119,9 @@ last shown; a switch uses it.
 The **saved layout** ("Save layout for <workspace>" in Settings → Layout,
 stored in `layouts.json`) is used:
 
+- after a FreeDesk restart: the active workspace's windows with a saved
+  entry go to it (on the first start, without `windows.json`, nothing is
+  moved);
 - for a recreated window (after an app or Mac restart): it goes to its saved
   entry when there is one;
 - for a new window: it goes to a saved entry of its app that no other window
@@ -93,8 +129,13 @@ stored in `layouts.json`) is used:
 - in a switch, for a window whose recorded display is not connected.
 
 Saved entries are chosen by document, then title, then the first free entry of
-the app, on a connected display. Windows that were open before FreeDesk
-started the first time are not moved.
+the app, on a connected display.
+
+Records and saved entries keep the usable frame of their display when they
+were written. When a display is connected again in another place of the
+arrangement (same UUID, new position), a window's frame moves with the
+display. Every frame FreeDesk sets is kept inside the display's usable area;
+an app that keeps another size gets its position corrected for that size.
 
 ## Displays
 
