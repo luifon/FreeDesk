@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   launchd job that starts FreeDesk at login. Do not copy this file by hand:
-  tools/install-launchd.sh replaces the placeholders and loads the job.
+  tools/install-launchd.sh sets Label, ProgramArguments and StandardErrorPath
+  with plutil (so any path gives valid XML) and loads the job.
     __FREEDESK_APP__  absolute path of the built FreeDesk.app
     __USER_HOME__     the user's home folder
   KeepAlive with SuccessfulExit = false restarts FreeDesk after a crash and
