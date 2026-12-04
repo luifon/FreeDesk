@@ -1,7 +1,20 @@
 # FreeDesk
 
-A macOS desktop app built for Nucleus: a notch bar now, and a Dock
-replacement with workspaces and widgets in later parts.
+A macOS desktop app built for Nucleus. It replaces the macOS Dock with its
+own Dock, which shows apps, app instances, widgets and workspaces, and it
+draws a bar in the menu bar around the camera cutout (the notch).
+
+The Dock shows the pinned and running apps of the active workspace with
+badges, a right-click menu and window previews, followed by widget tiles.
+A click on a tile opens its panel. The built-in widgets are calendar, system
+status, city clocks, focus timer, controls and dictation, screenshots, quick
+note, quick actions, workspaces and Spotify. Programs outside FreeDesk add
+more widgets (for example a task list or a list of waiting agents) through
+files in the `freedesk.widget/1` format. A workspace switch (Work,
+Personal, …) minimizes the windows of the other workspace and restores the
+windows of the new one on every display.
+Details: `docs/dock.md`, `docs/workspaces.md`, `docs/widgets.md` and one file
+per widget in `docs/`.
 
 The notch bar sits in the menu bar around the camera cutout. It shows the
 next meeting with its calendar's color, and its background shows how close
@@ -17,8 +30,10 @@ provider.
 
 ## Status
 
-Work in progress. The repo was named notch-widget before the rename to
-FreeDesk.
+In daily use on one Mac; built from source only. The repo was named
+notch-widget before the rename to FreeDesk. The bundle id is still
+`com.notchwidget.dev`, so that the privacy grants of the earlier app stay
+valid.
 
 ## Requirements
 
@@ -83,14 +98,18 @@ grant stays valid after a rebuild. A build signed with a different
 certificate, or with a different bundle id, makes macOS ask again.
 
 - **Calendars**: asked on the first start. Allow it to see meetings.
-- **Microphone, Automation (Spotify)**: asked by later parts when the feature
-  is first used.
+- **Microphone**: asked at the first dictation (`docs/controls.md`).
+- **Automation (Spotify)**: asked at the first read of the Spotify widget
+  (`docs/spotify.md`).
+- **Notifications**: the focus timer shows a banner at the end of a phase
+  (`docs/focus.md`).
 - **Accessibility**: the Dock uses it for badges, New Window, bringing a
   process forward, keeping windows above the Dock, and closing, minimizing
-  and raising windows from the previews. **Screen Recording**: images in the
-  window previews (without it the previews show titles only). They have no
-  prompt string in the bundle; grant them in System Settings → Privacy &
-  Security.
+  and raising windows from the previews; workspaces use it to minimize and
+  restore windows; dictation uses it to paste the text. **Screen Recording**:
+  images in the window previews (without it the previews show titles only).
+  They have no prompt string in the bundle; grant them in System Settings →
+  Privacy & Security.
 
 ## How it draws on the notch
 
@@ -107,7 +126,10 @@ Every setting is in `~/Library/Application Support/FreeDesk/config.json`
 (created with defaults at the first start). The Settings window edits the same
 values: open FreeDesk again while it runs, or right-click the notch bar →
 Settings…. An edit in either one appears in the other at once; a file with a
-problem is not applied, and Settings shows the problem and its line. Format,
+problem is not applied, and Settings shows the problem and its line. A key
+that this version does not know is not a problem: FreeDesk keeps it in the
+file, Settings shows it as a warning, and a save from Settings writes it back
+unchanged. Format,
 rules and an example: `docs/config.md`, `docs/config.schema.json`,
 `docs/examples/config.example.json`.
 
@@ -115,12 +137,25 @@ rules and an example: `docs/config.md`, `docs/config.schema.json`,
 
 - `app/Sources/FreeDeskCore`: logic without AppKit UI, unit-tested: the
   configuration model, validation and migration (`Config/`), the JSON parser
-  and printer that keep key order and line numbers (`JSON/`), and the file
-  watcher and configuration store (`Files/`).
-- `app/Sources/FreeDeskApp`: the AppKit app (executable `FreeDesk`); the
-  Settings window is in `Settings/`, the app's configuration owner in `Config/`.
-- `app/Tests/FreeDeskCoreTests`: Swift Testing tests for `FreeDeskCore`.
+  and printer that keep key order and line numbers (`JSON/`), the file
+  watcher and configuration store (`Files/`), the Dock model (`Dock/`), the
+  macOS Dock backup and restore (`MacDock/`), window previews (`Windows/`),
+  workspaces (`Workspaces/`), the widget format (`Widgets/`), the notch rules
+  (`Notch/`) and one folder per built-in widget.
+- `app/Sources/FreeDeskApp`: the AppKit app (executable `FreeDesk`): the
+  notch, the Dock (`Dock/`), previews (`Windows/`), workspaces
+  (`Workspaces/`), the widget host and built-in widgets (`Widgets/`), the
+  Settings window (`Settings/`) and the app's configuration owner (`Config/`).
+- `app/Sources/FreeDeskDockGuard`: a helper process that restores the macOS
+  Dock settings and the microphones when FreeDesk stops without cleaning up.
+- `app/Sources/FreeDeskPrivateApi`: the private API declarations (see
+  License).
+- `app/Tests/FreeDeskCoreTests`: Swift Testing and XCTest tests for
+  `FreeDeskCore`.
+- `producers/weather`: the program that writes the weather widget file.
 - `launchd/`: the launchd job template that `tools/install-launchd.sh` fills in.
+- `tools/`: install scripts, `freedesk-off` and `freedesk-on`, and the secret
+  scan.
 
 ## Secret scanning
 

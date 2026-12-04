@@ -66,13 +66,19 @@ seconds and when an app becomes active. Needs Accessibility.
   refuses the activation.
 - Click on an app that does not run: starts it.
 - Right-click: New Window, Show in Finder, Keep in Dock (*workspace*), Always
-  hide this app, Quit. With Option held: Force Quit instead of Quit, and
+  hide this app, Move windows to *workspace* (when the app has windows in
+  the active workspace; see `docs/workspaces.md`), Quit. With Option held: Force Quit instead of Quit, and
   Relaunch for Finder (Finder has no Quit). New Window opens the app's own
   menu on its macOS Dock item (`AXShowMenu`) and presses "New Window"; for
   an app without that item FreeDesk brings the app forward and sends ⌘N.
   Keep in Dock and Always hide write `config.json`.
 - Right-click on the Dock outside the items: Dock Settings…, Turn off
   FreeDesk….
+- Hover: every item and widget tile shows a border and the pointer cursor
+  while the pointer is on it. AppKit sends no enter or exit event while a
+  right-click menu is open, or when the row moves under a pointer that does
+  not move. So FreeDesk sets the hover state from the pointer position when
+  a menu closes, after the row scrolls and after the row is laid out again.
 
 ### Window previews
 
