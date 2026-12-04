@@ -1,12 +1,12 @@
 import AppKit
+import FreeDeskCore
 
-/// Meeting urgency drives the collapsed band's color. Thresholds (how many
-/// minutes map to each state) live with the future meeting data source, not
-/// here — this only defines the look of each state.
-enum Urgency {
-    case calm   // far off / nothing pressing
-    case soon   // ~15 min out
-    case now    // ~5 min / live
+/// Meeting urgency drives the collapsed band's color. The states and their
+/// thresholds are in FreeDeskCore (`MeetingUrgency`, `MeetingUrgencyRules`);
+/// this file only defines the look of each state.
+typealias Urgency = MeetingUrgency
+
+extension MeetingUrgency {
 
     var flankColor: NSColor {
         switch self {

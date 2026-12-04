@@ -1,5 +1,6 @@
 import AppKit
 import EventKit
+import FreeDeskCore
 
 /// One meeting.
 struct Meeting {
@@ -27,12 +28,12 @@ struct BandState {
 }
 
 /// Reads meetings from EventKit (all calendars the macOS Calendar app knows)
-/// and maps them to band/card view models. Color thresholds live here.
+/// and maps them to band/card view models. The color thresholds and the
+/// countdown text come from `MeetingUrgencyRules` in FreeDeskCore.
 final class MeetingSource {
     private let store = EKEventStore()
 
-    var soonMinutes: Double = 15
-    var nowMinutes: Double = 5
+    var rules = MeetingUrgencyRules()
 
     private lazy var hm: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
@@ -76,11 +77,7 @@ final class MeetingSource {
     }
 
     func urgency(for m: Meeting, now: Date = Date()) -> Urgency {
-        if now >= m.start && now < m.end { return .now }          // live
-        let mins = m.start.timeIntervalSince(now) / 60
-        if mins <= nowMinutes { return .now }
-        if mins <= soonMinutes { return .soon }
-        return .calm
+        rules.urgency(start: m.start, end: m.end, now: now)
     }
 
     /// Cards for the expanded meeting page.
@@ -103,13 +100,7 @@ final class MeetingSource {
     }
 
     private func countdown(_ m: Meeting, now: Date) -> String {
-        if now >= m.start && now < m.end { return "live" }
-        let secs = Int(m.start.timeIntervalSince(now))
-        if secs <= 0 { return "now" }
-        let mins = secs / 60
-        if mins < 60 { return "in \(mins)m" }
-        let hrs = mins / 60, rem = mins % 60
-        return rem == 0 ? "in \(hrs)h" : "in \(hrs)h\(rem)m"
+        rules.countdown(start: m.start, end: m.end, now: now)
     }
 
     private func shortTitle(_ s: String, max: Int = 16) -> String {
