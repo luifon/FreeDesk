@@ -24,11 +24,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 /// The state behind the Settings window.
 ///
-/// `draft` holds the values the window shows. A change to it is checked and,
-/// when valid, written to `config.json` 0.3 seconds after the last change (one
-/// write per pause in typing, not per key). A problem is shown at its field
-/// and nothing is written until it is fixed. A change of the file on disk
-/// replaces `draft`.
+/// `draft` holds the values the window shows; `base` is the value of the file
+/// that `draft` started from. A change to `draft` is checked and, when valid,
+/// written 0.3 seconds after the last change (one write per pause in typing).
+/// The store compares the file on disk with `base` before it writes, so an
+/// edit made in another editor meanwhile is merged, or reported as a conflict
+/// when both changed the same setting; it is never overwritten without the
+/// operator's choice. A problem in `draft` is shown at its field and nothing
+/// is written until it is fixed.
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var draft: FreeDeskConfig {
@@ -36,6 +39,9 @@ final class SettingsModel: ObservableObject {
     }
     /// Problems in `draft` (not yet written).
     @Published private(set) var draftIssues: [ConfigIssue] = []
+    /// Settings changed both here and in the file; nothing is written until
+    /// the operator chooses which values to keep.
+    @Published private(set) var conflict: [JSONPath]?
     @Published var tab: SettingsTab = .workspaces
     /// Which file the right-hand pane shows.
     @Published var paneFile: PaneFile = .config
@@ -43,17 +49,23 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var lastSaved: Date?
     /// Set when the file changed on disk while the window was open.
     @Published private(set) var lastReload: Date?
+    /// The result of the last layout action, when it did not succeed.
+    @Published private(set) var layoutMessage: String?
 
     enum PaneFile: String, CaseIterable { case config = "config.json", layouts = "layouts.json" }
 
     let app: AppConfig
+    /// The file's value that `draft` started from.
+    private(set) var base: FreeDeskConfig
     private var applyingFile = false
+    private var saving = false
     private var saveWork: DispatchWorkItem?
     private var subscription: AnyCancellable?
 
     init(app: AppConfig) {
         self.app = app
         draft = app.active
+        base = app.active
         subscription = app.configChanges.sink { [weak self] state, origin in
             self?.storeChanged(state, origin)
         }
@@ -62,6 +74,8 @@ final class SettingsModel: ObservableObject {
     /// The file's current problems (it does not parse or is invalid). While
     /// there are any, Settings does not write.
     var fileIssues: [ConfigIssue] { app.config.fileIssues }
+
+    var hasUnsavedChanges: Bool { draft != base }
 
     /// Problems at exactly `path`.
     func issues(_ path: JSONPath) -> [ConfigIssue] {
@@ -88,48 +102,122 @@ final class SettingsModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    /// Writes `draft` now when it is valid and the file has no problems.
+    /// Writes `draft` now when it has changes, no conflict is open and the
+    /// file has no problems.
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        guard fileIssues.isEmpty else { return }
-        draftIssues = app.save(draft)
-        if draftIssues.isEmpty { lastSaved = Date() }
+        guard conflict == nil, fileIssues.isEmpty, hasUnsavedChanges else { return }
+        saving = true
+        let result = app.save(draft, base: base)
+        saving = false
+        handle(result)
+    }
+
+    private func handle(_ result: AppConfig.ConfigSave) {
+        switch result {
+        case .saved:
+            base = draft
+            draftIssues = []
+            lastSaved = Date()
+        case .merged(let merged):
+            applyingFile = true
+            draft = merged
+            applyingFile = false
+            base = merged
+            draftIssues = []
+            lastSaved = Date()
+            lastReload = Date()
+        case .invalid(let issues):
+            draftIssues = issues
+        case .conflict(let paths):
+            conflict = paths
+        case .fileHasProblems:
+            // The banner shows the file's problems; the draft is kept.
+            objectWillChange.send()
+        }
+    }
+
+    /// Conflict: write the values shown here over the file.
+    func keepMine() {
+        conflict = nil
+        handle(app.save(draft, base: base, force: true))
+    }
+
+    /// Conflict: discard the edits here and show the file's values.
+    func useFile() {
+        conflict = nil
+        revertDraft()
     }
 
     /// Replaces the broken file with the values shown in Settings.
     func replaceFileWithDraft() {
-        draftIssues = app.save(draft)
-        if draftIssues.isEmpty { lastSaved = Date() }
+        conflict = nil
+        handle(app.save(draft, base: base, force: true))
     }
 
-    /// Discards edits that were not written (they have problems) and shows
-    /// the values in use again.
+    /// Discards edits that were not written and shows the values in use.
     func revertDraft() {
         saveWork?.cancel()
         applyingFile = true
         draft = app.active
         applyingFile = false
+        base = app.active
         draftIssues = []
     }
 
     private func storeChanged(_ state: AppConfig.ConfigState, _ origin: AppConfig.Origin) {
-        guard origin != .update else { return }
+        // A reload inside a save is handled by the save's result.
+        guard origin != .update, !saving else { return }
         guard state.fileIssues.isEmpty else { objectWillChange.send(); return }
-        saveWork?.cancel()
+        if !hasUnsavedChanges {
+            applyingFile = true
+            draft = state.active
+            applyingFile = false
+            base = state.active
+            draftIssues = []
+            if origin == .file { lastReload = Date() }
+            return
+        }
+        // Unsaved edits here and a new file: keep both where they touch
+        // different settings.
+        let m = JSONMerge.threeWay(base: base.json(), ours: draft.json(), theirs: state.active.json())
+        guard m.conflicts.isEmpty else {
+            saveWork?.cancel()
+            conflict = m.conflicts
+            return
+        }
+        let sink = IssueSink()
+        let merged = FreeDeskConfig.read(m.value, sink: sink)
         applyingFile = true
-        draft = state.active
+        draft = merged
         applyingFile = false
-        draftIssues = []
-        if origin == .file { lastReload = Date() }
+        base = state.active
+        lastReload = Date()
+        if sink.issues.isEmpty { scheduleSave() } else { draftIssues = sink.issues }
     }
 
     // MARK: Layouts
 
+    /// True when layouts.json can be written (it has no problems).
+    var layoutsWritable: Bool { app.layouts.fileIssues.isEmpty }
+
     func deleteLayout(workspace: String) {
-        var l = app.layouts.active
-        l.remove(workspace: workspace)
-        app.saveLayouts(l)
+        let current = app.layouts.active
+        var updated = current
+        updated.remove(workspace: workspace)
+        saveLayouts(updated, base: current)
+    }
+
+    private func saveLayouts(_ layouts: SavedLayouts, base: SavedLayouts) {
+        switch app.saveLayouts(layouts, base: base) {
+        case .saved, .merged: layoutMessage = nil
+        case .invalid(let issues): layoutMessage = "Not saved: " + issues.map(\.description).joined(separator: "; ")
+        case .conflict(let paths):
+            layoutMessage = "layouts.json changed on disk at the same place (\(paths.map(\.description).joined(separator: ", "))); nothing was deleted."
+        case .fileHasProblems:
+            layoutMessage = "layouts.json has problems; nothing was deleted. Fix the file first."
+        }
     }
 
     func revealInFinder(_ url: URL) {

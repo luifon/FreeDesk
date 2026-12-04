@@ -177,8 +177,8 @@ struct DocumentStoreTests {
         try h.sync { try $0.start() }
         var c = FreeDeskConfig.defaults
         c.workspaces[0].name = "Deep work"
-        let issues = try h.sync { try $0.update(c) }
-        #expect(issues.isEmpty)
+        let result = try h.sync { try $0.update(c, base: .defaults) }
+        #expect(result == .saved)
         let text = try String(contentsOf: dir.url.appendingPathComponent("config.json"), encoding: .utf8)
         #expect(text.contains(#""name": "Deep work""#))
         await pause(0.3)
@@ -193,7 +193,8 @@ struct DocumentStoreTests {
         try h.sync { try $0.start() }
         var c = FreeDeskConfig.defaults
         c.workspaces[1].name = "WORK"
-        let issues = try h.sync { try $0.update(c) }
+        let result = try h.sync { try $0.update(c, base: .defaults) }
+        guard case .invalid(let issues) = result else { Issue.record("not invalid: \(result)"); return }
         #expect(issues.map(\.path.description) == ["workspaces[1].name"])
         let text = try String(contentsOf: dir.url.appendingPathComponent("config.json"), encoding: .utf8)
         #expect(text == FreeDeskConfig.defaults.fileText())
@@ -269,8 +270,179 @@ struct DocumentStoreTests {
         #expect(await waitUntil { h.last?.fileIssues.isEmpty == false })
         #expect(h.last?.active == .defaults)
         // The next save from Settings creates the file again.
-        _ = try h.sync { try $0.update(.defaults) }
+        _ = try h.sync { try $0.update(.defaults, base: .defaults) }
         #expect(FileManager.default.fileExists(atPath: file.path))
+        h.sync { $0.stop() }
+    }
+}
+
+/// Review findings 1, 2 and 7: the store never writes over changes it has not
+/// read, never writes over a file with problems, and reports a migration only
+/// when it was saved.
+@Suite("Configuration store: concurrent edits and failed writes", .serialized)
+struct DocumentStoreSafetyTests {
+    static let file = "config.json"
+
+    /// Writes `text` to the file inside the store's queue, then runs `body`
+    /// in the same queue block, so no watcher callback can run in between.
+    static func writeThenRun<T>(_ h: StoreHarness, _ dir: TemporaryFolder, _ text: String,
+                                _ body: (DocumentStore<FreeDeskConfig>) throws -> T) throws -> T {
+        try h.sync { store in
+            try atomicWrite(text, to: dir.url.appendingPathComponent(file))
+            return try body(store)
+        }
+    }
+
+    @Test("Newer file bytes before a Settings save: different settings are merged, nothing is lost")
+    func mergeDifferentSettings() throws {
+        let dir = try TemporaryFolder()
+        let h = StoreHarness(directory: dir.url)
+        try h.sync { try $0.start() }
+        let base = FreeDeskConfig.defaults
+
+        // Another editor adds an instance rule…
+        var theirs = base
+        theirs.dock.instances = [InstanceRule(id: "research", label: "Research", bundleId: "com.google.Chrome",
+                                              argumentContains: "--user-data-dir=/tmp/example")]
+        // …while Settings renames a workspace, starting from `base`.
+        var ours = base
+        ours.workspaces[0].name = "Deep work"
+
+        let result = try Self.writeThenRun(h, dir, theirs.fileText()) { try $0.update(ours, base: base) }
+        var expected = theirs
+        expected.workspaces[0].name = "Deep work"
+        #expect(result == .merged(expected))
+        let disk = DocumentLoader.load(FreeDeskConfig.self,
+                                       text: try String(contentsOf: dir.url.appendingPathComponent(Self.file), encoding: .utf8))
+        #expect(disk.document == expected)
+        h.sync { $0.stop() }
+    }
+
+    @Test("Newer file bytes that change the same setting: conflict, the file's value is kept")
+    func conflictSameSetting() throws {
+        let dir = try TemporaryFolder()
+        let h = StoreHarness(directory: dir.url)
+        try h.sync { try $0.start() }
+        let base = FreeDeskConfig.defaults
+        var theirs = base
+        theirs.workspaces[0].name = "From the editor"
+        var ours = base
+        ours.workspaces[0].name = "From Settings"
+
+        let result = try Self.writeThenRun(h, dir, theirs.fileText()) { try $0.update(ours, base: base) }
+        #expect(result == .conflict([JSONPath("workspaces[0].name")]))
+        let text = try String(contentsOf: dir.url.appendingPathComponent(Self.file), encoding: .utf8)
+        #expect(text == theirs.fileText())
+        #expect(h.last?.active == theirs)
+        // Forcing writes the Settings value (the operator chose it).
+        #expect(try h.sync { try $0.update(ours, base: base, force: true) } == .saved)
+        #expect(try String(contentsOf: dir.url.appendingPathComponent(Self.file), encoding: .utf8) == ours.fileText())
+        h.sync { $0.stop() }
+    }
+
+    @Test("A file with problems is not overwritten by a normal save")
+    func blockedWhileFileHasProblems() throws {
+        let dir = try TemporaryFolder()
+        let h = StoreHarness(directory: dir.url)
+        try h.sync { try $0.start() }
+        let broken = FreeDeskConfig.defaults.fileText().replacingOccurrences(of: #""name": "Work","#, with: #""name": "Work""#)
+        var ours = FreeDeskConfig.defaults
+        ours.widgets.focus.focus = 50
+
+        // Unread broken bytes, then a save: refused.
+        let first = try Self.writeThenRun(h, dir, broken) { try $0.update(ours, base: .defaults) }
+        guard case .fileHasProblems(let issues) = first else { Issue.record("not refused: \(first)"); return }
+        #expect(issues.first?.line != nil)
+        // The broken file already read: still refused.
+        guard case .fileHasProblems = try h.sync({ try $0.update(ours, base: .defaults) }) else {
+            Issue.record("second save not refused"); return
+        }
+        #expect(try String(contentsOf: dir.url.appendingPathComponent(Self.file), encoding: .utf8) == broken)
+        h.sync { $0.stop() }
+    }
+
+    @Test("Layouts: deleting a layout does not replace a broken layouts.json")
+    func layoutsBlocked() throws {
+        let dir = try TemporaryFolder()
+        let queue = DispatchQueue(label: "layouts")
+        let store = DocumentStore<SavedLayouts>(directory: dir.url, queue: queue)
+        var saved = SavedLayouts()
+        saved.set(WorkspaceLayout(workspace: "work", savedAt: "2026-12-04T09:00:00Z", windows: []))
+        saved.set(WorkspaceLayout(workspace: "personal", savedAt: "2026-12-04T09:00:00Z", windows: []))
+        try queue.sync {
+            try store.start()
+            #expect(try store.update(saved, base: SavedLayouts()) == .saved)
+        }
+        let url = dir.url.appendingPathComponent("layouts.json")
+        let broken = saved.fileText().replacingOccurrences(of: #""savedAt": "2026-12-04T09:00:00Z""#, with: #""savedAt": 2026"#)
+        let result = try queue.sync { () throws -> DocumentStore<SavedLayouts>.UpdateResult in
+            try atomicWrite(broken, to: url)
+            var fewer = saved
+            fewer.remove(workspace: "personal")
+            return try store.update(fewer, base: saved)
+        }
+        guard case .fileHasProblems = result else { Issue.record("not refused: \(result)"); return }
+        #expect(try String(contentsOf: url, encoding: .utf8) == broken)
+        queue.sync { store.stop() }
+    }
+
+    struct WriteFailure: Error, CustomStringConvertible {
+        var description: String { "simulated write failure" }
+    }
+
+    @Test("Migration: a failed backup leaves the original file and reports it")
+    func migrationBackupFails() throws {
+        let dir = try TemporaryFolder()
+        let file = dir.url.appendingPathComponent(Self.file)
+        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        try atomicWrite(v1, to: file)
+        let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
+        h.store.fileOperations.write = { data, url in
+            if url.lastPathComponent.hasSuffix(".bak") { throw WriteFailure() }
+            try data.write(to: url)
+        }
+        try h.sync { try $0.start() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == v1)
+        #expect(h.last?.migratedFrom == nil)
+        #expect(h.last?.fileIssues.first?.message.contains("cannot keep a copy of the version 1 file") == true)
+        // The migrated values are in use; a normal save is refused.
+        #expect(h.last?.active.schemaVersion == 2)
+        guard case .fileHasProblems = try h.sync({ try $0.update(h.last!.active, base: h.last!.active) }) else {
+            Issue.record("save not refused"); return
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == v1)
+        h.sync { $0.stop() }
+    }
+
+    @Test("Migration: a failed replacement keeps the backup and the original, and reports it")
+    func migrationReplaceFails() throws {
+        let dir = try TemporaryFolder()
+        let file = dir.url.appendingPathComponent(Self.file)
+        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        try atomicWrite(v1, to: file)
+        let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
+        h.store.fileOperations.rename = { _, _ in throw WriteFailure() }
+        try h.sync { try $0.start() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == v1)
+        #expect(try String(contentsOf: dir.url.appendingPathComponent("config.json.v1.bak"), encoding: .utf8) == v1)
+        #expect(h.last?.migratedFrom == nil)
+        #expect(h.last?.fileText == v1)
+        #expect(h.last?.fileIssues.first?.message.contains("cannot write the migrated file") == true)
+        h.sync { $0.stop() }
+    }
+
+    @Test("Migration: an existing backup is never replaced")
+    func backupNotReplaced() throws {
+        let dir = try TemporaryFolder()
+        let file = dir.url.appendingPathComponent(Self.file)
+        try FileManager.default.createDirectory(at: dir.url.appendingPathComponent("config.json.v1.bak"),
+                                                withIntermediateDirectories: true)
+        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        try atomicWrite(v1, to: file)
+        let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
+        try h.sync { try $0.start() }
+        #expect(h.last?.migratedFrom == 1)
+        #expect(try String(contentsOf: dir.url.appendingPathComponent("config.json.v1.2.bak"), encoding: .utf8) == v1)
         h.sync { $0.stop() }
     }
 }

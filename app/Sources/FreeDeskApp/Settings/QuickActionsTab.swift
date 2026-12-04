@@ -141,12 +141,32 @@ struct LayoutTab: View {
                         HStack {
                             Button("Delete saved layout") { model.deleteLayout(workspace: w.id) }
                                 .buttonStyle(FDButtonStyle(destructive: true))
+                                .disabled(!model.layoutsWritable)
+                                .help(model.layoutsWritable ? "Delete this workspace's saved layout"
+                                      : "layouts.json has problems; fix the file first")
                         }
                     } else {
                         Text("No saved layout").foregroundStyle(SettingsStyle.muted)
                     }
                 }
             }
+            let orphans = app.layouts.active.workspaces.filter { l in !model.draft.workspaces.contains { $0.id == l.workspace } }
+            if !orphans.isEmpty {
+                SectionTitle(text: "Layouts of removed workspaces")
+                ForEach(orphans, id: \.workspace) { l in
+                    HStack {
+                        Text("id: \(l.workspace) · \(l.windows.count) windows · saved \(Self.date(l.savedAt))")
+                            .foregroundStyle(SettingsStyle.muted)
+                        Button("Delete") { model.deleteLayout(workspace: l.workspace) }
+                            .buttonStyle(FDButtonStyle(destructive: true))
+                            .disabled(!model.layoutsWritable)
+                    }
+                }
+            }
+            if !model.layoutsWritable {
+                FieldMessage(text: "layouts.json has problems; saved layouts cannot be changed until the file is fixed.")
+            }
+            if let message = model.layoutMessage { FieldMessage(text: message) }
             Note(text: "Save layout is not available yet in this build: it needs the window registry of workspace switching. Saved layouts are kept in layouts.json (right pane) and can be deleted here.")
             ForEach(app.layouts.fileIssues, id: \.self) { FieldMessage(text: "layouts.json: \($0)") }
         }

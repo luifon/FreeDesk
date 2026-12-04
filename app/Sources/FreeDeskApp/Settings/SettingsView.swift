@@ -15,6 +15,7 @@ struct SettingsView: View {
             Rectangle().fill(SettingsStyle.line2).frame(width: 1)
             VStack(spacing: 0) {
                 if !app.config.fileIssues.isEmpty { FileProblemBanner(model: model, app: app) }
+                else if let paths = model.conflict { ConflictBanner(model: model, paths: paths) }
                 ScrollView {
                     tabBody
                         .padding(.horizontal, 16)
@@ -137,6 +138,32 @@ private struct FileProblemBanner: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SettingsStyle.bad.opacity(0.18))
         .overlay(Rectangle().fill(SettingsStyle.bad).frame(height: 1), alignment: .bottom)
+    }
+}
+
+/// Shown when the same settings changed here and in the file.
+private struct ConflictBanner: View {
+    @ObservedObject var model: SettingsModel
+    let paths: [JSONPath]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("config.json was changed by another program at the settings you are editing. Nothing was saved.")
+                .font(SettingsStyle.mono(11, .semibold))
+            ForEach(paths.prefix(6), id: \.self) { Text($0.description).font(SettingsStyle.mono(10.5)) }
+            Text("Changes to other settings were kept from both sides.")
+                .font(SettingsStyle.mono(10.5)).foregroundStyle(SettingsStyle.muted)
+            HStack {
+                Button("Keep the values shown here") { model.keepMine() }
+                Button("Use the file's values") { model.useFile() }
+            }
+            .buttonStyle(FDButtonStyle())
+        }
+        .foregroundStyle(SettingsStyle.ink)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SettingsStyle.amber.opacity(0.14))
+        .overlay(Rectangle().fill(SettingsStyle.amber).frame(height: 1), alignment: .bottom)
     }
 }
 

@@ -55,25 +55,43 @@ final class AppConfig: ObservableObject {
         layoutStore.stop()
     }
 
-    /// Checks `config` and writes it when it is valid. Returns the problems;
-    /// nothing is written when there are any.
+    typealias ConfigSave = DocumentStore<FreeDeskConfig>.UpdateResult
+    typealias LayoutSave = DocumentStore<SavedLayouts>.UpdateResult
+
+    /// Writes `config`, an edit that started from `base`. The store checks
+    /// the file on disk first and merges or refuses (see
+    /// `DocumentStore.update`); `force` replaces the file as given. A write
+    /// error is returned as `.invalid` with one issue.
     @discardableResult
-    func save(_ config: FreeDeskConfig) -> [ConfigIssue] {
+    func save(_ config: FreeDeskConfig, base: FreeDeskConfig, force: Bool = false) -> ConfigSave {
         do {
-            return try configStore.update(config)
+            let result = try configStore.update(config, base: base, force: force)
+            log(result, file: "config.json")
+            return result
         } catch {
             freedeskLog("config: write failed: \(error)")
-            return [ConfigIssue(path: .root, message: "cannot write config.json: \(error)")]
+            return .invalid([ConfigIssue(path: .root, message: "cannot write config.json: \(error)")])
         }
     }
 
     @discardableResult
-    func saveLayouts(_ layouts: SavedLayouts) -> [ConfigIssue] {
+    func saveLayouts(_ layouts: SavedLayouts, base: SavedLayouts) -> LayoutSave {
         do {
-            return try layoutStore.update(layouts)
+            let result = try layoutStore.update(layouts, base: base)
+            log(result, file: "layouts.json")
+            return result
         } catch {
             freedeskLog("layouts: write failed: \(error)")
-            return [ConfigIssue(path: .root, message: "cannot write layouts.json: \(error)")]
+            return .invalid([ConfigIssue(path: .root, message: "cannot write layouts.json: \(error)")])
+        }
+    }
+
+    private func log<D>(_ result: DocumentStore<D>.UpdateResult, file: String) {
+        switch result {
+        case .merged: freedeskLog("config: \(file) had changed on disk; Settings changes merged with it")
+        case .conflict(let paths): freedeskLog("config: \(file) changed on disk at the same settings: \(paths.map(\.description).joined(separator: ", ")); nothing written")
+        case .fileHasProblems: freedeskLog("config: \(file) has problems; Settings did not write it")
+        default: break
         }
     }
 
