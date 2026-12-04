@@ -9,7 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var bandView: CollapsedBandView!
     private var carousel: CarouselPanelView!
     private let meetings = MeetingSource()
-    private var tick: Timer?
 
     private var geo: NotchGeometry!
     private var isExpanded = false
@@ -42,10 +41,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var configSubscription: AnyCancellable?
     /// Notch pages from the configuration, in order.
     private var notchPages: [String] = NotchSettings().pages
-    /// A feature that reads the calendar is turned on (`usesCalendar`).
+    /// A feature that reads the calendar is turned on (`usesCalendar`): the
+    /// notch's meetings page or a calendar widget in a Dock.
     private var calendarInUse = false
-    /// Calendar access was requested and its observers are set up (once).
-    private var calendarStarted = false
+    /// The notch's updates from the calendar service (events, access, the
+    /// minute tick).
+    private var calendarSubscription: AnyCancellable?
+    /// The notch shows meetings only when its pages include "meetings"; a
+    /// calendar used only in the Dock leaves the band empty.
+    private var notchShowsMeetings: Bool { notchPages.contains("meetings") }
 
     private var openWork: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
@@ -294,46 +298,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         [ .meetings([]) ]
     }
 
-    /// Asks for Calendars access and reads events only while a feature that
-    /// uses them is turned on (the meetings page or a calendar widget). With
-    /// none turned on, nothing is requested and the band shows no meeting.
+    /// Turns calendar reading on or off for the whole app (the service asks
+    /// for access the first time it is used) and updates the notch.
     private func updateCalendarUse() {
-        CalendarService.shared.setInUse(calendarInUse)
-        guard calendarInUse else {
-            lastCards = []
-            meetingCount = 0
-            bandView.apply(BandState(left: "", right: "", urgency: .calm))
-            rebuildPages()
-            applyCollapsedFrame()
-            updateFlash()
-            return
+        let service = CalendarService.shared
+        service.setInUse(calendarInUse)
+        if calendarSubscription == nil {
+            calendarSubscription = service.changes.sink { [weak self] in self?.refresh() }
         }
-        guard !calendarStarted else { refresh(); return }
-        calendarStarted = true
-        meetings.requestAccess { [weak self] granted in
-            guard let self else { return }
-            if granted {
-                self.refresh()
-                self.meetings.observeChanges { [weak self] in self?.refresh() }
-                self.tick = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-                    self?.refresh()
-                }
-            } else {
-                if self.calendarInUse {
-                    self.bandView.leftText = "No calendar access"
-                    self.applyCollapsedFrame()
-                }
-                self.log("calendar access denied")
-            }
-        }
+        refresh()
     }
 
+    /// The notch band and the meetings page from the service's stored
+    /// events. Without the meetings page, or without access, the band shows
+    /// no meeting ("No calendar access" when access was refused).
     private func refresh() {
-        guard calendarInUse else { return }
-        bandView.apply(meetings.snapshot())
-        let cards = meetings.meetingCards()
-        meetingCount = cards.count
-        lastCards = cards
+        guard !mockMode else { return }
+        let access = CalendarService.shared.access
+        if notchShowsMeetings && access == .granted {
+            let state = meetings.state()
+            bandView.apply(state.band)
+            meetingCount = state.cards.count
+            lastCards = state.cards
+        } else {
+            lastCards = []
+            meetingCount = 0
+            bandView.apply(BandState(left: notchShowsMeetings && access == .denied ? "No calendar access" : "",
+                                     right: "", urgency: .calm))
+        }
         rebuildPages()
         if isExpanded { setExpanded(true, force: true) } else { applyCollapsedFrame() }
         updateFlash()

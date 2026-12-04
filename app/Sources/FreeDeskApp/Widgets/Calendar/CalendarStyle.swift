@@ -13,9 +13,10 @@ enum CalendarStyle {
     static let ink = NSColor(hex: 0xe5e5e5)
     static let muted = NSColor(hex: 0xababab)
     static let faint = NSColor(hex: 0x707070)
-    /// The mock's accent (`--amber`): header tag, selected button, hover,
-    /// today, the picked day.
-    static let amber = NSColor(hex: 0xffca68)
+    /// The app's one accent, shared with every other panel (`Theme.amber`):
+    /// header tag, selected button, hover, today, the picked day. The
+    /// approved mock used #ffca68; FreeDesk keeps one accent per app.
+    static let amber = Theme.amber
     /// Urgency backgrounds: amber at 15 minutes or less, red at 5 minutes or
     /// less and while live.
     static let urgentAmber = NSColor(hex: 0xe6b72e)
@@ -46,7 +47,10 @@ enum CalendarStyle {
     }
 
     /// Background and text colors for an urgency state; `nil` for the calm
-    /// look.
+    /// look. On the amber and red backgrounds the time and calendar name use
+    /// these contrast colors in place of the calendar's color, as in the
+    /// approved mock (a calendar color on amber or red can be unreadable);
+    /// the calendar's color stays in the 3-point line at the left.
     static func urgent(_ state: EventTimeState) -> (fill: NSColor, ink: NSColor, secondary: NSColor)? {
         switch state {
         case .soon: return (urgentAmber, onAmber, onAmberSecondary)

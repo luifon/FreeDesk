@@ -79,7 +79,10 @@ public struct CalendarColors: Equatable, Sendable {
         }
         var entries: [(String, HexColor)] = []
         var problems: [String] = []
-        for (key, v) in object.members {
+        // Messages name an entry by its position, never by its key: keys
+        // are calendar titles, often account addresses, and the messages go
+        // to the log.
+        for (n, (key, v)) in object.members.enumerated() {
             guard entries.count < maxEntries else {
                 problems.append("the colors file has more than \(maxEntries) entries; the rest are ignored")
                 break
@@ -87,7 +90,7 @@ public struct CalendarColors: Equatable, Sendable {
             if case .string(let s) = v, let c = HexColor(hex: s) {
                 entries.append((key, c))
             } else {
-                problems.append("\"\(key)\": the value must be a color such as \"#4d9fff\"")
+                problems.append("entry \(n + 1): the value must be a color such as \"#4d9fff\"")
             }
         }
         return (CalendarColors(entries: entries), problems)

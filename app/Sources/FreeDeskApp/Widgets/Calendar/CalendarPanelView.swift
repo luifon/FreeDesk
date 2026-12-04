@@ -49,7 +49,6 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
     private var scrollPending = true
 
     static let headerHeight: CGFloat = 36
-    static let legendHeight: CGFloat = 21
     static let agendaHeight: CGFloat = 150
 
     init(widget: CalendarWidget) {
@@ -179,8 +178,10 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
             month.show(model)
         }
         if !details.isHidden, let e = details.event {
-            // Keep the box on a meeting that still exists after the reload.
-            if let fresh = events.first(where: { $0.id == e.id }) { details.show(fresh, model: model) }
+            // Keep the box only on a meeting that still exists and whose
+            // calendar is not hidden.
+            let visible = model.selection.events.filter { !hidden.contains($0.calendar) }
+            if let fresh = visible.first(where: { $0.id == e.id }) { details.show(fresh, model: model) }
             else { details.isHidden = true }
         }
         needsLayout = true
@@ -200,8 +201,9 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
         let w = bounds.width
         let h = bounds.height
         header.frame = NSRect(x: 0, y: 0, width: w, height: Self.headerHeight)
-        legend.frame = NSRect(x: 0, y: Self.headerHeight, width: w, height: Self.legendHeight)
-        let gridTop = Self.headerHeight + Self.legendHeight
+        let legendH = legend.preferredHeight(width: w)
+        legend.frame = NSRect(x: 0, y: Self.headerHeight, width: w, height: legendH)
+        let gridTop = Self.headerHeight + legendH
         let gridBottom = h - Self.agendaHeight - 1          // 1-point line above the list
         month.frame = NSRect(x: 0, y: gridTop, width: w, height: gridBottom - gridTop)
         message.frame = month.frame
@@ -229,7 +231,7 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
         CalendarDraw.fill(bounds, CalendarStyle.bg)
         let w = bounds.width
         CalendarDraw.hLine(y: Self.headerHeight - 1, x0: 0, x1: w, CalendarStyle.line2)
-        CalendarDraw.hLine(y: Self.headerHeight + Self.legendHeight - 1, x0: 0, x1: w, CalendarStyle.line)
+        CalendarDraw.hLine(y: Self.headerHeight + legend.preferredHeight(width: w) - 1, x0: 0, x1: w, CalendarStyle.line)
         CalendarDraw.hLine(y: bounds.height - Self.agendaHeight - 1, x0: 0, x1: w, CalendarStyle.line2)
     }
 }
@@ -322,6 +324,9 @@ final class CalendarLegendView: CalendarCanvas {
 
     static let font = CalendarStyle.mono(10.5)
     static let hint = "click a calendar to hide or show it"
+    static let lineHeight: CGFloat = 17
+    static let gap: CGFloat = 8
+    static let padX: CGFloat = 10
 
     func show(_ items: [CalendarLegendEntry], hidden: Set<String>) {
         self.items = items
@@ -329,29 +334,48 @@ final class CalendarLegendView: CalendarCanvas {
         needsDisplay = true
     }
 
+    /// Entries wrap onto more lines, so every calendar keeps its toggle; a
+    /// name wider than a line is shortened.
+    private func lines(width: CGFloat) -> [[Int]] {
+        let widths = items.map { Double(13 + CalendarDraw.width($0.name, Self.font)) }
+        return FlowLayout.lines(widths: widths, available: Double(width - Self.padX * 2), gap: Double(Self.gap))
+    }
+
+    func preferredHeight(width: CGFloat) -> CGFloat {
+        CGFloat(max(1, lines(width: width).count)) * Self.lineHeight + 4
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         regions.removeAll()
-        let hintW = CalendarDraw.width(Self.hint, Self.font)
-        let itemsW = items.reduce(CGFloat(0)) { $0 + 13 + CalendarDraw.width($1.name, Self.font) + 8 }
-        // The hint gives way when the calendars need the room.
-        let showHint = 10 + itemsW + hintW + 10 <= bounds.width
-        let hintX = showHint ? bounds.width - 10 - hintW : bounds.width
-        var x: CGFloat = 10
-        let y = (bounds.height - 14) / 2
-        for item in items {
-            let nameW = CalendarDraw.width(item.name, Self.font)
-            let w = 8 + 5 + nameW
-            if x + w > hintX - 8 { break }
-            let off = item.isHidden(hiddenCalendars)
-            let alpha: CGFloat = off ? 0.35 : 1
-            let r = NSRect(x: x, y: y, width: w, height: 14)
-            CalendarDraw.fill(NSRect(x: x, y: y + 3, width: 8, height: 8), CalendarStyle.color(item.color).withAlphaComponent(alpha), radius: 2)
-            let ink = hoverKey == item.name ? CalendarStyle.amber : CalendarStyle.muted
-            CalendarDraw.text(item.name, at: NSPoint(x: x + 13, y: y), font: Self.font, color: ink.withAlphaComponent(alpha))
-            regions.append(Region(rect: r.insetBy(dx: -2, dy: -2), key: item.name, action: { [weak self] in self?.onToggle?(item) }))
-            x += w + 8
+        let available = bounds.width - Self.padX * 2
+        let rows = lines(width: bounds.width)
+        var y: CGFloat = 2 + (Self.lineHeight - 14) / 2
+        var lastEnd = Self.padX
+        for row in rows {
+            var x = Self.padX
+            for i in row {
+                let item = items[i]
+                let nameW = min(CalendarDraw.width(item.name, Self.font), available - 13)
+                let w = 13 + nameW
+                let off = item.isHidden(hiddenCalendars)
+                let alpha: CGFloat = off ? 0.35 : 1
+                CalendarDraw.fill(NSRect(x: x, y: y + 3, width: 8, height: 8), CalendarStyle.color(item.color).withAlphaComponent(alpha), radius: 2)
+                let ink = hoverKey == item.name ? CalendarStyle.amber : CalendarStyle.muted
+                CalendarDraw.text(item.name, at: NSPoint(x: x + 13, y: y), font: Self.font, color: ink.withAlphaComponent(alpha),
+                                  maxWidth: nameW + 1)
+                let r = NSRect(x: x, y: y, width: w, height: 14)
+                regions.append(Region(rect: r.insetBy(dx: -2, dy: -2), key: item.name, action: { [weak self] in self?.onToggle?(item) }))
+                x += w + Self.gap
+            }
+            lastEnd = x
+            y += Self.lineHeight
         }
-        if showHint { CalendarDraw.text(Self.hint, at: NSPoint(x: hintX, y: y), font: Self.font, color: CalendarStyle.muted) }
+        // The hint goes at the right of the last line when it fits there.
+        let hintW = CalendarDraw.width(Self.hint, Self.font)
+        if lastEnd + hintW <= bounds.width - Self.padX {
+            CalendarDraw.text(Self.hint, at: NSPoint(x: bounds.width - Self.padX - hintW, y: y - Self.lineHeight),
+                              font: Self.font, color: CalendarStyle.muted)
+        }
     }
 }
 

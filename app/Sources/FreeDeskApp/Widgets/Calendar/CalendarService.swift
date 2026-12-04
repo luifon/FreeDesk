@@ -4,43 +4,84 @@ import EventKit
 import FreeDeskCore
 
 /// The one reader of the macOS calendars (EventKit) in FreeDesk. The
-/// calendar widget and the notch's meetings page read events through it, so
-/// both apply the same rules (`MeetingFilter`, `JoinLinks`, `Invitees`).
+/// calendar widget on every Dock and the notch's meetings page read events
+/// through it, so all apply the same rules (`MeetingFilter`, `JoinLinks`,
+/// `Invitees`) and share one query.
 ///
-/// FreeDesk asks for Calendars access only while a feature that uses it is
-/// turned on (`usesCalendar` in the configuration); the app delegate sets
-/// `inUse`. With `FREEDESK_MOCK=1` the service gives synthetic events
-/// (`CalendarMockData`) and never touches EventKit.
+/// - Use: the app delegate sets `setInUse` from the configuration
+///   (`usesCalendar`). FreeDesk asks for Calendars access only while a
+///   feature that uses it is on.
+/// - Access: read from macOS (`EKEventStore.authorizationStatus`) at every
+///   minute boundary, when FreeDesk becomes active and when a panel opens,
+///   so a grant in System Settings after a denial, or a revocation, shows
+///   within a minute without a relaunch. A change of access clears every
+///   stored event.
+/// - Events: one shared window (`CalendarQueryPlan.baseWindow`, whole days
+///   around today) is read on a background queue, mapped there, and stored
+///   in `CalendarEventCache`. It is read again when the store changes
+///   (changes within 0.5 s are combined), at each minute boundary, and when
+///   the day changes. Readers take slices of it on the main thread; the panel
+///   asks for other weeks and months, which are read the same way.
+/// - `FREEDESK_MOCK=1`: synthetic events (`CalendarMockData`), no EventKit.
 ///
-/// Main thread only.
+/// The public methods run on the main thread.
 final class CalendarService {
     static let shared = CalendarService()
 
     enum Access: Equatable {
         /// No feature that reads the calendar is turned on.
         case notUsed
-        /// The request is out (the macOS prompt can be on screen).
+        /// Waiting for the answer to the macOS prompt.
         case asking
         case granted
+        /// Denied, restricted, or write-only access.
         case denied
     }
 
-    private(set) var access: Access = .notUsed
-    /// Publishes after new events, new colors, a change of access, and every
-    /// 15 seconds while the calendar is in use (countdowns and urgency
-    /// depend on the time).
+    /// Publishes after new events, new colors, a change of access, and at
+    /// every minute boundary while the calendar is in use (countdowns and
+    /// urgency depend on the time).
     let changes = PassthroughSubject<Void, Never>()
 
     private let store = EKEventStore()
-    private var storeObserver: NSObjectProtocol?
+    /// Background queue for EventKit reads and the mapping of events.
+    private let queue = DispatchQueue(label: "dev.freedesk.calendar", qos: .userInitiated)
+
+    private(set) var inUse = false
+    private var authorization = EKEventStore.authorizationStatus(for: .event)
+    private var requesting = false
+    private var observers: [NSObjectProtocol] = []
     private var tick: Timer?
-    private var accessCallbacks: [(Bool) -> Void] = []
-    private var cache: [ClosedRange<Date>: [CalendarEvent]] = [:]
+    private var storeChangeWork: DispatchWorkItem?
+
+    private var cache = CalendarEventCache()
+    /// The shared window of the day the cache was filled for.
+    private var baseRange: DayRange?
+    /// Ranges being read now.
+    private var pending: Set<DayRange> = []
+    /// Increased whenever stored events become invalid; a read that started
+    /// before is dropped.
+    private var generation = 0
+    /// Calendar titles and own colors, read with the shared window.
+    private var metadata = Metadata()
+    /// The next timed meeting after the shared window, read only when the
+    /// window has none (a long break).
+    private(set) var meetingAfterWindow: CalendarEvent?
+
+    private struct Metadata {
+        var ownColors: [String: HexColor] = [:]
+        var titles: Set<String> = []
+    }
 
     /// Colors from `widgets.calendar.colorsFile`.
     private(set) var colors = CalendarColors()
     private var colorsPath: String?
     private var colorsWatcher: FileWatcher?
+
+    /// Per-calendar names and colors from `widgets.calendar.calendars`.
+    var overrides: [CalendarOverride] = [] {
+        didSet { if overrides != oldValue { changes.send() } }
+    }
 
     /// Synthetic data (`FREEDESK_MOCK=1`).
     private(set) var mock: CalendarMockData?
@@ -48,70 +89,127 @@ final class CalendarService {
     var rules = MeetingUrgencyRules()
     /// The machine's calendar and time zone, following changes to them.
     var days: CalendarDays { CalendarDays(calendar: .autoupdatingCurrent) }
+    private var plan: CalendarQueryPlan { CalendarQueryPlan(days: days) }
 
     private init() {}
 
     // MARK: Use and access
 
-    /// Turns calendar reading on or off. The first time it turns on, FreeDesk
-    /// asks for Calendars access.
-    func setInUse(_ inUse: Bool) {
-        if mock != nil { return }
-        if !inUse {
-            stopTick()
-            if access != .denied { access = .notUsed }
-            changes.send()
-            return
-        }
-        switch access {
-        case .granted: startTick()
-        case .asking, .denied: break
-        case .notUsed: requestAccess { _ in }
+    /// The state the tile, the panel and the notch show.
+    var access: Access {
+        if mock != nil { return .granted }
+        guard inUse else { return .notUsed }
+        switch authorization {
+        case .fullAccess: return .granted
+        case .notDetermined: return .asking
+        default: return requesting ? .asking : .denied
         }
     }
 
-    /// Asks for full access to events. `done` runs on the main thread with
-    /// the result.
-    func requestAccess(_ done: @escaping (Bool) -> Void) {
-        if mock != nil { done(true); return }
-        if access == .granted { done(true); return }
-        accessCallbacks.append(done)
-        guard access != .asking else { return }
-        access = .asking
+    /// Turns calendar reading on or off. Turning it on asks for access when
+    /// macOS has not been asked yet; turning it off stops the tick and the
+    /// observers and drops every stored event.
+    func setInUse(_ on: Bool) {
+        guard mock == nil, on != inUse else { if on { recheckAccess() }; return }
+        inUse = on
+        if on {
+            startObserving()
+            startTick()
+            recheckAccess()
+            if authorization == .notDetermined { requestAccess() }
+            refreshBase()
+        } else {
+            stopTick()
+            stopObserving()
+            invalidate()
+        }
         changes.send()
-        let handler: (Bool, Error?) -> Void = { [weak self] granted, error in
+    }
+
+    /// Reads the access state from macOS again. A change clears the stored
+    /// events and, with access, starts a new read.
+    func recheckAccess() {
+        guard mock == nil, inUse else { return }
+        let now = EKEventStore.authorizationStatus(for: .event)
+        guard now != authorization else { return }
+        freedeskLog("calendar: access changed to \(Self.name(now))")
+        authorization = now
+        invalidate()
+        if now == .fullAccess { refreshBase() }
+        changes.send()
+    }
+
+    private func requestAccess() {
+        guard !requesting else { return }
+        requesting = true
+        changes.send()
+        store.requestFullAccessToEvents { [weak self] _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let error { freedeskLog("calendar: access request failed: \(error.localizedDescription)") }
-                self.access = granted ? .granted : .denied
-                if granted {
-                    self.observeStore()
-                    self.startTick()
-                } else {
-                    freedeskLog("calendar: access denied")
-                }
-                self.cache.removeAll()
-                let callbacks = self.accessCallbacks
-                self.accessCallbacks.removeAll()
-                callbacks.forEach { $0(granted) }
+                self.requesting = false
+                // The answer applies only while a feature still uses the
+                // calendar; recheckAccess reads the result from macOS.
+                if self.inUse { self.recheckAccess() } else { self.authorization = EKEventStore.authorizationStatus(for: .event) }
                 self.changes.send()
             }
         }
-        store.requestFullAccessToEvents(completion: handler)
     }
 
-    private func observeStore() {
-        guard storeObserver == nil else { return }
-        storeObserver = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
-            self?.cache.removeAll()
-            self?.changes.send()
+    private static func name(_ s: EKAuthorizationStatus) -> String {
+        switch s {
+        case .fullAccess: return "full access"
+        case .notDetermined: return "not asked"
+        case .writeOnly: return "write only"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        @unknown default: return "unknown"
         }
     }
 
+    private func startObserving() {
+        guard observers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
+            self?.storeChanged()
+        })
+        observers.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.recheckAccess()
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.minuteTick()
+        })
+    }
+
+    private func stopObserving() {
+        for o in observers {
+            NotificationCenter.default.removeObserver(o)
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+        }
+        observers.removeAll()
+    }
+
+    /// Store changes often come in bursts (a sync of several calendars):
+    /// one read 0.5 s after the last of them.
+    private func storeChanged() {
+        storeChangeWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.invalidate()
+            self.refreshBase()
+        }
+        storeChangeWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    }
+
+    /// A timer at each minute boundary (the countdowns change then).
     private func startTick() {
         guard tick == nil else { return }
-        let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in self?.changes.send() }
-        t.tolerance = 1
+        let next = (Date().timeIntervalSinceReferenceDate / 60).rounded(.down) * 60 + 60
+        let t = Timer(fire: Date(timeIntervalSinceReferenceDate: next + 0.05), interval: 60, repeats: true) { [weak self] _ in
+            self?.minuteTick()
+        }
+        t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
         tick = t
     }
@@ -121,11 +219,27 @@ final class CalendarService {
         tick = nil
     }
 
+    private func minuteTick() {
+        recheckAccess()
+        refreshBase()
+        changes.send()
+    }
+
+    /// Drops every stored event and the metadata.
+    private func invalidate() {
+        generation += 1
+        cache.removeAll()
+        pending.removeAll()
+        baseRange = nil
+        metadata = Metadata()
+        meetingAfterWindow = nil
+    }
+
     /// Switches to synthetic data for `FREEDESK_MOCK=1`.
     func useMock(_ data: CalendarMockData) {
         mock = data
-        access = .granted
         colors = data.colors
+        inUse = true
         startTick()
         changes.send()
     }
@@ -139,33 +253,86 @@ final class CalendarService {
     // MARK: Events
 
     /// Meetings that take part of `start..<end`, every copy of a meeting in
-    /// several calendars included. Empty without access.
+    /// several calendars included. Answers from the stored events; a range
+    /// not read yet gives an empty list now and a `changes` signal when its
+    /// events arrive.
     func events(from start: Date, to end: Date) -> [CalendarEvent] {
         if let mock { return mock.events.filter { $0.start < end && $0.end > start } }
         guard access == .granted, start < end else { return [] }
-        let key = start...end
-        if let hit = cache[key] { return hit }
-        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
-        let events = store.events(matching: predicate).compactMap(Self.meeting)
-        if cache.count > 12 { cache.removeAll() }
-        cache[key] = events
-        return events
+        let base = plan.baseWindow(now: now())
+        if base != baseRange { refreshBase() }
+        if let hit = cache.events(from: start, to: end) { return hit }
+        if !base.contains(start, end) { read(plan.aligned(start, end), isBase: false) }
+        return []
+    }
+
+    /// Reads the shared window for today (again).
+    private func refreshBase() {
+        guard mock == nil, access == .granted else { return }
+        let base = plan.baseWindow(now: now())
+        if let old = baseRange, old != base { cache.drop(old) }
+        baseRange = base
+        read(base, isBase: true)
+    }
+
+    /// Reads `range` on the background queue and stores the result.
+    private func read(_ range: DayRange, isBase: Bool) {
+        guard !pending.contains(range) else { return }
+        pending.insert(range)
+        let gen = generation
+        let store = store
+        let after = range.end
+        queue.async { [weak self] in
+            let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
+            let events = store.events(matching: predicate).compactMap(Self.meeting)
+            var meta: Metadata?
+            var later: CalendarEvent?
+            if isBase {
+                meta = Self.readMetadata(store)
+                if !events.contains(where: { !$0.isAllDay && $0.end > Date() }) {
+                    later = Self.firstMeeting(store, after: after)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pending.remove(range)
+                guard gen == self.generation else { return }
+                self.cache.store(events, for: range, keep: self.baseRange)
+                if let meta { self.metadata = meta }
+                if isBase { self.meetingAfterWindow = later }
+                self.changes.send()
+            }
+        }
+    }
+
+    /// The first timed meeting within a year after `start`, read in 60-day
+    /// steps (background queue).
+    private static func firstMeeting(_ store: EKEventStore, after start: Date) -> CalendarEvent? {
+        var s = start
+        for _ in 0..<6 {
+            let e = s.addingTimeInterval(60 * 86400)
+            let found = store.events(matching: store.predicateForEvents(withStart: s, end: e, calendars: nil))
+                .compactMap(meeting).filter { !$0.isAllDay && $0.start >= start }
+                .sorted(by: CalendarSelection.order)
+            if let first = found.first { return first }
+            s = e
+        }
+        return nil
+    }
+
+    private static func readMetadata(_ store: EKEventStore) -> Metadata {
+        var m = Metadata()
+        for c in store.calendars(for: .event) where c.type != .birthday {
+            m.titles.insert(c.title)
+            if m.ownColors[c.title] == nil, let rgb = rgb(c.cgColor) { m.ownColors[c.title] = rgb }
+        }
+        return m
     }
 
     /// The color of each event calendar as the Calendar app shows it.
     func ownColors() -> [String: HexColor] {
         if let mock { return mock.ownColors }
-        guard access == .granted else { return [:] }
-        var out: [String: HexColor] = [:]
-        for c in store.calendars(for: .event) where out[c.title] == nil {
-            if let rgb = Self.rgb(c.cgColor) { out[c.title] = rgb }
-        }
-        return out
-    }
-
-    /// Per-calendar names and colors from `widgets.calendar.calendars`.
-    var overrides: [CalendarOverride] = [] {
-        didSet { if overrides != oldValue { changes.send() } }
+        return access == .granted ? metadata.ownColors : [:]
     }
 
     /// Names and colors of the calendars: configuration, colors file,
@@ -179,8 +346,7 @@ final class CalendarService {
     /// file that are found here, even in a week without their events.
     func knownCalendarTitles() -> Set<String> {
         if let mock { return Set(mock.ownColors.keys) }
-        guard access == .granted else { return [] }
-        return Set(store.calendars(for: .event).filter { $0.type != .birthday }.map(\.title))
+        return access == .granted ? metadata.titles : []
     }
 
     // MARK: Colors file
@@ -220,6 +386,7 @@ final class CalendarService {
             changes.send()
             return
         }
+        // The messages name entries by position only (no calendar titles).
         let (parsed, problems) = CalendarColors.parse(data)
         for p in problems.prefix(5) { freedeskLog("calendar: colors file: \(p)") }
         if parsed != colors {
@@ -228,15 +395,14 @@ final class CalendarService {
         }
     }
 
-    // MARK: EventKit mapping
+    // MARK: EventKit mapping (background queue)
 
     private static func meeting(_ e: EKEvent) -> CalendarEvent? {
         guard let start = e.startDate, let end = e.endDate, let calendar = e.calendar else { return nil }
         let organizer = e.organizer.map(record)
         let attendees = (e.attendees ?? []).map(record)
-        let own = Invitees.ownReply(organizer: organizer, attendees: attendees)
         guard MeetingFilter.keeps(isCanceled: e.status == .canceled, isBirthdayCalendar: calendar.type == .birthday,
-                                  ownReply: own) else { return nil }
+                                  currentUserDeclined: MeetingFilter.currentUserDeclined(attendees)) else { return nil }
         // calendarItemIdentifier differs per calendar copy; the start
         // separates the occurrences of a repeating event.
         let id = "\(e.calendarItemIdentifier)|\(calendar.calendarIdentifier)|\(Int(start.timeIntervalSince1970))"
@@ -245,7 +411,7 @@ final class CalendarService {
             location: e.location.flatMap { $0.isEmpty ? nil : $0 },
             joinLink: JoinLinks.find(eventURL: e.url, texts: [e.location, e.notes]),
             attendees: Invitees.list(organizer: organizer, attendees: attendees, calendarTitle: calendar.title),
-            ownReply: own, organizerName: e.organizer?.name)
+            ownReply: Invitees.ownReply(organizer: organizer, attendees: attendees), organizerName: e.organizer?.name)
     }
 
     private static func record(_ p: EKParticipant) -> ParticipantRecord {

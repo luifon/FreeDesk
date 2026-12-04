@@ -119,7 +119,15 @@ public enum Invitees {
 /// reader: canceled events, birthday calendars and invitations the operator
 /// declined are left out.
 public enum MeetingFilter {
-    public static func keeps(isCanceled: Bool, isBirthdayCalendar: Bool, ownReply: InvitationReply?) -> Bool {
-        !isCanceled && !isBirthdayCalendar && ownReply != .declined
+    /// `currentUserDeclined` is the answer of the operator's own attendee
+    /// entry, read directly (also when he is the organizer), as the Home
+    /// reader does.
+    public static func keeps(isCanceled: Bool, isBirthdayCalendar: Bool, currentUserDeclined: Bool) -> Bool {
+        !isCanceled && !isBirthdayCalendar && !currentUserDeclined
+    }
+
+    /// True when the operator's first own attendee entry declined.
+    public static func currentUserDeclined(_ attendees: [ParticipantRecord]) -> Bool {
+        attendees.first(where: \.isCurrentUser)?.reply == .declined
     }
 }

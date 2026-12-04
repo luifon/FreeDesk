@@ -100,11 +100,19 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
     }
 
     @Test func declinedCanceledAndBirthdaysAreNotMeetings() {
-        #expect(MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: false, ownReply: .pending))
-        #expect(MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: false, ownReply: nil))
-        #expect(!MeetingFilter.keeps(isCanceled: true, isBirthdayCalendar: false, ownReply: nil))
-        #expect(!MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: true, ownReply: nil))
-        #expect(!MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: false, ownReply: .declined))
+        #expect(MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: false, currentUserDeclined: false))
+        #expect(!MeetingFilter.keeps(isCanceled: true, isBirthdayCalendar: false, currentUserDeclined: false))
+        #expect(!MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: true, currentUserDeclined: false))
+        #expect(!MeetingFilter.keeps(isCanceled: false, isBirthdayCalendar: false, currentUserDeclined: true))
+    }
+
+    @Test func declineIsReadFromTheOwnAttendeeEntryEvenAsOrganizer() {
+        let me = p("Me", "me@example.com", me: true, reply: .declined)
+        // As organizer the operator has no "own reply" to show, but a
+        // declined own attendee entry still removes the event (Home's rule).
+        #expect(Invitees.ownReply(organizer: p("Me", "me@example.com", me: true), attendees: [me]) == nil)
+        #expect(MeetingFilter.currentUserDeclined([p("A", "a@example.com"), me]))
+        #expect(!MeetingFilter.currentUserDeclined([p("A", "a@example.com", reply: .declined)]))
     }
 }
 
@@ -116,6 +124,10 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(colors.color(for: "Short")?.hex == "#ffaa00")
         #expect(colors.color(for: "Home") == HexColor(red: 0x73, green: 0xe9, blue: 0xac))
         #expect(problems.count == 2)
+        // Messages name entries by position, never by the title (titles can
+        // be account addresses and the messages go to the log).
+        #expect(problems.allSatisfy { !$0.contains("Bad") && !$0.contains("Num") })
+        #expect(problems.first?.hasPrefix("entry 4:") == true)
     }
 
     @Test func rejectsWrongFiles() {
@@ -298,7 +310,7 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         let timed = ev("t", at(4, 8), minutes: 30)
         #expect(TimeGridLayout.blocks(day: at(4, 0), events: [allDay, timed], days: days).map(\.event.id) == ["t"])
         let sel = CalendarSelection(events: [timed, allDay])
-        #expect(sel.list(at(4, 0), days: days).map(\.id) == ["h", "t"])
+        #expect(sel.list(at(4, 0), days: days).map(\.id) == ["t", "h"])     // timed first, as the mock
     }
 
     @Test func hiddenCalendarsLeaveTheViews() {
@@ -365,6 +377,24 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(none.event == nil && none.title == CalendarTileModel.emptyTitle && none.label == "Calendar")
     }
 
+    @Test func countdownNeverSaysLiveBeforeTheStart() {
+        let e = ev("m", at(5, 11, 5), minutes: 30)
+        let justBefore = at(5, 11, 5).addingTimeInterval(-20)
+        #expect(CalendarTileModel.when(e, now: justBefore, days: days) == "in 1m")
+        #expect(CalendarTileModel.when(e, now: at(5, 11, 4).addingTimeInterval(1), days: days) == "in 1m")
+        #expect(CalendarTileModel.when(e, now: at(5, 11, 5), days: days) == "live")
+        #expect(CalendarTileModel.when(e, now: at(5, 9, 0).addingTimeInterval(30), days: days) == "in 2h05m")
+        // A week or more away: the date.
+        let far = ev("f", at(14, 9), minutes: 30)
+        #expect(CalendarTileModel.when(far, now: at(4, 10), days: days) == "14 Dec")
+    }
+
+    @Test func tileFindsAMeetingBeyondTheWindow() {
+        let later = ev("later", cal.date(from: DateComponents(year: 2027, month: 1, day: 12, hour: 9))!, minutes: 30)
+        let t = CalendarTileModel.make(events: [later], now: at(20, 10), days: days)
+        #expect(t.event?.id == "later" && t.timing == "09:00 · 12 Jan")
+    }
+
     @Test func countdownText() {
         let e = ev("m", at(5, 11, 5), minutes: 30)
         #expect(CalendarTileModel.when(e, now: at(5, 11, 2), days: days) == "in 3m")
@@ -378,5 +408,92 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(CalendarText.span(e, cal) == "09:30 - 10:00")
         #expect(CalendarText.detailWhen(e, cal) == "Fri 4 Dec · 09:30 – 10:00")
         #expect(CalendarText.listTitle(at(4, 0), cal) == "Friday 4 Dec")
+    }
+}
+
+@Suite struct CalendarWallClockTests {
+    private let ny: CalendarDays = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/New_York")!
+        return CalendarDays(calendar: c)
+    }()
+
+    private func nyDate(_ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
+        ny.calendar.date(from: DateComponents(year: 2026, month: m, day: d, hour: h, minute: min))!
+    }
+
+    @Test func springForwardKeepsMeetingsOnTheirHourRow() {
+        // 8 March 2026: 02:00 becomes 03:00 in New York.
+        let day = nyDate(3, 8, 0)
+        let e = ev("m", nyDate(3, 8, 9), minutes: 60)
+        let b = TimeGridLayout.blocks(day: day, events: [e], days: ny)[0]
+        #expect(b.top == 9 * 34)
+        #expect(b.height == 34 - 2)
+        #expect(TimeGridLayout.nowOffset(now: nyDate(3, 8, 10, 30), days: ny) == 10.5 * 34)
+    }
+
+    @Test func fallBackKeepsTheLastHourInsideTheGrid() {
+        // 1 November 2026: 02:00 becomes 01:00 again; the day has 25 hours.
+        let day = nyDate(11, 1, 0)
+        let e = ev("late", nyDate(11, 1, 23), minutes: 60)
+        let b = TimeGridLayout.blocks(day: day, events: [e], days: ny)[0]
+        #expect(b.top == 23 * 34)
+        #expect(b.top + b.height <= 24 * 34)
+        #expect(ny.wallHours(nyDate(11, 2, 0), dayStart: day) == 24)
+    }
+}
+
+@Suite struct CalendarQueryTests {
+    @Test func oneSharedWindowPerDayCoversEveryReader() {
+        let plan = CalendarQueryPlan(days: days)
+        let morning = plan.baseWindow(now: at(4, 0, 5)), evening = plan.baseWindow(now: at(4, 23, 55))
+        #expect(morning == evening)                                       // every tick of a day reuses it
+        // It changes only with the day's window: the next day of the same
+        // month grid keeps it, a day in the next month moves it.
+        #expect(plan.baseWindow(now: at(5, 0, 5)) == morning)
+        #expect(plan.baseWindow(now: cal.date(from: DateComponents(year: 2027, month: 1, day: 20, hour: 9))!) != morning)
+        let now = at(4, 23, 55)
+        #expect(morning.contains(now.addingTimeInterval(-3600), now.addingTimeInterval(18 * 3600)))    // notch
+        #expect(morning.contains(now.addingTimeInterval(-86400), now.addingTimeInterval(14 * 86400)))  // tile
+        var n = CalendarNavigation(now: now, days: days)
+        let week = n.range(days: days)
+        #expect(morning.contains(week.start, week.end))                   // the panel's first view
+        n.setMode(.month)
+        let month = n.range(days: days)
+        #expect(morning.contains(month.start, month.end))
+    }
+
+    @Test func cacheAnswersSlicesAndKeepsTheSharedWindow() {
+        let plan = CalendarQueryPlan(days: days)
+        let base = plan.baseWindow(now: at(4, 10))
+        var cache = CalendarEventCache()
+        #expect(cache.events(from: at(4, 9), to: at(4, 12)) == nil)
+        cache.store([ev("a", at(4, 9), minutes: 30), ev("b", at(6, 9), minutes: 30)], for: base, keep: base)
+        #expect(cache.events(from: at(4, 0), to: at(5, 0))?.map(\.id) == ["a"])
+        for i in 1...(CalendarEventCache.maxExtraRanges + 2) {
+            let r = plan.aligned(at(1, 0, month: 12).addingTimeInterval(Double(i) * 100 * 86400), at(1, 0, month: 12).addingTimeInterval(Double(i) * 100 * 86400 + 3600))
+            cache.store([], for: r, keep: base)
+        }
+        #expect(cache.entries[base] != nil)                               // never dropped
+        #expect(cache.entries.count == CalendarEventCache.maxExtraRanges + 1)
+        cache.removeAll()
+        #expect(cache.events(from: at(4, 0), to: at(5, 0)) == nil)
+    }
+
+    @Test func alignedRangesAreWholeDays() {
+        let plan = CalendarQueryPlan(days: days)
+        let r = plan.aligned(at(4, 10), at(6, 1))
+        #expect(r.start == at(4, 0) && r.end == at(7, 0))
+        let exact = plan.aligned(at(4, 0), at(5, 0))
+        #expect(exact.start == at(4, 0) && exact.end == at(5, 0))
+    }
+
+    @Test func legendWrapsSoEveryToggleStaysReachable() {
+        // A long title first: the later entries move to the next lines
+        // instead of disappearing.
+        let lines = FlowLayout.lines(widths: [900, 60, 60, 60, 500], available: 600, gap: 8)
+        #expect(lines == [[0], [1, 2, 3], [4]])
+        #expect(lines.flatMap { $0 } == [0, 1, 2, 3, 4])
+        #expect(FlowLayout.lines(widths: [], available: 600, gap: 8).isEmpty)
     }
 }

@@ -142,19 +142,28 @@ final class CalendarDetailsView: NSView {
     var onOpenURL: ((URL) -> Void)?
     private(set) var event: CalendarEvent?
 
+    private let box = NSView()
     private let scroll = CalendarScrollView()
     private let content = CalendarDetailsContent()
 
+    /// The outer view casts the mock's drop shadow; the inner box clips the
+    /// content to the rounded corners.
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.borderWidth = 1
-        layer?.borderColor = CalendarStyle.line2.cgColor
-        layer?.backgroundColor = CalendarStyle.panel.cgColor
-        layer?.masksToBounds = true
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.8
+        layer?.shadowRadius = 15
+        layer?.shadowOffset = CGSize(width: 0, height: -10)
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 8
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = CalendarStyle.line2.cgColor
+        box.layer?.backgroundColor = CalendarStyle.panel.cgColor
+        box.layer?.masksToBounds = true
+        addSubview(box)
         scroll.documentView = content
-        addSubview(scroll)
+        box.addSubview(scroll)
         content.onClose = { [weak self] in self?.onClose?() }
         content.onOpenURL = { [weak self] url in self?.onOpenURL?(url) }
     }
@@ -173,7 +182,8 @@ final class CalendarDetailsView: NSView {
 
     override func layout() {
         super.layout()
-        scroll.frame = bounds
+        box.frame = bounds
+        scroll.frame = box.bounds
         content.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: max(bounds.height, contentHeight))
     }
 }
@@ -220,10 +230,9 @@ final class CalendarDetailsContent: CalendarCanvas {
             out.append(Line(text: t, font: Self.titleFont, color: CalendarStyle.ink, gap: i == 0 ? 0 : 1))
         }
         out.append(Line(text: CalendarText.detailWhen(e, calendar), font: Self.font, color: CalendarStyle.muted, gap: 8))
+        // Only the shown name: with a configured name the calendar's own
+        // title (often an account address) stays off the screen.
         out.append(Line(text: name, font: Self.font, color: color))
-        if name != e.calendar {
-            out.append(Line(text: e.calendar, font: Self.small, color: CalendarStyle.faint, gap: 0))
-        }
         if e.ownReply == .pending {
             out.append(Line(text: "Not answered", font: Self.font, color: CalendarStyle.amber))
         }

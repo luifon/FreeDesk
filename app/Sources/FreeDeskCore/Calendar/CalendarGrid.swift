@@ -43,6 +43,19 @@ public struct CalendarDays: Sendable {
 
     public func isSameDay(_ a: Date, _ b: Date) -> Bool { calendar.isDate(a, inSameDayAs: b) }
 
+    /// The wall-clock time of `date` in hours on the day that starts at
+    /// `dayStart` (09:30 → 9.5): 0 before the day, 24 at or after its end.
+    /// The time grid's labels are wall-clock hours, so positions use the
+    /// clock reading, not the elapsed time: on a day with a summer-time
+    /// change a 09:00 meeting still sits on the 09:00 row.
+    public func wallHours(_ date: Date, dayStart: Date) -> Double {
+        let d0 = startOfDay(dayStart)
+        if date <= d0 { return 0 }
+        if date >= endOfDay(d0) { return 24 }
+        let c = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        return Double(c.hour ?? 0) + Double(c.minute ?? 0) / 60 + (Double(c.second ?? 0) + Double(c.nanosecond ?? 0) / 1e9) / 3600
+    }
+
     public func isSameMonth(_ a: Date, _ b: Date) -> Bool {
         calendar.isDate(a, equalTo: b, toGranularity: .month)
     }
@@ -246,10 +259,11 @@ public struct CalendarSelection: Sendable {
         return events.filter { !hidden.contains($0.calendar) && $0.overlaps(dayStart: s, dayEnd: e) }
     }
 
-    /// The list under the grid: all-day events first, then by start.
+    /// The list under the grid: timed events by start, then all-day events
+    /// (the mock's order, so holidays do not push the meetings down).
     public func list(_ day: Date, days: CalendarDays) -> [CalendarEvent] {
         let on = on(day, days: days)
-        return on.filter(\.isAllDay) + on.filter { !$0.isAllDay }
+        return on.filter { !$0.isAllDay } + on.filter(\.isAllDay)
     }
 }
 
@@ -307,8 +321,9 @@ public enum TimeGridLayout {
         let timed = events.filter { !$0.isAllDay && $0.overlaps(dayStart: d0, dayEnd: d1) }
         return columns(timed).map { e, c, n in
             let s = max(e.start, d0), en = min(e.end, d1)
-            let top = s.timeIntervalSince(d0) / 3600 * hourHeight
-            let h = max(minimumBlockHeight, en.timeIntervalSince(s) / 3600 * hourHeight - 2)
+            let startH = days.wallHours(s, dayStart: d0), endH = days.wallHours(en, dayStart: d0)
+            let top = startH * hourHeight
+            let h = max(minimumBlockHeight, max(0, endH - startH) * hourHeight - 2)
             return PlacedBlock(event: e, column: c, columns: n, top: top, height: h,
                                isShort: en.timeIntervalSince(s) <= shortBlockSeconds)
         }
@@ -316,7 +331,7 @@ public enum TimeGridLayout {
 
     /// Where the red current-time line is in the column of `now`'s day.
     public static func nowOffset(now: Date, days: CalendarDays, hourHeight: Double = hourHeight) -> Double {
-        now.timeIntervalSince(days.startOfDay(now)) / 3600 * hourHeight
+        days.wallHours(now, dayStart: now) * hourHeight
     }
 
     /// The scroll position that shows the time `now` with 1.5 hours above
@@ -392,14 +407,17 @@ public struct CalendarTileModel: Equatable, Sendable {
         events.filter { !$0.isAllDay && $0.end > now }.sorted(by: CalendarSelection.order).first
     }
 
-    /// "live", "in 12m", "in 2h05m"; a start a day or more away gives the
-    /// weekday ("Mon"). Minutes are rounded to the nearest minute, as in the
-    /// mock.
+    /// "live" from the start, "in 12m", "in 2h05m"; a start a day or more
+    /// away gives the weekday ("Mon"), a week or more the date ("12 Jan").
+    /// Minutes are rounded up, so the text never says "live" or "in 0m"
+    /// before the start.
     public static func when(_ e: CalendarEvent, now: Date, days: CalendarDays) -> String {
-        let m = Int((e.start.timeIntervalSince(now) / 60).rounded())
-        if m <= 0 { return "live" }
+        let seconds = e.start.timeIntervalSince(now)
+        if seconds <= 0 { return "live" }
+        let m = Int((seconds / 60).rounded(.up))
         if m < 60 { return "in \(m)m" }
         if m < 1440 { return "in \(m / 60)h" + String(format: "%02dm", m % 60) }
-        return CalendarText.format(e.start, "EEE", days.calendar)
+        if m < 7 * 1440 { return CalendarText.format(e.start, "EEE", days.calendar) }
+        return CalendarText.format(e.start, "d MMM", days.calendar)
     }
 }

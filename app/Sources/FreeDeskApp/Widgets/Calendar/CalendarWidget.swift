@@ -62,10 +62,16 @@ final class CalendarWidget: BuiltInWidgetProvider {
         recompute()
     }
 
-    func makePanel() -> WidgetPanelSource { CalendarPanelSource(widget: self) }
+    /// Opening the panel reads the access state again (a grant in System
+    /// Settings shows at once).
+    func makePanel() -> WidgetPanelSource {
+        service.recheckAccess()
+        return CalendarPanelSource(widget: self)
+    }
 
     /// The events of the next two weeks (and the last day, for a meeting
-    /// that is still running), for the tile and the flash.
+    /// that is still running), for the tile and the flash: a slice of the
+    /// service's shared window.
     private func nearEvents(now: Date) -> [CalendarEvent] {
         service.events(from: now.addingTimeInterval(-86400), to: now.addingTimeInterval(14 * 86400))
     }
@@ -74,7 +80,9 @@ final class CalendarWidget: BuiltInWidgetProvider {
         let now = service.now()
         let events = nearEvents(now: now)
         let look = service.appearance()
-        tile = CalendarTileModel.make(events: events, now: now, days: service.days, rules: service.rules, name: look.name)
+        // After a long break the next meeting can lie beyond the window.
+        let candidates = events + (service.meetingAfterWindow.map { [$0] } ?? [])
+        tile = CalendarTileModel.make(events: candidates, now: now, days: service.days, rules: service.rules, name: look.name)
         if let e = tile.event { tileColor = look.color(e.calendar) }
         let anyRed = events.contains { EventTimeState.of($0, now: now, rules: service.rules) == .now }
         setFlashing(anyRed)

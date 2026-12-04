@@ -190,13 +190,21 @@ final class CalendarTimeGridView: CalendarCanvas {
             let room = Int((r.height - 2 - Self.lineHeight) / Self.lineHeight)
             var y = r.minY + 1 + Self.lineHeight
             let lines = PanelDrawing.wrapped(e.displayTitle, width: tw, font: Self.blockFont, maxLines: max(1, room))
+            var lastWidth: CGFloat = 0
             for line in lines {
-                CalendarDraw.text(line, at: NSPoint(x: tx, y: y), font: Self.blockFont, color: ink)
+                lastWidth = CalendarDraw.text(line, at: NSPoint(x: tx, y: y), font: Self.blockFont, color: ink)
                 y += Self.lineHeight
             }
-            if e.ownReply == .pending, lines.count < room {
-                CalendarDraw.text("not answered", at: NSPoint(x: tx, y: y), font: Self.tagFont,
-                                  color: urgent?.ink ?? CalendarStyle.amber, maxWidth: tw)
+            if e.ownReply == .pending {
+                // After the title on its last line when it fits there (the
+                // mock's inline tag), else on the next line when there is one.
+                let tag = "not answered", tagColor = urgent?.ink ?? CalendarStyle.amber
+                let tagW = CalendarDraw.width(tag, Self.tagFont)
+                if lastWidth + 5 + tagW <= tw {
+                    CalendarDraw.text(tag, at: NSPoint(x: tx + lastWidth + 5, y: y - Self.lineHeight + 0.5), font: Self.tagFont, color: tagColor)
+                } else if lines.count < room {
+                    CalendarDraw.text(tag, at: NSPoint(x: tx, y: y), font: Self.tagFont, color: tagColor, maxWidth: tw)
+                }
             }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -251,11 +259,15 @@ final class CalendarMonthView: CalendarCanvas {
             // Dots and count at the bottom of the cell.
             var x = r.minX + 4
             let y = r.maxY - 4 - 11
+            // 7 points per dot; closer when many calendars must share the
+            // room left of the count.
+            let room = r.width - 8 - 24
+            let step = min(7, max(5.5, room / CGFloat(max(1, cell.calendars.count))))
             for calendar in cell.calendars {
                 if x + 5 > r.maxX - 24 { break }
                 model.color(calendar).withAlphaComponent(alpha).setFill()
                 NSBezierPath(ovalIn: NSRect(x: x, y: y + 3, width: 5, height: 5)).fill()
-                x += 7
+                x += step
             }
             if cell.count > 0 {
                 CalendarDraw.text("\(cell.count)", at: NSPoint(x: x + 1, y: y - 1), font: CalendarStyle.mono(9),
