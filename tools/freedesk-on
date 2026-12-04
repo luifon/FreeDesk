@@ -3,14 +3,20 @@
 #
 #   1. Check that the launchd plist and the app it names exist.
 #   2. Run the operator's hook hooks/before-on if it exists and is executable
-#      (for example: stop a fallback notch app).
+#      (for example: stop a fallback notch app, or quit another program that
+#      uses the same keys). The hook must exit 0 only when everything that
+#      conflicts with FreeDesk has stopped. When it fails, FreeDesk is not
+#      started.
 #   3. Enable the launchd job dev.freedesk.app and start it; check that the
 #      same FreeDesk process still runs 3 seconds later.
 #
-# If FreeDesk does not start or does not stay running, the script returns to
-# the off state: it disables and stops the job again and runs hooks/after-off
-# (so the fallback notch app runs again), then exits 1. FreeDesk hides the
-# macOS Dock only after it started, so the macOS Dock stays usable.
+# When step 2 or 3 fails, the script returns to the off state by running
+# freedesk-off from the same folder: it disables and stops the job, stops
+# every FreeDesk process, restores the settings FreeDesk changed, and only
+# then runs hooks/after-off, which starts the operator's fallback programs
+# again (also any that before-on stopped). Then it exits 1. Without a
+# freedesk-off next to this script, it disables and stops the job, waits
+# until no FreeDesk process runs, and runs hooks/after-off itself.
 #
 # tools/install-commands.sh installs it to ~/.local/bin. The launchd plist
 # is written by tools/install-launchd.sh.
@@ -19,8 +25,9 @@ set -uo pipefail
 LABEL="dev.freedesk.app"
 DOMAIN="gui/$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-SUPPORT="$HOME/Library/Application Support/FreeDesk"
+SUPPORT="${FREEDESK_SUPPORT_DIR:-$HOME/Library/Application Support/FreeDesk}"
 LOG_DIR="$HOME/Library/Logs/FreeDesk"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$LOG_DIR"
 exec > >(tee -a "$LOG_DIR/freedesk-onoff.log") 2>&1
 echo "== freedesk-on $(date '+%Y-%m-%d %H:%M:%S')"
@@ -41,10 +48,23 @@ job_pid() { launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { pr
 back_to_off() {
   echo "error: $1" >&2
   echo "returning to the off state" >&2
-  launchctl disable "$DOMAIN/$LABEL" || true
-  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-  local hook="$SUPPORT/hooks/after-off"
-  if [ -x "$hook" ]; then "$hook" || echo "warning: $hook exited with status $?" >&2; fi
+  if [ -x "$HERE/freedesk-off" ]; then
+    # freedesk-off stops FreeDesk before it runs hooks/after-off.
+    "$HERE/freedesk-off" || echo "error: freedesk-off did not finish every step; read its messages above" >&2
+  else
+    launchctl disable "$DOMAIN/$LABEL" || true
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    pkill -TERM -x FreeDesk 2>/dev/null || true
+    for _ in $(seq 1 100); do pgrep -x FreeDesk >/dev/null || break; sleep 0.1; done
+    pkill -KILL -x FreeDesk 2>/dev/null || true
+    for _ in $(seq 1 50); do pgrep -x FreeDesk >/dev/null || break; sleep 0.1; done
+    local hook="$SUPPORT/hooks/after-off"
+    if pgrep -x FreeDesk >/dev/null; then
+      echo "error: FreeDesk still runs; $hook was not run" >&2
+    elif [ -x "$hook" ]; then
+      "$hook" || echo "warning: $hook exited with status $?" >&2
+    fi
+  fi
   echo "FreeDesk stays off. See $LOG_DIR/freedesk.log" >&2
   exit 1
 }
@@ -52,7 +72,7 @@ back_to_off() {
 HOOK="$SUPPORT/hooks/before-on"
 if [ -x "$HOOK" ]; then
   echo "running $HOOK"
-  "$HOOK" || echo "warning: $HOOK exited with status $?"
+  "$HOOK" || back_to_off "$HOOK exited with status $?; FreeDesk was not started"
 fi
 
 launchctl enable "$DOMAIN/$LABEL" || back_to_off "launchctl enable $LABEL failed"
@@ -70,6 +90,7 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 [ -n "$PID" ] || back_to_off "FreeDesk did not start"
-sleep 3
+# FREEDESK_ON_SETTLE_SECONDS: only for tests (default 3).
+sleep "${FREEDESK_ON_SETTLE_SECONDS:-3}"
 [ "$(job_pid)" = "$PID" ] && kill -0 "$PID" 2>/dev/null || back_to_off "FreeDesk (pid $PID) did not stay running"
 echo "FreeDesk is on (pid $PID). Turn it off with: freedesk-off"
