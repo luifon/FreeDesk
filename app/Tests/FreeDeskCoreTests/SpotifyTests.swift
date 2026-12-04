@@ -393,7 +393,7 @@ struct SpotifyArtworkRetryTests {
 
     @Test("A failed cover waits 5 s, then 10 s, then 20 s; a success clears it")
     func backoff() {
-        var r = SpotifyArtworkRetry()
+        var r = RequestRetry.spotifyArtwork()
         #expect(r.mayLoad(url, at: t0))
         r.failed(url, at: t0)
         #expect(!r.mayLoad(url, at: t0.addingTimeInterval(1)))   // the next panel read does not retry
@@ -409,9 +409,9 @@ struct SpotifyArtworkRetryTests {
 
     @Test("The wait stops at 10 minutes and at most 32 URLs are kept")
     func limits() {
-        var r = SpotifyArtworkRetry()
+        var r = RequestRetry.spotifyArtwork()
         for i in 0..<30 { r.failed(url, at: t0.addingTimeInterval(Double(i))) }
-        #expect(r.retryAt(url) == t0.addingTimeInterval(29 + SpotifyArtworkRetry.maxDelay))
+        #expect(r.retryAt(url) == t0.addingTimeInterval(29 + r.maxDelay))
         for i in 0..<40 { r.failed("https://example.com/\(i).jpg", at: t0.addingTimeInterval(100 + Double(i))) }
         #expect(r.retryAt(url) == nil)                              // the oldest failure was dropped
         #expect(r.retryAt("https://example.com/39.jpg") != nil)

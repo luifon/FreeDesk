@@ -294,6 +294,10 @@ extension WidgetSettings {
             w.focus.longEvery = f.int("longEvery", default: w.focus.longEvery)
             f.finish()
         }
+        if let s = r.object("spotify") {
+            w.spotify.showLyrics = s.bool("showLyrics", default: w.spotify.showLyrics)
+            s.finish()
+        }
         if let items = r.list("custom") {
             w.custom = items.compactMap { p, item in
                 guard let c = ObjectReader.make(item, path: p, sink: r.sink) else { return nil }
@@ -341,6 +345,7 @@ extension WidgetSettings {
                 ("focus", .int(focus.focus)), ("short", .int(focus.short)), ("long", .int(focus.long)),
                 ("longEvery", .int(focus.longEvery)),
             ]))),
+            ("spotify", .object(JSONObject([("showLyrics", .bool(spotify.showLyrics))]))),
             ("custom", .array(custom.map { c in
                 var o = JSONObject([("id", .string(c.id)), ("file", .string(c.file)),
                                     ("surfaces", .strings(c.surfaces.map(\.rawValue)))])

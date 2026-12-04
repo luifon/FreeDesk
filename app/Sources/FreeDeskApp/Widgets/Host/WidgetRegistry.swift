@@ -27,6 +27,13 @@ protocol HostAwareWidget: AnyObject {
     var host: WidgetHost? { get set }
 }
 
+/// A built-in widget with items of its own in its tile's right-click menu
+/// (above the app's items on an app tile).
+@MainActor
+protocol TileMenuWidget: AnyObject {
+    func tileMenuItems() -> [NSMenuItem]
+}
+
 /// A built-in widget that reacts to a click on its tile before the host
 /// opens or closes the panel (the calendar tile acknowledges a flashing
 /// meeting; the panel still opens).

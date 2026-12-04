@@ -39,8 +39,9 @@ struct DockAppTileState {
     /// Brings the app forward, or starts it when it does not run (the second
     /// click of a double click).
     let activate: () -> Void
-    /// Shows the app's right-click menu (New Window, Quit, …) at the event.
-    let showMenu: (NSEvent, NSView) -> Void
+    /// Shows the app's right-click menu (New Window, Quit, …) at the event,
+    /// with the widget's own items (`TileMenuWidget`) above the app's items.
+    let showMenu: (NSEvent, NSView, [NSMenuItem]) -> Void
 }
 
 @MainActor

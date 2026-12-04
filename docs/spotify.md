@@ -49,7 +49,7 @@ icons.
 - Hover shows Spotify's window previews and a right click its app menu,
   as for app icons.
 
-## Panel (340 × 210 points)
+## Panel (340 × 210 points, plus the lyrics rows)
 
 The cover (loaded from Spotify's `artwork url`), the track name, artist
 and album; the position bar with the elapsed time and the length; the
@@ -85,6 +85,81 @@ the tile.
 A cover that cannot be loaded is tried again after 5 seconds, then after a
 wait that doubles each time, up to 10 minutes.
 
+## Lyrics
+
+The open panel always shows the lyrics of a track that has timed lyrics.
+One switch, "Lyrics on the Dock tile", controls only the closed tile. It is
+off by default and is stored in `config.json` as
+`widgets.spotify.showLyrics`. The switch is at the bottom of the panel, in
+the tile's right-click menu (above the app's items) and in Settings ›
+Widgets › Spotify.
+
+When Spotify has a track with timed lyrics:
+
+- With the switch on, the tile shows the line sung now (bright; gray while Spotify is paused)
+  and the next line (dim, smaller), with the position bar kept. A line
+  without text (a pause in the singing) and the time before the first line
+  show `♪`.
+- The panel (whatever the switch says) keeps its top part (cover, track, position bar with times,
+  buttons) and adds a 150-point lyrics area below the buttons. The area
+  scrolls by itself (0.35 seconds per line change): the line sung now is
+  white, larger and in the vertical middle; earlier and later lines are dim.
+
+When the track has no timed lyrics, nothing plays, or the lookup failed,
+the tile shows the track as with the switch off. The panel then shows a
+one-line note in place of the lyrics area: `Looking up timed lyrics…`,
+`No timed lyrics for this song`, or `Lyrics lookup failed: <reason> ·
+retry in <time>`. With the switch off, the tile is as described above.
+
+### Timing
+
+The line follows Spotify's position, read by the scripts above and moved
+forward between reads by the time passed while Spotify plays. A timer
+fires at each line change, so a line changes on time without a read.
+While the tile shows lyrics, Spotify plays and the panel is closed,
+FreeDesk reads Spotify every 4 seconds, so a seek done in Spotify moves the
+lyrics (Spotify's playback notification covers play, pause and a track
+change only). The open panel reads every second. While Spotify is paused,
+the position does not move and the lines stay.
+
+### Source: LRCLIB
+
+Timed lyrics come from LRCLIB (`https://lrclib.net`), with one request per
+new track:
+
+```
+GET https://lrclib.net/api/get?track_name=…&artist_name=…&album_name=…&duration=<seconds>
+User-Agent: FreeDesk/<version> (https://github.com/luifon/FreeDesk)
+```
+
+The request carries only the four track fields and the User-Agent (no
+cookies, no personal data). It runs in a background task with a
+10-second request timeout and a 20-second total timeout. The
+`syncedLyrics` field of the answer is LRC text; a 404, an answer with only
+plain lyrics, or an instrumental track counts as "no timed lyrics".
+Lyrics are looked up only while the panel is open or the tile switch is
+on; a running request is cancelled when the panel closes with the switch
+off, or when the track changes. Reopening the panel reads the cache, so it
+sends no new request for the same track. A failed lookup (no
+connection, a timeout, an HTTP error) is not cached and is tried again
+after 30 seconds, then after a wait that doubles each time, up to 10
+minutes.
+
+The LRC reader supports `[mm:ss]`, `[mm:ss.x]` to `[mm:ss.xxx]` and
+`[mm:ss:xx]` time tags, several time tags before one text, `[offset:±ms]`
+(a positive offset shows lines earlier), word time tags `<mm:ss.xx>`
+(removed) and ID tags such as `[ar:]` and `[ti:]` (ignored).
+
+### Cache
+
+Answers are cached in `~/Library/Application Support/FreeDesk/lyrics-cache/`,
+one JSON file per track (`<SHA-256 of the track fields>.json`, format
+`freedesk.lyrics/1`), so each track is requested once. A "no timed lyrics"
+answer expires after 7 days, because LRCLIB adds entries over time. The
+folder holds at most 1000 files and 10 MB: after a write over a limit, the
+least recently used files are deleted until it is at 90 % of each limit.
+Deleting the folder is safe; FreeDesk asks LRCLIB again.
+
 ## Files
 
 `spotify.json` in FreeDesk's support folder holds the last track (name,
@@ -97,4 +172,6 @@ changes. A file that cannot be read counts as no last track.
 `FREEDESK_MOCK=1` sends no Apple events and shows synthetic tracks.
 `FREEDESK_MOCK_SPOTIFY=<playing|paused|stopped|closed|starting|waiting|denied|noanswer|notinstalled>`
 picks the state (default `playing`); the buttons change the synthetic
-state.
+state. `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
+switch on with invented lines (`timed`) or the given state; no request is sent,
+and the switch changes only the running app, not `config.json`.

@@ -63,14 +63,16 @@ public struct SpotifyPanelPoll: Equatable, Sendable {
     }
 }
 
-/// Album cover requests that failed, so a cover that cannot be loaded is not
-/// requested on every read: the next try for a URL waits 5 seconds after the
-/// first failure and doubles after each further failure, up to 10 minutes.
-/// At most `capacity` URLs are remembered (the oldest failure is dropped).
-public struct SpotifyArtworkRetry: Equatable, Sendable {
-    public static let baseDelay: TimeInterval = 5
-    public static let maxDelay: TimeInterval = 600
-    public static let capacity = 32
+/// Requests that failed, by key, so a request that cannot succeed is not
+/// sent again on every read: the next try for a key waits `baseDelay` after
+/// the first failure and doubles after each further failure, up to
+/// `maxDelay`. At most `capacity` keys are remembered (the oldest failure is
+/// dropped). The Spotify widget uses one for album covers (keyed by URL) and
+/// one for lyrics lookups (keyed by track).
+public struct RequestRetry: Equatable, Sendable {
+    public let baseDelay: TimeInterval
+    public let maxDelay: TimeInterval
+    public let capacity: Int
 
     private struct Entry: Equatable, Sendable {
         var failures: Int
@@ -79,25 +81,38 @@ public struct SpotifyArtworkRetry: Equatable, Sendable {
     }
     private var entries: [String: Entry] = [:]
 
-    public init() {}
+    public init(baseDelay: TimeInterval, maxDelay: TimeInterval, capacity: Int) {
+        self.baseDelay = baseDelay
+        self.maxDelay = maxDelay
+        self.capacity = capacity
+    }
 
-    /// True when `url` may be requested at `now`.
-    public func mayLoad(_ url: String, at now: Date) -> Bool {
-        guard let e = entries[url] else { return true }
+    /// Album covers: 5 seconds after the first failure, up to 10 minutes,
+    /// 32 URLs.
+    public static func spotifyArtwork() -> RequestRetry { RequestRetry(baseDelay: 5, maxDelay: 600, capacity: 32) }
+
+    /// Lyrics lookups that failed (network error, timeout, server error):
+    /// 30 seconds after the first failure, up to 10 minutes, 32 tracks. A
+    /// track without lyrics is not a failure; the lyrics cache keeps that.
+    public static func lyrics() -> RequestRetry { RequestRetry(baseDelay: 30, maxDelay: 600, capacity: 32) }
+
+    /// True when `key` may be requested at `now`.
+    public func mayLoad(_ key: String, at now: Date) -> Bool {
+        guard let e = entries[key] else { return true }
         return now >= e.retryAt
     }
 
-    public mutating func failed(_ url: String, at now: Date) {
-        let count = (entries[url]?.failures ?? 0) + 1
-        let delay = min(Self.maxDelay, Self.baseDelay * pow(2, Double(min(count - 1, 20))))
-        entries[url] = Entry(failures: count, retryAt: now.addingTimeInterval(delay), failedAt: now)
-        if entries.count > Self.capacity, let oldest = entries.min(by: { $0.value.failedAt < $1.value.failedAt })?.key {
+    public mutating func failed(_ key: String, at now: Date) {
+        let count = (entries[key]?.failures ?? 0) + 1
+        let delay = min(maxDelay, baseDelay * pow(2, Double(min(count - 1, 20))))
+        entries[key] = Entry(failures: count, retryAt: now.addingTimeInterval(delay), failedAt: now)
+        if entries.count > capacity, let oldest = entries.min(by: { $0.value.failedAt < $1.value.failedAt })?.key {
             entries[oldest] = nil
         }
     }
 
-    public mutating func succeeded(_ url: String) { entries[url] = nil }
+    public mutating func succeeded(_ key: String) { entries[key] = nil }
 
-    /// The next allowed request for `url`, if it failed before.
-    public func retryAt(_ url: String) -> Date? { entries[url]?.retryAt }
+    /// The next allowed request for `key`, if it failed before.
+    public func retryAt(_ key: String) -> Date? { entries[key]?.retryAt }
 }

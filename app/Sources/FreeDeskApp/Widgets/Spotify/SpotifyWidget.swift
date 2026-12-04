@@ -31,12 +31,23 @@ import FreeDeskCore
 /// it, hover shows its window previews and a right click its app menu (the
 /// Dock and the widget host do this for every app tile).
 ///
+/// Lyrics (`SpotifyLyricsSource`): the open panel always shows a lyrics area
+/// when the track has timed lyrics. The switch "Lyrics on the Dock tile"
+/// (`widgets.spotify.showLyrics`) controls only the closed tile: on, it shows
+/// the line sung now and the next line in place of the track. Lyrics are
+/// looked up while the panel is open or the switch is on. The line follows the position interpolated from the last
+/// read (`SpotifyDisplay.position`): a one-shot timer fires at each line
+/// change, and while the tile shows lyrics and Spotify plays, Spotify is read
+/// every `SpotifyLyricsPoll.interval` seconds so a seek in Spotify moves the
+/// lyrics. The switch is in the panel, in the tile's right-click menu and in
+/// Settings › Widgets; it writes `config.json`.
+///
 /// With `FREEDESK_MOCK=1` no Apple event is sent: the widget shows a
 /// synthetic track, and `FREEDESK_MOCK_SPOTIFY=<playing|paused|stopped|
 /// closed|starting|waiting|denied|noanswer|notinstalled>` picks the state
 /// (default `playing`). The buttons change the synthetic state.
 @MainActor
-final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
+final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWidget, TileMenuWidget {
     let id = BuiltInWidget.spotify.rawValue
     static let tileWidth: CGFloat = 132
     static let panelSize = NSSize(width: 340, height: 210)
@@ -76,6 +87,19 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     private nonisolated(unsafe) var tileTimer: Timer?
     private nonisolated(unsafe) var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
+    weak var host: WidgetHost?
+
+    /// `widgets.spotify.showLyrics`. In mock mode it is not written to
+    /// `config.json`: `FREEDESK_MOCK_LYRICS` turns it on and the switch
+    /// changes only this value.
+    private(set) var showLyrics = false
+    private var lyricsSource: SpotifyLyricsSource?
+    /// Fires at the next line change while the tile or the panel shows
+    /// lyrics.
+    private nonisolated(unsafe) var lyricsLineTimer: Timer?
+    /// Reads Spotify while the tile shows lyrics and Spotify plays (seeks).
+    private nonisolated(unsafe) var lyricsPollTimer: Timer?
+
     let artwork = SpotifyArtwork()
     private let tileSubject = PassthroughSubject<Void, Never>()
     /// Publishes when the state changes; the open panel redraws.
@@ -92,10 +116,24 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
     deinit {
         panelTimer?.invalidate()
         tileTimer?.invalidate()
+        lyricsLineTimer?.invalidate()
+        lyricsPollTimer?.invalidate()
         for (center, token) in observers { center.removeObserver(token) }
     }
 
     func configure(_ config: FreeDeskConfig, mock: Bool) {
+        if lyricsSource == nil {
+            let mockLyrics = mock ? (ProcessInfo.processInfo.environment["FREEDESK_MOCK_LYRICS"] ?? "") : nil
+            let source = SpotifyLyricsSource(mock: mockLyrics)
+            source.onChange = { [weak self] in self?.lyricsChanged() }
+            lyricsSource = source
+            if let mockLyrics, !mockLyrics.isEmpty { showLyrics = true }
+        }
+        if !mock, config.widgets.spotify.showLyrics != showLyrics {
+            showLyrics = config.widgets.spotify.showLyrics
+            freedeskLog("spotify: lyrics on the Dock tile \(showLyrics ? "on" : "off")")
+            updateLyrics()
+        }
         if store == nil {
             let folder = FreeDeskPaths.standard.supportDirectory
             let s = SpotifyStore(url: folder.appendingPathComponent(mock ? "spotify.mock.json" : SpotifyStore.fileName))
@@ -119,6 +157,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         if inUse { startObserving() } else { stopObserving() }
         refresh()
         updateTileTimer()
+        updateLyricsTimers()
     }
 
     /// Starts or stops `tileTimer`. It fires about once per point of the
@@ -206,6 +245,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         if permission == .denied { permission = .unknown }
         refresh()
         poll.start(at: Date())
+        updateLyrics()
         let t = Timer(timeInterval: SpotifyPanelPoll.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -226,6 +266,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         guard openPanels == 0 else { return }
         panelTimer?.invalidate()
         panelTimer = nil
+        updateLyrics()
     }
 
     // MARK: State
@@ -337,6 +378,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
             tileSubject.send()
         }
         updateTileTimer()
+        updateLyrics()
         if let url = SpotifyDisplay.shownTrack(status)?.track.artworkURL { artwork.load(url) }
         stateChanged.send()
     }
@@ -499,6 +541,113 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
         }
     }
 
+    // MARK: Lyrics
+
+    /// The tile switch on or off, from the panel's switch or the right-click
+    /// menu: written to `config.json`, which configures the widget again.
+    func toggleShowLyrics() {
+        freedeskLog("spotify: lyrics switch pressed (now \(showLyrics ? "on" : "off"))")
+        if mock != nil {
+            showLyrics.toggle()
+            updateLyrics()
+            return
+        }
+        guard let editConfig = host?.editConfig else {
+            freedeskLog("spotify: the lyrics tile switch cannot be saved (no config writer)")
+            return
+        }
+        let on = !showLyrics
+        editConfig { config in
+            var c = config
+            c.widgets.spotify.showLyrics = on
+            return c
+        }
+    }
+
+    /// The switch's text in the panel, the right-click menu and Settings.
+    static let lyricsSwitchTitle = "Lyrics on the Dock tile"
+
+    func tileMenuItems() -> [NSMenuItem] {
+        let item = ClosureMenuItem(title: SpotifyWidget.lyricsSwitchTitle) { [weak self] in self?.toggleShowLyrics() }
+        item.state = showLyrics ? .on : .off
+        return [item]
+    }
+
+    /// The track that lyrics are looked up for: the one Spotify has now
+    /// (playing or paused), not the last track of a Spotify that does not run.
+    private var lyricsTrack: SpotifyTrack? {
+        if case .running(let s) = status { return s.track }
+        return nil
+    }
+
+    private func updateLyrics() {
+        lyricsSource?.update(enabled: lyricsWanted, track: lyricsTrack)
+        updateLyricsTimers()
+    }
+
+    private func lyricsChanged() {
+        tileSubject.send()
+        stateChanged.send()
+        updateLyricsTimers()
+    }
+
+    /// The lyrics state shown now; `.off` while lyrics are not wanted or no
+    /// track plays.
+    /// Lyrics are looked up while the panel is open (it always shows them)
+    /// or the tile switch is on.
+    private var lyricsWanted: Bool { showLyrics || openPanels > 0 }
+
+    var lyricsState: LyricsState {
+        guard lyricsWanted, lyricsTrack != nil else { return .off }
+        return lyricsSource?.state ?? .off
+    }
+
+    /// The timed lyrics and the position shown now (a track in Spotify,
+    /// timed lyrics found, the panel open or the tile switch on).
+    var shownLyrics: (lyrics: SyncedLyrics, position: Double)? {
+        guard let lyrics = lyricsState.lyrics, case .running(let s) = status else { return nil }
+        return (lyrics, SpotifyDisplay.position(s, readAt: readAt, now: Date()))
+    }
+
+    /// Starts or stops the line timer and the position reads.
+    private func updateLyricsTimers() {
+        lyricsLineTimer?.invalidate()
+        lyricsLineTimer = nil
+        var playing = false
+        if case .running(let s) = status { playing = s.playback == .playing }
+        let shown = ((inUse && showLyrics) || openPanels > 0) ? shownLyrics : nil
+
+        // The next line change: redraw the tile and the panel then.
+        if playing, let (lyrics, position) = shown, let next = lyrics.nextChange(after: position) {
+            let delay = max(0.02, next - position + 0.01)
+            let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.tileSubject.send()
+                    self.stateChanged.send()
+                    self.updateLyricsTimers()
+                }
+            }
+            t.tolerance = 0.02
+            RunLoop.main.add(t, forMode: .common)
+            lyricsLineTimer = t
+        }
+
+        // Position reads while only the tile shows lyrics (the open panel
+        // reads every second already).
+        let poll = playing && inUse && showLyrics && openPanels == 0 && shown != nil && mock == nil
+        if poll, lyricsPollTimer?.isValid == true { return }
+        lyricsPollTimer?.invalidate()
+        lyricsPollTimer = nil
+        guard poll else { return }
+        let t = Timer(timeInterval: SpotifyLyricsPoll.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.read() }
+        }
+        t.tolerance = 0.5
+        RunLoop.main.add(t, forMode: .common)
+        lyricsPollTimer = t
+    }
+
     // MARK: Display
 
     /// The position shown now.
@@ -511,7 +660,9 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget {
 }
 
 /// The Dock tile: the Spotify mark and `SPOTIFY`, the play glyph and the
-/// track, and a position bar along the bottom. The mark is always in
+/// track, and a position bar along the bottom. With the lyrics switch on, while timed
+/// lyrics are found, the two text lines are the line sung now (bright) and
+/// the next line (dim), as in the approved mock. The mark is always in
 /// Spotify green; the glyph and the bar are green while Spotify plays and
 /// gray when it does not. The track text keeps the normal ink colors.
 @MainActor
@@ -552,6 +703,10 @@ final class SpotifyTileFace: TileFace {
 
         let text = SpotifyDisplay.tile(widget.status)
         let stateColor = text.playing ? Self.green : Theme.faint
+        if widget.showLyrics, let shown = widget.shownLyrics {
+            drawLyrics(shown.lyrics, at: shown.position, in: bounds, playing: text.playing, stateColor: stateColor)
+            return
+        }
         let w = bounds.width - 2 * Self.inset
         let labelFont = WidgetTileView.labelFont
         let valueFont = WidgetTileView.valueFont
@@ -580,15 +735,46 @@ final class SpotifyTileFace: TileFace {
         PanelDrawing.text(PanelDrawing.truncate(text.value, bounds.maxX - Self.inset - x, valueFont),
                           NSPoint(x: x, y: valueY), valueFont, Self.color(text.tone))
 
-        // Position bar: a gray track with the played part in the state color.
-        if let progress = SpotifyDisplay.tileProgress(widget.status, readAt: widget.readAt, now: Date()) {
-            let track = NSRect(x: bounds.minX + Self.inset, y: layout.bottom, width: w, height: Self.barHeight)
-            Theme.border.setFill()
-            NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
-            stateColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: track.width * progress, height: track.height),
-                         xRadius: 1, yRadius: 1).fill()
+        drawBar(in: bounds, bottom: layout.bottom, stateColor: stateColor)
+    }
+
+    /// The font of the line sung now (the value line's font).
+    static let lyricFont = WidgetTileView.valueFont
+    /// The font of the next line.
+    static let nextLyricFont = Theme.mono(9.5)
+    /// The color of the line sung now while Spotify plays (the mock's white).
+    static let lyricInk = NSColor.white
+    /// The color of the next line (the mock's #6c6a63).
+    static let nextLyricInk = NSColor(hex: 0x6c6a63)
+
+    /// Lyrics on the tile: the line sung now in the value font, bright (muted while
+    /// Spotify is paused), the next line below it in a smaller dim font, and
+    /// the position bar.
+    private func drawLyrics(_ lyrics: SyncedLyrics, at position: Double, in bounds: NSRect, playing: Bool, stateColor: NSColor) {
+        let lines = LyricsDisplay.tileLines(lyrics, at: position)
+        let x = bounds.minX + Self.inset
+        let w = bounds.width - 2 * Self.inset
+        // The same block as the normal tile, with the current line in the
+        // place of the label line and the next line in the place of the value.
+        let layout = TileTextLayout(in: bounds, x: x, below: Self.barGap + Self.barHeight, labelFont: Self.lyricFont)
+        PanelDrawing.text(PanelDrawing.truncate(lines.current, w, Self.lyricFont), layout.labelOrigin, Self.lyricFont,
+                          playing ? Self.lyricInk : Theme.muted)
+        if let next = lines.next {
+            PanelDrawing.text(PanelDrawing.truncate(next, w, Self.nextLyricFont), layout.valueOrigin, Self.nextLyricFont,
+                              Self.nextLyricInk)
         }
+        drawBar(in: bounds, bottom: layout.bottom, stateColor: stateColor)
+    }
+
+    /// Position bar: a gray track with the played part in the state color.
+    private func drawBar(in bounds: NSRect, bottom: CGFloat, stateColor: NSColor) {
+        guard let progress = SpotifyDisplay.tileProgress(widget.status, readAt: widget.readAt, now: Date()) else { return }
+        let track = NSRect(x: bounds.minX + Self.inset, y: bottom, width: bounds.width - 2 * Self.inset, height: Self.barHeight)
+        Theme.border.setFill()
+        NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
+        stateColor.setFill()
+        NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: track.width * progress, height: track.height),
+                     xRadius: 1, yRadius: 1).fill()
     }
 }
 
@@ -621,14 +807,14 @@ enum SpotifyMark {
 
 /// Album covers, loaded once per URL (only `https` URLs from Spotify). A
 /// URL whose request failed is tried again only after a growing wait
-/// (`SpotifyArtworkRetry`), so an open panel does not request it on every
+/// (`RequestRetry.spotifyArtwork`), so an open panel does not request it on every
 /// read.
 @MainActor
 final class SpotifyArtwork {
     private var images: [String: NSImage] = [:]
     private var order: [String] = []
     private var loading: Set<String> = []
-    private var retry = SpotifyArtworkRetry()
+    private var retry = RequestRetry.spotifyArtwork()
     var onLoad: (() -> Void)?
 
     static let keep = 8

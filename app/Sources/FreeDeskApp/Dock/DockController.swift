@@ -568,7 +568,9 @@ final class DockController {
 
     // MARK: menus
 
-    fileprivate func showAppMenu(_ id: String, event: NSEvent, view: NSView) {
+    /// The app's right-click menu. `widgetItems` (a widget tile's own
+    /// items) come first, then a separator and the app's items.
+    fileprivate func showAppMenu(_ id: String, event: NSEvent, view: NSView, widgetItems: [NSMenuItem] = []) {
         guard let app = entry(id) else { return }
         let option = NSEvent.modifierFlags.contains(.option)
         let hasWindowsHere = (workspaces?.windowCounts(pids: app.pids).active ?? 0) > 0
@@ -577,6 +579,10 @@ final class DockController {
                                         groupName: content.group(containing: id)?.group.name)
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if !widgetItems.isEmpty {
+            for item in widgetItems { menu.addItem(item) }
+            menu.addItem(.separator())
+        }
         for item in items {
             switch item {
             case .separator:
@@ -827,7 +833,9 @@ final class DockController {
         let id = app.id
         return DockAppTileState(bundleId: app.bundleId ?? "", isRunning: app.isRunning,
                                 activate: { [weak self] in self?.click(id) },
-                                showMenu: { [weak self] event, view in self?.showAppMenu(id, event: event, view: view) })
+                                showMenu: { [weak self] event, view, widgetItems in
+                                    self?.showAppMenu(id, event: event, view: view, widgetItems: widgetItems)
+                                })
     }
 
     var dockFrames: [CGRect] { docks.values.map(\.frame) }

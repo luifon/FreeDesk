@@ -260,6 +260,11 @@
             "longEvery": { "type": "integer", "minimum": 1, "maximum": 20 }
           }
         },
+        "spotify": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "showLyrics": { "type": "boolean" } }
+        },
         "custom": {
           "type": "array",
           "items": {

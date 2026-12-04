@@ -210,6 +210,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func startWidgets() {
         widgetLibrary = WidgetLibrary()
         widgetHost = WidgetHost(library: widgetLibrary)
+        widgetHost.editConfig = { [weak self] change in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let base = self.appConfig.active
+                self.appConfig.save(change(base), base: base)
+            }
+        }
         if !RunMode.usesSyntheticData {
             widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
         }

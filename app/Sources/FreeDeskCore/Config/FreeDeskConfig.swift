@@ -226,17 +226,19 @@ public struct WidgetSettings: Equatable, Sendable {
     public var screenshots: ScreenshotSettings
     public var quickNote: QuickNoteSettings
     public var focus: FocusSettings
+    public var spotify: SpotifySettings
     public var custom: [CustomWidget]
 
     public init(system: SystemThresholds = .init(), clocks: [CityClock] = [], calendar: CalendarSettings = .init(),
                 screenshots: ScreenshotSettings = .init(), quickNote: QuickNoteSettings = .init(),
-                focus: FocusSettings = .init(), custom: [CustomWidget] = []) {
+                focus: FocusSettings = .init(), spotify: SpotifySettings = .init(), custom: [CustomWidget] = []) {
         self.system = system
         self.clocks = clocks
         self.calendar = calendar
         self.screenshots = screenshots
         self.quickNote = quickNote
         self.focus = focus
+        self.spotify = spotify
         self.custom = custom
     }
 
@@ -342,6 +344,14 @@ public struct ScreenshotSettings: Equatable, Sendable {
 public struct QuickNoteSettings: Equatable, Sendable {
     public var enabled: Bool
     public init(enabled: Bool = true) { self.enabled = enabled }
+}
+
+public struct SpotifySettings: Equatable, Sendable {
+    /// "Lyrics on the Dock tile": the Spotify tile shows the line sung now
+    /// and the next line (`docs/spotify.md`). The panel shows lyrics
+    /// whatever this says.
+    public var showLyrics: Bool
+    public init(showLyrics: Bool = false) { self.showLyrics = showLyrics }
 }
 
 /// Focus timer lengths in minutes; a long break follows every `longEvery`-th

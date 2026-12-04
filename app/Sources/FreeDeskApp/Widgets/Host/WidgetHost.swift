@@ -108,11 +108,12 @@ final class WidgetHost {
     /// `displayId` is the display of the Dock that shows the tile; tiles of
     /// the same widget on different displays are different tiles.
     func makeTile(widgetId: String, appBundleId: String? = nil, displayId: UInt32? = nil,
-                  activate: (() -> Void)? = nil, showMenu: ((NSEvent, NSView) -> Void)? = nil) -> WidgetTileView {
+                  activate: (() -> Void)? = nil,
+                  showMenu: ((NSEvent, NSView, [NSMenuItem]) -> Void)? = nil) -> WidgetTileView {
         let t = WidgetTileView(widgetId: widgetId, appBundleId: appBundleId)
         t.displayId = displayId
         t.onClick = { [weak self] tile, time in self?.clicked(tile, at: time) }
-        t.onRightClick = showMenu
+        t.onRightClick = rightClickHandler(widgetId: widgetId, appMenu: showMenu)
         // A tile that leaves its window takes its open panel with it; the
         // tile stays registered in case the Dock adds it again.
         t.onRemoved = { [weak self] tile in
@@ -130,6 +131,32 @@ final class WidgetHost {
         update(t)   // also sets the width; the tile is not in a window yet
         return t
     }
+
+    /// The right click of a tile: the app's menu of an app tile, with the
+    /// widget's own items (`TileMenuWidget`) first; a widget tile without an
+    /// app shows only the widget's items. `nil` (no menu of its own) when
+    /// there is neither, so the Dock's background menu shows.
+    private func rightClickHandler(widgetId: String,
+                                   appMenu: ((NSEvent, NSView, [NSMenuItem]) -> Void)?) -> ((NSEvent, NSView) -> Void)? {
+        let hasItems = builtIn(widgetId) is TileMenuWidget
+        guard appMenu != nil || hasItems else { return nil }
+        return { [weak self] event, view in
+            let items = (self?.builtIn(widgetId) as? TileMenuWidget)?.tileMenuItems() ?? []
+            if let appMenu {
+                appMenu(event, view, items)
+            } else if !items.isEmpty {
+                let menu = NSMenu()
+                menu.autoenablesItems = false
+                for item in items { menu.addItem(item) }
+                NSMenu.popUpContextMenu(menu, with: event, for: view)
+            }
+        }
+    }
+
+    /// Writes a change to `config.json` through the app's merging save
+    /// (`AppConfig.save`); set by the app delegate. A built-in widget calls
+    /// it for a switch of its own (the Spotify lyrics mode).
+    var editConfig: ((_ change: (FreeDeskConfig) -> FreeDeskConfig) -> Void)?
 
     private func reanchorOrClose(leaving old: WidgetTileView) {
         guard let p = panel, p.anchor === old || p.anchor == nil else { return }
@@ -500,6 +527,7 @@ final class WidgetPanelWindow: NSPanel {
 
     private func outsideClick() {
         guard !editingFreeText else { return }
+        freedeskLog("widgets: panel \(binder.widgetId) closed by a click outside it")
         dismissFromInside()
     }
 

@@ -145,6 +145,7 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 | `screenshots` | `folder` (absolute or `~/…`; made when missing), `copyToClipboard`, `keep` (1–100), `changeMacOSSettings` (macOS saves screenshots to `folder` with no floating preview; see `docs/screenshots.md`). |
 | `quickNote.enabled` | Show the quick-note widget; `false` removes its tile from every Dock. The queue files are in `docs/quick-note.md`. |
 | `focus` | `focus`, `short`, `long` minutes (1–240), `longEvery` (1–20). |
+| `spotify.showLyrics` | "Lyrics on the Dock tile" (default `false`): the Spotify tile shows the line sung now and the next line in place of the track. The Spotify panel shows lyrics whatever this says. Lyrics come from LRCLIB and are looked up only while the panel is open or this is `true`. See `docs/spotify.md`. |
 | `custom` | File-fed widgets: `id` (not a built-in id), `file` (a name ending in `.widget.json`, in `~/Library/Application Support/FreeDesk/widgets/`), `surfaces` (`dock`, `notch`), `dismissUntilChanged`. The file format is in `docs/widgets.md`. |
 
 ### `actions`

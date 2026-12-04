@@ -146,6 +146,8 @@ struct WidgetsTab: View {
                 FDPicker(options: [(true, "widget"), (false, "icon")], selection: spotifyAsWidget, width: 120)
             }
             Note(text: "As a widget, the Spotify tile replaces Spotify's Dock icon: a click opens the player, a double click brings Spotify forward. FreeDesk needs the Automation permission for Spotify (Settings › Permissions).")
+            FieldRow(label: "Lyrics") { FDCheckbox(label: "Lyrics on the Dock tile", isOn: w.spotify.showLyrics) }
+            Note(text: "On, the Spotify tile shows the line sung now and the next line in place of the track. The player panel always shows a lyrics area under the buttons when the song has timed lyrics. Timed lyrics come from LRCLIB (lrclib.net): one request per new track, with the track name, artist, album and length, cached in ~/Library/Application Support/FreeDesk/lyrics-cache/. Lyrics are looked up only while the panel is open or this is on. The same switch is in the Spotify panel and in the tile's right-click menu.")
 
             SectionTitle(text: "Your own widgets")
             Note(text: "Each one reads a file that a local program writes in the FreeDesk widget format, in ~/Library/Application Support/FreeDesk/widgets/.")
