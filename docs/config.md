@@ -174,6 +174,13 @@ can delete it.
 `frame` is `[x, y, width, height]` in points, in global coordinates with the
 origin at the top left of the main display.
 
+Each window may also have `document`, the file URL of its document when the
+app gives one; it is compared first when FreeDesk chooses a saved entry for a
+window. FreeDesk writes the file when "Save layout for <workspace>" is pressed
+in Settings → Layout; how the saved layout is used is described in
+[workspaces.md](workspaces.md). The window records of workspaces are in a
+separate file, `windows.json`, that only FreeDesk writes.
+
 ## Schema changes
 
 A change to the format raises `FreeDeskConfig.currentSchemaVersion` and adds a

@@ -31,6 +31,9 @@ public struct FreeDeskPaths: Sendable, Equatable {
     public var config: URL { supportDirectory.appendingPathComponent(FreeDeskConfig.fileName) }
     /// Saved window layouts per workspace (`SavedLayouts`).
     public var layouts: URL { supportDirectory.appendingPathComponent(SavedLayouts.fileName) }
+    /// The window records of workspaces and the active workspace
+    /// (`WorkspaceState`); written by FreeDesk only.
+    public var windows: URL { supportDirectory.appendingPathComponent(WorkspaceStateStore.fileName) }
 
     /// Location for the weather producer (`producers/weather/`): latitude,
     /// longitude, place name. FreeDesk itself does not read it.

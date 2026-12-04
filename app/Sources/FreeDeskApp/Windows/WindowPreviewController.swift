@@ -9,6 +9,10 @@ import FreeDeskCore
 @MainActor
 protocol WindowPreviewWorkspaceProvider: AnyObject {
     func previewSplit(app: DockAppEntry, windows: [PreviewWindow]) -> (shown: [PreviewWindow], other: OtherWorkspaceWindows?)
+    /// The other workspaces (id, name) for a card's "Move to" menu.
+    func moveTargets() -> [(id: String, name: String)]
+    /// Moves one window to another workspace.
+    func move(window: WindowKey, to workspace: String)
 }
 
 @MainActor
@@ -336,7 +340,8 @@ final class WindowPreviewController {
             openSettings: { note in
                 let permission: Permission = note == .screenRecordingNeeded ? .screenRecording : .accessibility
                 NSWorkspace.shared.open(permission.settingsURL)
-            }))
+            },
+            menu: { [weak self] i, event, view in self?.showCardMenu(i, event: event, view: view) }))
 
         let anchorRect = dockWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         var origin = WindowPreviewLayout.origin(panelSize: newLayout.panelSize, anchorMidX: anchorRect.midX,
@@ -470,6 +475,24 @@ final class WindowPreviewController {
             if !WindowActions.close(element) { freedeskLog("previews: the window has no close button that answers") }
         }
         relist(after: 0.4)
+    }
+
+    /// Right-click on a card: "Move to <workspace>" for each other
+    /// workspace (P5). The moved window is minimized and the panel updates.
+    private func showCardMenu(_ i: Int, event: NSEvent, view: NSView) {
+        guard let provider = WindowPreviewSources.workspaces, content.cards.indices.contains(i),
+              let id = content.cards[i].window.windowId else { return }
+        let key = WindowKey(pid: content.cards[i].window.pid, windowId: id)
+        let targets = provider.moveTargets()
+        guard !targets.isEmpty else { return }
+        let menu = NSMenu()
+        for target in targets {
+            menu.addItem(ClosureMenuItem(title: "Move to \(target.name)") { [weak self] in
+                provider.move(window: key, to: target.id)
+                self?.relist(after: 0.7)
+            })
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
     private func minimize(_ i: Int) {

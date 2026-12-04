@@ -53,6 +53,9 @@ public struct SavedWindow: Equatable, Sendable {
     public var app: String
     /// The window title when it was saved; used to tell an app's windows apart.
     public var title: String?
+    /// The window's document (`kAXDocumentAttribute`, a file URL) when the
+    /// app gives one; the first thing compared to choose an entry.
+    public var document: String?
     /// The display's UUID (`CGDisplayCreateUUIDFromDisplayID`).
     public var display: String
     /// Position and size in points, in global screen coordinates with the
@@ -67,9 +70,10 @@ public struct SavedWindow: Equatable, Sendable {
         }
     }
 
-    public init(app: String, title: String? = nil, display: String, frame: Frame) {
+    public init(app: String, title: String? = nil, document: String? = nil, display: String, frame: Frame) {
         self.app = app
         self.title = title
+        self.document = document
         self.display = display
         self.frame = frame
     }
@@ -93,13 +97,14 @@ extension SavedLayouts: ConfigDocument {
                     layout.windows = windows.compactMap { wp, wv in
                         guard let o = ObjectReader.make(wv, path: wp, sink: sink) else { return nil }
                         defer { o.finish() }
-                        let app = o.string("app"), title = o.optionalString("title"), display = o.string("display")
+                        let app = o.string("app"), title = o.optionalString("title"), document = o.optionalString("document")
+                        let display = o.string("display")
                         guard case .array(let nums)? = o.raw("frame"), nums.count == 4,
                               let values = Optional(nums.compactMap(Self.number)), values.count == 4 else {
                             sink.add(wp.appending("frame"), "expected [x, y, width, height]")
                             return nil
                         }
-                        return SavedWindow(app: app, title: title, display: display,
+                        return SavedWindow(app: app, title: title, document: document, display: display,
                                            frame: .init(x: values[0], y: values[1], width: values[2], height: values[3]))
                     }
                 }
@@ -156,6 +161,7 @@ extension SavedLayouts: ConfigDocument {
                     ("windows", .array(layout.windows.map { w in
                         var o = JSONObject([("app", .string(w.app))])
                         if let t = w.title { o["title"] = .string(t) }
+                        if let d = w.document { o["document"] = .string(d) }
                         o["display"] = .string(w.display)
                         o["frame"] = .array([num(w.frame.x), num(w.frame.y), num(w.frame.width), num(w.frame.height)])
                         return .object(o)

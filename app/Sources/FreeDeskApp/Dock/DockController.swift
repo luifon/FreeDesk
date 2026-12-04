@@ -36,14 +36,25 @@ final class DockController {
     /// Entries started by a click that have no process yet.
     private var launching: Set<String> = []
 
-    /// The workspace whose apps the Dock shows. Until workspaces exist (P5)
-    /// this is the first workspace in the configuration.
+    /// The workspace whose apps the Dock shows; set by `WorkspaceManager`
+    /// (the first workspace until it starts).
     var currentWorkspaceId: String? {
         didSet { if currentWorkspaceId != oldValue { scheduleRefresh() } }
     }
 
+    /// Window membership (P5): hides apps whose windows are all in other
+    /// workspaces, and gives the "Move windows to" menu items.
+    private weak var workspaces: WorkspaceManager?
+    private var workspaceSubscription: AnyCancellable?
+
     init(appConfig: AppConfig) {
         self.appConfig = appConfig
+    }
+
+    func bind(workspaces: WorkspaceManager) {
+        self.workspaces = workspaces
+        workspaceSubscription = workspaces.changed.sink { [weak self] in self?.scheduleRefresh() }
+        scheduleRefresh()
     }
 
     private var config: FreeDeskConfig { appConfig.active }
@@ -112,6 +123,12 @@ final class DockController {
         content = DockModel.build(workspace: workspace, settings: config.dock, processes: processes,
                                   ownPid: getpid(),
                                   appName: { SystemCatalog.isInstalled($0) ? SystemCatalog.appName($0) : nil })
+        // Minimized windows of another workspace do not show in this
+        // workspace's Dock: an app that is not pinned here and has windows
+        // only in other workspaces is left out.
+        if let hidden = workspaces?.hiddenDockEntries(content.apps), !hidden.isEmpty {
+            content.apps.removeAll { hidden.contains($0.id) }
+        }
         launching = launching.filter { id in content.apps.first { $0.id == id }?.isRunning == false }
         recomputeBadges()
         layoutDisplays()
@@ -343,6 +360,15 @@ final class DockController {
     /// instead of bringing every window forward.
     private func click(_ id: String, anchor: NSView? = nil) {
         guard let app = entry(id) else { return }
+        if app.isRunning, let counts = workspaces?.windowCounts(pids: app.pids), counts.active == 0, counts.other > 0 {
+            // Every window of the app is in another workspace. Activating
+            // it would make macOS restore one of them here; a new window
+            // opens in this workspace instead, as for an app without
+            // windows.
+            freedeskLog("dock: \(app.label) has windows only in other workspaces; opening a new window here")
+            newWindow(app)
+            return
+        }
         guard app.isRunning else { start(app); return }
         if let anchor {
             previews.click(entryId: id, anchor: anchor) { [weak self] in
@@ -470,7 +496,9 @@ final class DockController {
     private func showAppMenu(_ id: String, event: NSEvent, view: NSView) {
         guard let app = entry(id) else { return }
         let option = NSEvent.modifierFlags.contains(.option)
-        let items = DockMenuModel.items(for: app, workspaceName: workspace.name, option: option)
+        let hasWindowsHere = (workspaces?.windowCounts(pids: app.pids).active ?? 0) > 0
+        let items = DockMenuModel.items(for: app, workspaceName: workspace.name, option: option,
+                                        moveTargets: hasWindowsHere ? (workspaces?.moveTargets() ?? []) : [])
         let menu = NSMenu()
         menu.autoenablesItems = false
         for item in items {
@@ -515,6 +543,8 @@ final class DockController {
             for pid in app.pids { NSRunningApplication(processIdentifier: pid)?.forceTerminate() }
         case .relaunch:
             relaunch(app)
+        case .moveWindows(let workspaceId, _):
+            workspaces?.moveWindows(pids: app.pids, to: workspaceId)
         case .separator:
             break
         }

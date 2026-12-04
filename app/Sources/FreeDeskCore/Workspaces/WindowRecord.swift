@@ -1,0 +1,171 @@
+import CoreGraphics
+import Foundation
+
+/// One window of another app as a scan of the window list sees it: an
+/// accessibility window (`kAXWindowsAttribute`) with its window-server id.
+///
+/// Frames are in global screen coordinates with the origin at the top left
+/// of the main display (the Accessibility API's coordinates).
+public struct ObservedWindow: Equatable, Sendable {
+    /// Window-server id (from `_AXUIElementGetWindow`).
+    public var windowId: UInt32
+    public var pid: Int32
+    /// The app key: a bundle id, `instance:<id>` for a process that an
+    /// instance rule matches, or `pid:<n>` for a process without a bundle id.
+    /// The same key as `SavedWindow.app`.
+    public var app: String
+    public var title: String?
+    /// `kAXDocumentAttribute`: the file URL of the window's document, when
+    /// the app gives one.
+    public var document: String?
+    public var subrole: String?
+    public var frame: CGRect
+    /// UUID of the display that holds the largest part of the frame.
+    public var display: String?
+    public var isMinimized: Bool
+    /// `AXFullScreen`: the window has its own full-screen Space.
+    public var isFullScreen: Bool
+    /// Position in the window server's front-to-back order of the windows on
+    /// screen (0 is the front window); `nil` for a window that is not drawn
+    /// now (minimized).
+    public var zIndex: Int?
+    /// The focused window of the frontmost app: the window the operator
+    /// works in.
+    public var isFocused: Bool
+
+    public init(windowId: UInt32, pid: Int32, app: String, title: String? = nil, document: String? = nil,
+                subrole: String? = "AXStandardWindow", frame: CGRect, display: String?,
+                isMinimized: Bool = false, isFullScreen: Bool = false, zIndex: Int? = nil, isFocused: Bool = false) {
+        self.isFocused = isFocused
+        self.windowId = windowId
+        self.pid = pid
+        self.app = app
+        self.title = title
+        self.document = document
+        self.subrole = subrole
+        self.frame = frame
+        self.display = display
+        self.isMinimized = isMinimized
+        self.isFullScreen = isFullScreen
+        self.zIndex = zIndex
+    }
+}
+
+/// What FreeDesk knows about one window: its workspace and where it belongs.
+///
+/// `frame` and `display` are the automatic record: the window's position and
+/// size the last time it was shown in its workspace. While the window is in
+/// the active workspace they follow the window. When the record's display is
+/// disconnected, they keep the frame on that display (the target for its
+/// return) and `displacedFrame` holds where macOS put the window.
+public struct WindowRecord: Codable, Equatable, Sendable {
+    public var windowId: UInt32
+    public var pid: Int32
+    public var app: String
+    public var title: String?
+    public var document: String?
+    public var subrole: String?
+    /// The workspace id from `config.json`.
+    public var workspace: String
+    public var frame: CGRect
+    public var display: String?
+    /// Where macOS put the window while `display` was disconnected.
+    public var displacedFrame: CGRect?
+    /// The operator minimized the window in its own workspace. A switch to
+    /// that workspace leaves it minimized.
+    public var minimized: Bool
+    /// FreeDesk saw the window on screen since its workspace last became
+    /// active. Only such a window that is later seen minimized counts as
+    /// minimized by the operator; a window that a switch is still restoring
+    /// does not. Optional so that older `windows.json` files still read.
+    public var shownSinceActive: Bool?
+    /// Front-to-back position when the window was last on screen in its
+    /// workspace (0 is the front window). A switch restores the windows from
+    /// back to front, so the front window ends at the front again.
+    public var zIndex: Int?
+    /// Position of the window among its app's windows, ordered by window id
+    /// (the window server gives increasing ids, so this is creation order).
+    public var creationRank: Int
+    public var firstSeen: Date
+    public var lastSeen: Date
+    /// Set when the window is no longer in the window list. The record is
+    /// kept so a recreated window can be matched to it (`WindowMatcher`).
+    public var goneSince: Date?
+
+    public var isAlive: Bool { goneSince == nil }
+
+    public init(windowId: UInt32, pid: Int32, app: String, title: String? = nil, document: String? = nil,
+                subrole: String? = "AXStandardWindow", workspace: String, frame: CGRect, display: String?,
+                displacedFrame: CGRect? = nil, minimized: Bool = false, zIndex: Int? = nil, creationRank: Int = 0,
+                firstSeen: Date, lastSeen: Date, goneSince: Date? = nil) {
+        self.windowId = windowId
+        self.pid = pid
+        self.app = app
+        self.title = title
+        self.document = document
+        self.subrole = subrole
+        self.workspace = workspace
+        self.frame = frame
+        self.display = display
+        self.displacedFrame = displacedFrame
+        self.minimized = minimized
+        self.zIndex = zIndex
+        self.creationRank = creationRank
+        self.firstSeen = firstSeen
+        self.lastSeen = lastSeen
+        self.goneSince = goneSince
+    }
+
+    /// The record describes `w`: same window id, process and app. The app is
+    /// compared too, because window ids and process ids start again after a
+    /// Mac restart.
+    public func describes(_ w: ObservedWindow) -> Bool {
+        windowId == w.windowId && pid == w.pid && app == w.app
+    }
+}
+
+/// A switch that started and has not finished. It is written to
+/// `windows.json` before the first window changes, so a FreeDesk that
+/// stopped during a switch finishes it at its next start.
+public struct PendingSwitch: Codable, Equatable, Sendable {
+    public var from: String
+    public var to: String
+    public var startedAt: Date
+
+    public init(from: String, to: String, startedAt: Date) {
+        self.from = from
+        self.to = to
+        self.startedAt = startedAt
+    }
+}
+
+/// The contents of `windows.json`: the active workspace and the window
+/// records. Window ids stay valid while the apps run, so a FreeDesk restart
+/// keeps every window's workspace.
+public struct WorkspaceState: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
+    /// The active workspace id; empty before the first start.
+    public var active: String
+    public var pendingSwitch: PendingSwitch?
+    public var records: [WindowRecord]
+
+    public init(schemaVersion: Int = WorkspaceState.currentSchemaVersion, active: String = "",
+                pendingSwitch: PendingSwitch? = nil, records: [WindowRecord] = []) {
+        self.schemaVersion = schemaVersion
+        self.active = active
+        self.pendingSwitch = pendingSwitch
+        self.records = records
+    }
+
+    /// The live record of a window, if any.
+    public func record(windowId: UInt32, pid: Int32) -> WindowRecord? {
+        records.first { $0.isAlive && $0.windowId == windowId && $0.pid == pid }
+    }
+
+    /// The live records of one workspace.
+    public func alive(in workspace: String) -> [WindowRecord] {
+        records.filter { $0.isAlive && $0.workspace == workspace }
+    }
+}

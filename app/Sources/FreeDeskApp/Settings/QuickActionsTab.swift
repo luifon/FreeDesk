@@ -139,6 +139,10 @@ struct LayoutTab: View {
                         Text("Saved \(Self.date(layout.savedAt)): \(layout.windows.count) windows on \(displays) display\(displays == 1 ? "" : "s")")
                             .foregroundStyle(SettingsStyle.muted)
                         HStack {
+                            Button("Save layout for \(w.name)") { model.saveLayout(workspace: w.id) }
+                                .buttonStyle(FDButtonStyle())
+                                .disabled(!model.layoutsWritable)
+                                .help("Replace the saved layout with where \(w.name)'s windows are now")
                             Button("Delete saved layout") { model.deleteLayout(workspace: w.id) }
                                 .buttonStyle(FDButtonStyle(destructive: true))
                                 .disabled(!model.layoutsWritable)
@@ -147,6 +151,10 @@ struct LayoutTab: View {
                         }
                     } else {
                         Text("No saved layout").foregroundStyle(SettingsStyle.muted)
+                        Button("Save layout for \(w.name)") { model.saveLayout(workspace: w.id) }
+                            .buttonStyle(FDButtonStyle())
+                            .disabled(!model.layoutsWritable)
+                            .help("Store where \(w.name)'s windows are now: display, position and size")
                     }
                 }
             }
@@ -167,7 +175,7 @@ struct LayoutTab: View {
                 FieldMessage(text: "layouts.json has problems; saved layouts cannot be changed until the file is fixed.")
             }
             if let message = model.layoutMessage { FieldMessage(text: message) }
-            Note(text: "Save layout is not available yet in this build: it needs the window registry of workspace switching. Saved layouts are kept in layouts.json (right pane) and can be deleted here.")
+            Note(text: "Save layout stores each window of the workspace with its display, position and size. For the active workspace that is where the windows are now; for another workspace, where they were when it was left. Saved layouts are kept in layouts.json (right pane).")
             ForEach(app.layouts.fileIssues, id: \.self) { FieldMessage(text: "layouts.json: \($0)") }
         }
     }

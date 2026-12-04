@@ -49,8 +49,11 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var lastSaved: Date?
     /// Set when the file changed on disk while the window was open.
     @Published private(set) var lastReload: Date?
-    /// The result of the last layout action, when it did not succeed.
+    /// The result of the last layout action.
     @Published private(set) var layoutMessage: String?
+    /// The active workspace id (from the workspace manager).
+    @Published private(set) var activeWorkspace: String?
+    private var activeObserver: NSObjectProtocol?
 
     enum PaneFile: String, CaseIterable { case config = "config.json", layouts = "layouts.json" }
 
@@ -71,6 +74,10 @@ final class SettingsModel: ObservableObject {
         base = app.active
         subscription = app.configChanges.sink { [weak self] state, origin in
             self?.storeChanged(state, origin)
+        }
+        activeWorkspace = DockRuntime.shared.workspaces?.activeId
+        activeObserver = NotificationCenter.default.addObserver(forName: WorkspaceManager.activeChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.activeWorkspace = DockRuntime.shared.workspaces?.activeId }
         }
     }
 
@@ -240,6 +247,23 @@ final class SettingsModel: ObservableObject {
 
     /// True when layouts.json can be written (it has no problems).
     var layoutsWritable: Bool { app.layouts.fileIssues.isEmpty }
+
+    func switchTo(workspace: String) {
+        DockRuntime.shared.workspaces?.switchTo(workspace, source: "Settings")
+    }
+
+    /// "Save layout": records the workspace's windows (display, position,
+    /// size) in layouts.json through the workspace manager.
+    func saveLayout(workspace: String) {
+        guard let manager = DockRuntime.shared.workspaces else {
+            layoutMessage = "Not saved: workspaces are off (FREEDESK_DOCK=off)."
+            return
+        }
+        layoutMessage = nil
+        manager.saveLayout(workspace: workspace) { [weak self] message in
+            self?.layoutMessage = message
+        }
+    }
 
     func deleteLayout(workspace: String) {
         let current = app.layouts.active

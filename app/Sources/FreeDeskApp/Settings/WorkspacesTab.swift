@@ -37,6 +37,14 @@ private struct WorkspaceCard: View {
                 Text("id: \(w.wrappedValue.id)").font(SettingsStyle.mono(10)).foregroundStyle(SettingsStyle.faint)
                     .help("The id stays the same when the name changes; saved layouts and window records use it.")
                 Spacer()
+                if model.activeWorkspace == w.wrappedValue.id {
+                    Text("● active").font(SettingsStyle.mono(10.5)).foregroundStyle(SettingsStyle.muted)
+                        .help("The workspace that is shown now")
+                } else if model.base.workspaces.contains(where: { $0.id == w.wrappedValue.id }) {
+                    Button("Switch to") { model.switchTo(workspace: w.wrappedValue.id) }
+                        .buttonStyle(FDButtonStyle())
+                        .help("Minimize the active workspace's windows and restore this workspace's windows")
+                }
                 IconButton(symbol: "arrow.up", help: "Move up") { move(-1) }.disabled(index == 0)
                 IconButton(symbol: "arrow.down", help: "Move down") { move(1) }
                     .disabled(index == model.draft.workspaces.count - 1)

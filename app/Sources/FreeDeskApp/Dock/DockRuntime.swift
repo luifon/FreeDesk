@@ -20,6 +20,8 @@ final class DockRuntime: NSObject {
     static let shared = DockRuntime()
 
     private(set) var controller: DockController?
+    /// Workspaces (P5): the active workspace, window membership, switching.
+    private(set) var workspaces: WorkspaceManager?
     private let macDock = MacDockManager()
     private var signalSources: [DispatchSourceSignal] = []
     private var terminating = false
@@ -44,6 +46,10 @@ final class DockRuntime: NSObject {
         let controller = DockController(appConfig: appConfig)
         self.controller = controller
         controller.start()
+        let workspaces = WorkspaceManager(appConfig: appConfig, mock: isMockMode)
+        self.workspaces = workspaces
+        workspaces.start(dock: controller)
+        controller.bind(workspaces: workspaces)
         if isMockMode || env["FREEDESK_MACOS_DOCK"] == "keep" {
             freedeskLog("dock: the macOS Dock settings are left unchanged (mock mode or FREEDESK_MACOS_DOCK=keep)")
         } else {
@@ -90,6 +96,7 @@ final class DockRuntime: NSObject {
     func shutdown() {
         guard !terminating else { return }
         terminating = true
+        workspaces?.saveNow()
         macDock.stop()
     }
 }

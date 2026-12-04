@@ -13,6 +13,8 @@ public enum DockMenuItem: Equatable, Sendable {
     case forceQuit
     case relaunch
     case open
+    /// Moves the app's windows of the active workspace to another workspace.
+    case moveWindows(workspaceId: String, workspaceName: String)
     case separator
 
     public var title: String {
@@ -25,6 +27,7 @@ public enum DockMenuItem: Equatable, Sendable {
         case .forceQuit: return "Force Quit"
         case .relaunch: return "Relaunch"
         case .open: return "Open"
+        case .moveWindows(_, let name): return "Move windows to \(name)"
         case .separator: return "—"
         }
     }
@@ -34,8 +37,10 @@ public enum DockMenuModel {
     public static let finderBundleId = "com.apple.finder"
 
     /// The menu for an app entry. `option` is true while the Option key is
-    /// held.
-    public static func items(for entry: DockAppEntry, workspaceName: String, option: Bool) -> [DockMenuItem] {
+    /// held. `moveTargets` are the other workspaces (id, name); they are
+    /// offered when the app has windows in the active workspace.
+    public static func items(for entry: DockAppEntry, workspaceName: String, option: Bool,
+                             moveTargets: [(id: String, name: String)] = []) -> [DockMenuItem] {
         var items: [DockMenuItem] = []
         let isFinder = entry.bundleId?.caseInsensitiveCompare(finderBundleId) == .orderedSame
         if entry.isRunning {
@@ -56,6 +61,10 @@ public enum DockMenuModel {
             items.append(.keepInDock(workspace: workspaceName, pinned: entry.isPinned))
         case .process:
             break
+        }
+        if entry.isRunning && !moveTargets.isEmpty {
+            items.append(.separator)
+            items += moveTargets.map { .moveWindows(workspaceId: $0.id, workspaceName: $0.name) }
         }
         if entry.isRunning {
             if isFinder {

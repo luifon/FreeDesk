@@ -60,6 +60,8 @@ struct PreviewActions {
     var close: (Int) -> Void
     var minimize: (Int) -> Void
     var openSettings: (PreviewNote) -> Void
+    /// Right-click on a card: the card's menu (P5: "Move to <workspace>").
+    var menu: (Int, NSEvent, NSView) -> Void = { _, _, _ in }
 }
 
 /// Background, border, the row of cards and the permission notes.
@@ -134,6 +136,10 @@ final class PreviewRootView: NSView {
             view.onSelect = { actions.select(i) }
             view.onClose = { actions.close(i) }
             view.onMinimize = { actions.minimize(i) }
+            view.onRightClick = { [weak view] event in
+                guard let view else { return }
+                actions.menu(i, event, view)
+            }
             view.minimizeEnabled = !card.window.isMinimized
             view.frame.origin = CGPoint(x: x, y: 0)
             row.addSubview(view)
@@ -173,6 +179,7 @@ final class PreviewCardView: NSView {
     var onSelect: (() -> Void)?
     var onClose: (() -> Void)?
     var onMinimize: (() -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
     var minimizeEnabled = true { didSet { minimizeButton.isHidden = !minimizeEnabled || !hasActions } }
 
     private let box = FlippedView()
@@ -306,6 +313,8 @@ final class PreviewCardView: NSView {
         onSelect?()
     }
     override func mouseDown(with event: NSEvent) {}
+
+    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
 
     private func updateBorder() {
         box.layer?.borderColor = (isHovered ? PreviewStyle.hover : PreviewStyle.line).cgColor

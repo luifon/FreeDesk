@@ -32,6 +32,8 @@ weather-config.json
 # last rule keeps visible.
 config.json
 layouts.json
+windows.json
+windows.json.damaged-*
 quick-notes*.json*
 *.widget.json
 *.actions.jsonl

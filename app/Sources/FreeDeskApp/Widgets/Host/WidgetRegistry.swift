@@ -65,6 +65,7 @@ enum WidgetRegistry {
         BuiltInWidget.clocks.rawValue: { ClocksWidget() },
         BuiltInWidget.focus.rawValue: { FocusWidget() },
         BuiltInWidget.spotify.rawValue: { SpotifyWidget() },
+        BuiltInWidget.workspace.rawValue: { WorkspaceWidget() },
     ]
 
     /// Built-in widgets that the host makes at start and not only when a
