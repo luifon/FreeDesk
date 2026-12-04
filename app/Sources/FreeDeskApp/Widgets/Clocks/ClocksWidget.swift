@@ -148,8 +148,9 @@ final class ClocksTileFace: TileFace {
 
         let clocks = widget.display.tile
         guard !clocks.isEmpty else {
-            PanelDrawing.text("CLOCKS", NSPoint(x: 8, y: bounds.midY + 2), Self.labelFont, Theme.faint, kern: 0.7)
-            PanelDrawing.text("no cities", NSPoint(x: 8, y: bounds.midY - 15), Self.timeFont, Theme.faint)
+            let layout = TileTextLayout(in: bounds, x: 8, labelFont: Self.labelFont)
+            PanelDrawing.text("CLOCKS", layout.labelOrigin, Self.labelFont, Theme.faint, kern: 0.7)
+            PanelDrawing.text("no cities", layout.valueOrigin, Self.timeFont, Theme.faint)
             return
         }
         // Two lines of 16 points, centered in the tile (one line centered).

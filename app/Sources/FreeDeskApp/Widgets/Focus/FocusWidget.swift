@@ -431,9 +431,10 @@ final class FocusTileFace: TileFace {
         (widget.flashOn ? FocusWidget.flashColor : open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
 
-        PanelDrawing.text(phase.name.uppercased(), NSPoint(x: Self.padding, y: bounds.midY + 2), Self.labelFont,
+        let layout = TileTextLayout(in: bounds, x: Self.padding, labelFont: Self.labelFont)
+        PanelDrawing.text(phase.name.uppercased(), layout.labelOrigin, Self.labelFont,
                           FocusWidget.labelColor, kern: Self.labelKern)
-        PanelDrawing.text(widget.clockText, NSPoint(x: Self.padding, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
+        PanelDrawing.text(widget.clockText, layout.valueOrigin, Self.valueFont, widget.clockColor)
     }
 }
 

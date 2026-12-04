@@ -102,7 +102,7 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
 
     private func textWidth(label: String, value: String) -> CGFloat {
         let l = PanelDrawing.width(labelText(label), Self.labelFont) * 1.08   // letter spacing
-            + (labelIcon?.advance(Self.labelFont) ?? 0)
+            + (labelIcon?.advance ?? 0)
         let v = PanelDrawing.width(value, Self.valueFont)
         return min(160, max(80, ceil(max(l, v)) + 18))
     }
@@ -156,10 +156,11 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
 
     private func drawText(label: String, value: String, valueColor: NSColor) {
         let w = bounds.width - 16
-        let labelOrigin = NSPoint(x: 8, y: bounds.midY + 2)
+        let layout = TileTextLayout(in: bounds, x: 8)
+        let labelOrigin = layout.labelOrigin
         var labelX = labelOrigin.x
         if let icon = labelIcon {
-            labelX = icon.draw(labelOrigin: labelOrigin, font: Self.labelFont, color: Theme.faint)
+            labelX = icon.draw(x: labelOrigin.x, middle: layout.labelMiddle(), color: Theme.faint)
         }
         let labelAttr = NSMutableAttributedString(string: PanelDrawing.truncate(label.uppercased(), w - (labelX - labelOrigin.x), Self.labelFont),
                                                   attributes: [.font: Self.labelFont, .foregroundColor: Theme.faint, .kern: 0.7])
@@ -167,7 +168,7 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
             labelAttr.append(NSAttributedString(string: " · \(age)", attributes: [.font: Self.labelFont, .foregroundColor: Theme.warn, .kern: 0.7]))
         }
         labelAttr.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
-        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, valueColor)
+        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), layout.valueOrigin, Self.valueFont, valueColor)
     }
 
     /// The data age of an icon or metrics tile (they have no label line):

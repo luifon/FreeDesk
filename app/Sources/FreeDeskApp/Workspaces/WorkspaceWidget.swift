@@ -100,9 +100,10 @@ final class WorkspaceTileFace: TileFace {
             label.append(NSAttributedString(string: " · !", attributes: [.font: WidgetTileView.labelFont,
                                                                           .foregroundColor: Theme.warn, .kern: 0.7]))
         }
-        label.draw(at: NSPoint(x: 8, y: bounds.midY + 2))
+        let layout = TileTextLayout(in: bounds, x: 8)
+        label.draw(at: layout.labelOrigin)
         PanelDrawing.text(PanelDrawing.truncate(widget.activeName, w, WidgetTileView.valueFont),
-                          NSPoint(x: 8, y: bounds.midY - 15), WidgetTileView.valueFont, Theme.ink)
+                          layout.valueOrigin, WidgetTileView.valueFont, Theme.ink)
     }
 }
 

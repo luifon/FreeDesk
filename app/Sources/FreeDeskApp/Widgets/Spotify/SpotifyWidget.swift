@@ -527,6 +527,10 @@ final class SpotifyTileFace: TileFace {
     static let green = NSColor(hex: 0x1db954)
     /// The height of the position bar.
     static let barHeight: CGFloat = 2
+    /// The space between the value line's descender and the position bar.
+    static let barGap: CGFloat = 3
+    /// The diameter of the Spotify mark (the size of the label icons).
+    static let markSize = TileLabelIcon.size
     /// The left and right inset of the text and the position bar.
     static let inset: CGFloat = 8
 
@@ -551,21 +555,23 @@ final class SpotifyTileFace: TileFace {
         let w = bounds.width - 2 * Self.inset
         let labelFont = WidgetTileView.labelFont
         let valueFont = WidgetTileView.valueFont
+        // The label line, the value line and the position bar are one block,
+        // centered vertically (`TileTextLayout`).
+        let layout = TileTextLayout(in: bounds, x: bounds.minX + Self.inset, below: Self.barGap + Self.barHeight)
 
-        // Label line: the mark, as high as the label line, then `SPOTIFY`.
-        let labelOrigin = NSPoint(x: bounds.minX + Self.inset, y: bounds.midY + 2)
-        let baseline = labelOrigin.y - labelFont.descender
-        let markSize = ceil(labelFont.capHeight + 3)
-        let mark = NSRect(x: labelOrigin.x, y: baseline + labelFont.capHeight / 2 - markSize / 2,
-                          width: markSize, height: markSize)
+        // Label line: the mark, centered on the label's capital letters, then
+        // `SPOTIFY`.
+        let labelOrigin = layout.labelOrigin
+        let middle = layout.labelMiddle()
+        let mark = NSRect(x: labelOrigin.x, y: middle - Self.markSize / 2, width: Self.markSize, height: Self.markSize)
         SpotifyMark.draw(in: mark, color: Self.green, ink: Theme.surface)
-        let labelX = mark.maxX + 4
+        let labelX = mark.maxX + TileLabelIcon.gap
         let label = PanelDrawing.truncate(text.label.uppercased(), (w - (labelX - labelOrigin.x)) / 1.08, labelFont)
         PanelDrawing.text(label, NSPoint(x: labelX, y: labelOrigin.y), labelFont, Theme.faint, kern: 0.7)
 
         // Value line: the play glyph in the state color, then the track.
-        var x = bounds.minX + Self.inset
-        let valueY = bounds.midY - 15
+        var x = layout.valueOrigin.x
+        let valueY = layout.valueOrigin.y
         if let glyph = text.glyph {
             let g = glyph + " "
             PanelDrawing.text(g, NSPoint(x: x, y: valueY), valueFont, stateColor)
@@ -576,8 +582,7 @@ final class SpotifyTileFace: TileFace {
 
         // Position bar: a gray track with the played part in the state color.
         if let progress = SpotifyDisplay.tileProgress(widget.status, readAt: widget.readAt, now: Date()) {
-            // Above the running dot of the app tile (y 1 to 5).
-            let track = NSRect(x: bounds.minX + Self.inset, y: bounds.minY + 7, width: w, height: Self.barHeight)
+            let track = NSRect(x: bounds.minX + Self.inset, y: layout.bottom, width: w, height: Self.barHeight)
             Theme.border.setFill()
             NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
             stateColor.setFill()

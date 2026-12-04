@@ -8,7 +8,9 @@ import FreeDeskCore
 @MainActor
 final class CalendarWidget: BuiltInWidgetProvider, TileClickAware {
     let id = BuiltInWidget.calendar.rawValue
-    static let tileWidth: CGFloat = 150
+    /// The tile width: 139 points for the text and the padding, plus the
+    /// calendar icon before the label (`TileLabelIcon`).
+    static let tileWidth: CGFloat = ceil(139 + (TileLabelIcon.forWidget(BuiltInWidget.calendar.rawValue)?.advance ?? 0))
     static let panelSize = NSSize(width: 640, height: 580)
 
     let service = CalendarService.shared
@@ -193,9 +195,10 @@ final class CalendarTileFace: TileFace {
         // right.
         // The calendar icon before the label (`TileLabelIcon`), in the
         // label's color.
-        let labelOrigin = NSPoint(x: bounds.minX + 10, y: bounds.midY + 2)
+        let layout = TileTextLayout(in: bounds, x: bounds.minX + 10, labelFont: Self.labelFont)
+        let labelOrigin = layout.labelOrigin
         let labelX = TileLabelIcon.forWidget(widget.id)?
-            .draw(labelOrigin: labelOrigin, font: Self.labelFont, color: labelColor) ?? labelOrigin.x
+            .draw(x: labelOrigin.x, middle: layout.labelMiddle(Self.labelFont), color: labelColor) ?? labelOrigin.x
         let x = labelOrigin.x, w = bounds.width - 16
         let labelRoom = w - (labelX - x)
         if widget.service.access == .granted, t.event != nil {
@@ -210,7 +213,7 @@ final class CalendarTileFace: TileFace {
         let l = NSAttributedString(string: label,
                                    attributes: [.font: Self.labelFont, .foregroundColor: labelColor, .kern: 0.7])
         l.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
-        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: x, y: bounds.midY - 15),
+        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), layout.valueOrigin,
                           Self.valueFont, valueColor)
     }
 }
