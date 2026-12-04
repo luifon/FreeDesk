@@ -3,6 +3,7 @@ import FreeDeskCore
 
 struct DockTab: View {
     @ObservedObject var model: SettingsModel
+    @ObservedObject private var macDockStatus = MacDockStatus.shared
     private var dock: Binding<DockSettings> { $model.draft.dock }
 
     var body: some View {
@@ -119,6 +120,7 @@ struct DockTab: View {
 
             SectionTitle(text: "macOS Dock")
             Note(text: "While FreeDesk runs, the macOS Dock is hidden (autohide with a 1000-second delay). FreeDesk restores your earlier macOS Dock settings when it quits; after a crash, FreeDeskDockGuard restores them.")
+            if let problem = macDockStatus.problem { FieldMessage(text: problem) }
             HStack {
                 Button("Turn off FreeDesk…") { TurnOff.confirmAndRun() }
                     .buttonStyle(FDButtonStyle())

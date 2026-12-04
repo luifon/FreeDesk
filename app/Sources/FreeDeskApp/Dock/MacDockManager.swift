@@ -44,6 +44,17 @@ final class MacDockManager {
     private(set) var restartFailed = false
     private let restarter: LaunchdDockRestarter
     private(set) var isActive = false
+    /// Gives back space that macOS keeps for its hidden Dock
+    /// (`DockReservation`).
+    private var releaser = DockReservation.Releaser()
+    /// A System Events toggle of autohide runs: `check` does not set the
+    /// values again meanwhile.
+    private var toggling = false
+    private var reservationWork: DispatchWorkItem?
+    private var observerTokens: [NSObjectProtocol] = []
+    /// Apple events to System Events run here, never on the main thread
+    /// (the first one waits for the Automation prompt).
+    private let scriptQueue = DispatchQueue(label: "dev.freedesk.macdock.reservation")
 
     init(paths: FreeDeskPaths = .standard) {
         self.paths = paths
@@ -72,10 +83,25 @@ final class MacDockManager {
         checkTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
+        // A display change or a wake can bring the reservation back.
+        observerTokens = [
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleReservationCheck(after: 2, reason: "display change") }
+            },
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
+                                                              queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleReservationCheck(after: 3, reason: "wake") }
+            },
+        ]
     }
 
+    /// Every 5 seconds: sets the values again when something changed them,
+    /// and checks for a reservation (this also covers every restart of the
+    /// macOS Dock, by FreeDesk or by anything else).
     private func check() {
-        guard isActive, guardReady, !stopping, !restartFailed else { return }
+        guard isActive, guardReady, !stopping, !restartFailed, !toggling else { return }
+        defer { checkReservation(reason: "check") }
         do { try settings.reapplyIfChanged(ownerPid: getpid()) } catch {
             freedeskLog("macOS Dock: hiding again failed: \(error)")
             if case MacDockError.dockRestartFailed = error { restartDidFail() }
@@ -86,6 +112,7 @@ final class MacDockManager {
         guard isActive, guardReady, !stopping, !restartFailed else { return }
         do {
             try settings.hide(ownerPid: getpid())
+            scheduleReservationCheck(after: 3, reason: "macOS Dock hidden")
         } catch {
             freedeskLog("macOS Dock: cannot hide the macOS Dock: \(error); restoring")
             if case MacDockError.dockRestartFailed = error { restartDidFail() } else { restoreNow() }
@@ -120,9 +147,84 @@ final class MacDockManager {
         freedeskLog("macOS Dock: a Dock restart failed; FreeDesk does not change the macOS Dock again until it restarts (the macOS Dock stays visible)")
     }
 
+    // MARK: reservation
+
+    private func scheduleReservationCheck(after seconds: TimeInterval, reason: String) {
+        reservationWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.checkReservation(reason: reason) } }
+        reservationWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    /// The largest space any display keeps for the hidden macOS Dock, and a
+    /// text naming the Dock process and the display layout.
+    private func currentReservation() -> (points: CGFloat, situation: String) {
+        let screens = NSScreen.screens
+        let points = screens.map { DockReservation.reserved(frame: $0.frame, visibleFrame: $0.visibleFrame) }.max() ?? 0
+        let dockPid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier ?? 0
+        let layout = screens.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width)),\(Int($0.frame.height))" }
+        return (points, "dock \(dockPid); " + layout.joined(separator: " "))
+    }
+
+    /// When a display keeps space for the hidden macOS Dock, turns autohide
+    /// off and on through System Events, once per Dock process and display
+    /// layout. A toggle that fails is logged and shown in Settings → Dock,
+    /// and not repeated until the Dock restarts or the displays change.
+    private func checkReservation(reason: String) {
+        guard isActive, guardReady, !stopping, !restartFailed, !toggling, settings.isHidden() else { return }
+        let now = currentReservation()
+        switch releaser.action(reserved: now.points > 0, situation: now.situation) {
+        case .none:
+            if MacDockStatus.shared.problem != nil { MacDockStatus.shared.problem = nil }
+        case .waitForChange:
+            break
+        case .toggle:
+            toggling = true
+            freedeskLog("macOS Dock: a display keeps \(Int(now.points)) points for the hidden macOS Dock (\(reason)); turning autohide off and on through System Events")
+            scriptQueue.async {
+                let error = Self.toggleAutohide()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    MainActor.assumeIsolated { [weak self] in self?.toggleFinished(error: error, situation: now.situation) }
+                }
+            }
+        }
+    }
+
+    private func toggleFinished(error: String?, situation: String) {
+        toggling = false
+        let after = currentReservation()
+        let still = after.points > 0
+        releaser.toggled(stillReserved: still, situation: situation)
+        if !still {
+            freedeskLog("macOS Dock: the reserved space is free again")
+            MacDockStatus.shared.problem = nil
+            return
+        }
+        let cause = error.map { "System Events answered: \($0)" } ?? "the toggle ran but the space stayed reserved"
+        freedeskLog("macOS Dock: a display still keeps \(Int(after.points)) points for the hidden macOS Dock; \(cause). FreeDesk tries again after the next Dock restart, display change or wake")
+        MacDockStatus.shared.problem = "macOS still keeps \(Int(after.points)) points at the edge of a display for its hidden Dock, so some windows stop above FreeDesk's Dock (\(cause)). Allow FreeDesk to control System Events in System Settings → Privacy & Security → Automation, or press ⌥⌘D twice."
+    }
+
+    /// Runs on `scriptQueue`. Returns the error text, or nil.
+    nonisolated private static func toggleAutohide() -> String? {
+        let source = """
+        tell application "System Events" to set autohide of dock preferences to false
+        delay 0.5
+        tell application "System Events" to set autohide of dock preferences to true
+        """
+        guard let script = NSAppleScript(source: source) else { return "the script could not be made" }
+        var info: NSDictionary?
+        script.executeAndReturnError(&info)
+        guard let info else { return nil }
+        let message = info[NSAppleScript.errorMessage] as? String ?? "unknown error"
+        let number = info[NSAppleScript.errorNumber] as? Int
+        return number.map { "\(message) (\($0))" } ?? message
+    }
+
     /// Restores the macOS Dock settings. Called once when FreeDesk quits.
     func stop() {
         stopping = true
+        reservationWork?.cancel()
         retryWork?.cancel()
         checkTimer?.invalidate()
         guard isActive else { return }
@@ -226,4 +328,12 @@ final class MacDockManager {
         }
         return false
     }
+}
+
+/// The state of the macOS Dock that Settings → Dock shows.
+@MainActor
+final class MacDockStatus: ObservableObject {
+    static let shared = MacDockStatus()
+    /// A problem FreeDesk could not solve by itself, in words for the user.
+    @Published var problem: String?
 }
