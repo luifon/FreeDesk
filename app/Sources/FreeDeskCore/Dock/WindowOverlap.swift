@@ -70,11 +70,13 @@ public enum WindowOverlap {
 /// windows that refuse a size cause no loop of repeated corrections.
 ///
 /// FreeDesk corrects a window at most twice (the plan, then one follow-up)
-/// for each frame the user gives it. A window that still overlaps after
-/// that is left alone until its frame changes to a frame FreeDesk has not
-/// seen.
+/// for each frame the user gives it and each Dock band. A window that still
+/// overlaps after that is left alone until its frame changes to a frame
+/// FreeDesk has not seen, or the Dock band changes (the Dock moved to
+/// another display or changed width).
 public struct OverlapTracker: Sendable {
     struct Record: Sendable {
+        var band: DockBand
         var attempts: Int
         /// Frames that FreeDesk set or saw as the result of its own change.
         var known: [CGRect]
@@ -87,7 +89,7 @@ public struct OverlapTracker: Sendable {
 
     /// The correction to apply now for window `id` with frame `frame`.
     public mutating func correction(for id: UInt64, frame: CGRect, band: DockBand) -> OverlapCorrection {
-        if var record = records[id], record.known.contains(where: { Self.same($0, frame) }) {
+        if var record = records[id], record.band == band, record.known.contains(where: { Self.same($0, frame) }) {
             // A frame FreeDesk caused or already gave up on.
             guard band.overlaps(frame), record.attempts < Self.maxAttempts else { return .none }
             record.attempts += 1
@@ -102,7 +104,7 @@ public struct OverlapTracker: Sendable {
             records[id] = nil
             return .none
         }
-        records[id] = Record(attempts: 1, known: [frame, Self.target(of: next, from: frame)])
+        records[id] = Record(band: band, attempts: 1, known: [frame, Self.target(of: next, from: frame)])
         return next
     }
 

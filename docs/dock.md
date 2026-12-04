@@ -31,8 +31,12 @@ contains `argumentContains`. FreeDesk reads start arguments with `sysctl`
 `KERN_PROCARGS2` (no permission needed for the user's own processes). The
 instance is pinned as `instance:<id>`; a click on a pinned instance that does
 not run runs its `start.command` (program and arguments, started in its own
-session so it does not stop with FreeDesk). Every other process of the app
-belongs to the app's plain icon.
+session so it does not stop with FreeDesk). An instance without a start
+command is not started (opening the app normally would start the plain app);
+FreeDesk says so, and also when the command fails or no matching process
+appears within 20 seconds. Every other process of the app belongs to the
+app's plain icon. Instance rules come before hide rules: a hide rule for the
+same app does not hide an instance.
 
 ### Hide rules
 
@@ -47,7 +51,10 @@ FreeDesk reads badges from the macOS Dock's accessibility tree (the `Dock`
 process → `AXList` → each `AXApplicationDockItem`'s `AXStatusLabel`, matched
 by `AXURL`, the bundle path). The macOS Dock keeps one item per running
 process, so each instance gets its own badge; items of one path are paired
-with that path's processes in start order. FreeDesk reads them every 2
+with that path's processes in start order. When the numbers of items and
+processes of a path differ, the pairing is ambiguous: that path gets no
+badge until the next read, and New Window uses ⌘N sent to the entry's own
+process. FreeDesk reads them every 2
 seconds and when an app becomes active. Needs Accessibility.
 
 ### Clicks and the right-click menu
@@ -86,7 +93,8 @@ Dock posts `DockWidgetSlots.dockDidScroll` so panels can follow their tile.
   window in full-screen Spaces even without `fullScreenAuxiliary`, so
   FreeDesk checks every second and on each Space change.)
 - `dock.visibility` = `auto-hide`: the Dock is hidden until the pointer
-  reaches the bottom edge of the display.
+  reaches the bottom edge of the display, and hides again when the pointer
+  has been away from it for 0.6 seconds.
 
 ### Keeping windows off the Dock
 
@@ -96,8 +104,11 @@ FreeDesk observes every app's windows (`AXObserver`: moved, resized,
 created) and moves a window that reaches into the Dock up, or makes it
 shorter when it does not fit above the Dock. A window that refuses the size
 is moved up as far as it fits and then left alone; FreeDesk acts at most
-twice per frame the user gives a window, so there is no loop. Needs
-Accessibility.
+twice per frame the user gives a window and per Dock position, so there is
+no loop, and a Dock that moves or changes width is checked again. All
+accessibility calls to other apps (window corrections, full-screen checks,
+New Window) run on background queues, so a slow app does not delay the
+Dock's clicks, menus or quit handling. Needs Accessibility.
 
 ## The macOS Dock
 
@@ -105,38 +116,76 @@ While FreeDesk runs, the macOS Dock is hidden: FreeDesk sets
 `com.apple.dock` `autohide = true` and `autohide-delay = 1000` and restarts
 the Dock. Before the first change it saves the earlier values of `autohide`,
 `autohide-delay` and `autohide-time-modifier` (and which were not set) to
-`~/Library/Application Support/FreeDesk/macos-dock-backup.json`. The file
-exists exactly while FreeDesk's values are in place.
+`~/Library/Application Support/FreeDesk/macos-dock-backup.json`:
 
-- Every 5 seconds FreeDesk checks the values and sets them again if ⌥⌘D or
-  System Settings changed them.
+```json
+{ "format": 2, "savedAt": "…", "ownerPid": 123,
+  "entries": [ { "key": "autohide", "present": false },
+               { "key": "autohide-delay", "present": true, "type": "float", "value": 0.5 },
+               { "key": "autohide-time-modifier", "present": false } ] }
+```
+
+Each key appears exactly once; `type` is `bool`, `int`, `float` or
+`string`. A backup with another format, a missing, duplicate or unknown key,
+or a value that does not match its type is refused and kept.
+
+The backup file exists while the settings may be FreeDesk's. It is deleted
+only after a restore was checked: every value is read back from the
+preferences, and a new Dock process runs after the restart. When any step
+fails, the backup stays and the error says which step failed.
+
+Order at start, so the macOS Dock is never hidden without a way back:
+
+1. FreeDesk's own Dock appears.
+2. FreeDesk takes the lock `macos-dock.lock` (only the lock holder changes
+   the settings). If another process holds it, for example a guard that
+   is still restoring after a crash, FreeDesk tries again every 2 seconds.
+3. A backup left by a run that ended without restoring is restored first.
+4. FreeDesk starts `FreeDeskDockGuard` in its own session (so launchd does
+   not stop it with FreeDesk) and waits until the guard reports that its
+   exit watcher is registered. Without a ready guard (missing helper, failed
+   start) the macOS Dock stays visible and FreeDesk tries again every 30
+   seconds.
+5. FreeDesk saves the backup, reads it back, and hides the macOS Dock.
+
+While it runs:
+
+- Every 5 seconds FreeDesk sets the values again if ⌥⌘D or System Settings
+  changed them.
+- If the guard exits, FreeDesk restores the macOS Dock at once, starts a new
+  guard, and hides the Dock again when the new guard is ready.
 - On a normal quit (menu, SIGTERM from launchd or `freedesk-off`, SIGINT,
-  SIGHUP) FreeDesk restores the saved values (deleting keys that were not
-  set), restarts the Dock and deletes the backup.
-- **After a crash**, `FreeDeskDockGuard` restores them. FreeDesk starts it
-  with its own process id, in its own session so that launchd does not stop
-  it with FreeDesk; it waits for FreeDesk to exit and restores the backup if
-  one is left. launchd then starts FreeDesk again, which hides the macOS
-  Dock again.
-- If both processes were stopped (for example at logout), the next FreeDesk
-  start restores the leftover backup first, then hides the Dock again.
-- Only one process manages the settings: the holder of the lock
-  `macos-dock.lock`.
+  SIGHUP) FreeDesk restores the settings. If that fails, the guard sees
+  FreeDesk exit and tries again.
+- **After a crash** the guard restores the settings (up to three attempts).
+  launchd starts FreeDesk again within about a second; it waits for the lock
+  and its own guard before it hides the macOS Dock again.
 
 `FreeDeskDockGuard restore` restores a leftover backup by hand;
-`FreeDeskDockGuard status` says whether one exists. The guard is in
-`FreeDesk.app/Contents/MacOS/`.
+`FreeDeskDockGuard status` says whether one exists and whether it is valid.
+The guard is in `FreeDesk.app/Contents/MacOS/`.
 
 ## Turning FreeDesk off and on
 
 `tools/install-commands.sh` installs two commands to `~/.local/bin`:
 
 - `freedesk-off` disables the launchd job `dev.freedesk.app` (it does not
-  start at login) and stops it, stops any other FreeDesk process, makes sure
-  the macOS Dock settings are restored, and runs
-  `~/Library/Application Support/FreeDesk/hooks/after-off` if it exists.
-- `freedesk-on` runs `hooks/before-on` if it exists, then enables and starts
-  the job.
+  start at login) and stops it, stops every FreeDesk process (also a
+  stopped or hanging one: SIGCONT and SIGTERM, then SIGKILL after 10
+  seconds) and checks that none is left, waits for a guard that is
+  restoring, then restores the macOS Dock settings itself from the backup
+  file with `defaults` and `plutil`, under the same lock (through
+  `lockf`). It needs neither the FreeDesk app nor the guard, so it also works
+  while a rebuild replaces the bundle. It reads every value back, restarts
+  the Dock, checks that a new Dock process runs, and only then deletes the
+  backup. Last it runs `hooks/after-off` if it exists. It exits 0 only when
+  every step was checked; otherwise it lists the failed steps, keeps the
+  backup, and exits 1.
+- `freedesk-on` checks that the app exists (otherwise it changes nothing),
+  runs `hooks/before-on` if it exists, enables and starts the job, and
+  checks that FreeDesk still runs 3 seconds later. If it does not, it
+  disables the job again and runs `hooks/after-off`, so the off state
+  (with the fallback notch app) comes back, and exits 1.
 
 "Turn off FreeDesk…" in the notch's right-click menu, the Dock's
 right-click menu and Settings → Dock runs the bundle's copy of

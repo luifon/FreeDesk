@@ -15,8 +15,10 @@ enum DetachedProcess {
     /// Starts `argv[0]` (an absolute path, or a name looked up in `PATH`) and
     /// returns its process id. `onExit` gets the exit status when the program
     /// ends; FreeDesk collects it so no finished process remains as a zombie.
+    /// `fd3`: a file descriptor the program gets as its descriptor 3 (for
+    /// example the write end of a pipe it reports readiness on).
     @discardableResult
-    static func spawn(_ argv: [String], onExit: ((Int32) -> Void)? = nil) -> pid_t? {
+    static func spawn(_ argv: [String], fd3: Int32? = nil, onExit: ((Int32) -> Void)? = nil) -> pid_t? {
         guard let program = argv.first, !program.isEmpty else { return nil }
         let path = resolve(program)
 
@@ -31,6 +33,7 @@ enum DetachedProcess {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addinherit_np(&actions, 2)
         posix_spawn_file_actions_adddup2(&actions, 2, 1)
+        if let fd3 { posix_spawn_file_actions_adddup2(&actions, fd3, 3) }
 
         var cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
         defer { for p in cArgs { free(p) } }

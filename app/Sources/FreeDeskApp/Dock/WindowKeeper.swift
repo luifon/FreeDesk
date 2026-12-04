@@ -12,66 +12,97 @@ import FreeDeskCore
 /// (`WindowOverlap`). A window that refuses the size is moved up as far as it
 /// fits and then left alone (`OverlapTracker`), so there is no loop of
 /// repeated resizes. Needs Accessibility.
-@MainActor
-final class WindowKeeper {
-    /// Dock frames per display (AppKit coordinates), set by the Dock.
-    var dockFrames: [CGRect] = [] {
-        didSet { if dockFrames != oldValue && isEnabled { scheduleFullScan() } }
+///
+/// Every accessibility call to another app runs on the keeper's own serial
+/// queue, never on the main thread: an app that answers slowly delays only
+/// window corrections, not the Dock's clicks, menus or quit handling. The
+/// observers' run-loop sources are on the main run loop; their callback only
+/// passes the window to the queue.
+final class WindowKeeper: @unchecked Sendable {
+    /// A display as the keeper needs it (AppKit coordinates).
+    struct Screen: Equatable, Sendable {
+        var frame: CGRect
+        var visibleFrame: CGRect
     }
-    private(set) var isEnabled = false
 
+    private let queue = DispatchQueue(label: "dev.freedesk.window-keeper")
+    // State below: only on `queue`.
+    private var enabled = false
+    private var docks: [CGRect] = []
+    private var screens: [Screen] = []
+    private var mainHeight: CGFloat = 0
     private var observers: [pid_t: AXObserver] = [:]
     private var tracker = OverlapTracker()
     private var pending: [UInt64: (AXUIElement, pid_t)] = [:]
     private var debounce: DispatchWorkItem?
-    private var workspaceTokens: [NSObjectProtocol] = []
     private let ownPid = getpid()
+    // Main thread only.
+    private var workspaceTokens: [NSObjectProtocol] = []
+    private var isEnabledOnMain = false
 
-    func setEnabled(_ enabled: Bool) {
-        guard enabled != isEnabled else { return }
-        if enabled {
+    /// Called on the main thread.
+    @MainActor
+    func update(enabled wanted: Bool, docks: [CGRect]) {
+        let screens = NSScreen.screens.map { Screen(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let mainHeight = ScreenCoordinates.mainHeight
+        var turnOn = false
+        if wanted && !isEnabledOnMain {
             guard AXIsProcessTrusted() else {
                 freedeskLog("keep windows off the Dock: needs Accessibility; not active")
                 return
             }
-            isEnabled = true
-            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-                observe(app.processIdentifier)
-            }
+            isEnabledOnMain = true
+            turnOn = true
             let nc = NSWorkspace.shared.notificationCenter
             workspaceTokens = [
                 nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
-                    guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                    MainActor.assumeIsolated { self?.observe(app.processIdentifier) }
+                    guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                          app.activationPolicy == .regular else { return }
+                    let pid = app.processIdentifier
+                    self?.queue.async { self?.observe(pid) }
                 },
                 nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
                     guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                    MainActor.assumeIsolated { self?.unobserve(app.processIdentifier) }
+                    let pid = app.processIdentifier
+                    self?.queue.async { self?.unobserve(pid) }
                 },
             ]
-            scheduleFullScan()
-            freedeskLog("keep windows off the Dock: active for \(observers.count) apps")
-        } else {
-            isEnabled = false
-            for pid in Array(observers.keys) { unobserve(pid) }
+        } else if !wanted && isEnabledOnMain {
+            isEnabledOnMain = false
             for t in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(t) }
             workspaceTokens = []
-            pending = [:]
-            tracker = OverlapTracker()
+        }
+        let pids = turnOn ? NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier) : []
+        queue.async { [self] in
+            let geometryChanged = self.docks != docks || self.screens != screens
+            self.docks = docks
+            self.screens = screens
+            self.mainHeight = mainHeight
+            if turnOn {
+                self.enabled = true
+                for pid in pids { self.observe(pid) }
+                freedeskLog("keep windows off the Dock: active for \(self.observers.count) apps")
+                self.scanAll()
+            } else if !wanted && self.enabled {
+                self.enabled = false
+                for pid in Array(self.observers.keys) { self.unobserve(pid) }
+                self.pending = [:]
+                self.tracker = OverlapTracker()
+            } else if geometryChanged && self.enabled {
+                self.scanAll()
+            }
         }
     }
 
-    // MARK: observers
+    // MARK: observers (on `queue`)
 
     private func observe(_ pid: pid_t) {
-        guard isEnabled, pid != ownPid, observers[pid] == nil else { return }
+        guard enabled, pid != ownPid, observers[pid] == nil else { return }
         var observer: AXObserver?
         let callback: AXObserverCallback = { _, element, _, refcon in
             guard let refcon else { return }
             let keeper = Unmanaged<WindowKeeper>.fromOpaque(refcon).takeUnretainedValue()
-            var pid: pid_t = 0
-            AXUIElementGetPid(element, &pid)
-            MainActor.assumeIsolated { keeper.windowChanged(element, pid: pid) }
+            keeper.queue.async { keeper.windowChanged(element) }
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return }
         let app = AXUIElementCreateApplication(pid)
@@ -85,19 +116,8 @@ final class WindowKeeper {
         // An app that just started can open its first window before the
         // observer exists; check its windows a few times while it starts.
         for delay in [1.0, 3.0, 6.0] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                MainActor.assumeIsolated { self?.scan(pid) }
-            }
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.scan(pid) }
         }
-    }
-
-    private func scan(_ pid: pid_t) {
-        guard isEnabled, observers[pid] != nil else { return }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
-        guard let windows: [AXUIElement] = AX.value(app, kAXWindowsAttribute) else { return }
-        for w in windows { pending[UInt64(CFHash(w))] = (w, pid) }
-        scheduleCheck(after: 0)
     }
 
     private func unobserve(_ pid: pid_t) {
@@ -105,41 +125,52 @@ final class WindowKeeper {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     }
 
-    // MARK: corrections
+    // MARK: corrections (on `queue`)
 
-    private func windowChanged(_ element: AXUIElement, pid: pid_t) {
-        guard isEnabled else { return }
+    private func windowChanged(_ element: AXUIElement) {
+        guard enabled else { return }
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
         pending[UInt64(CFHash(element))] = (element, pid)
         scheduleCheck(after: 0.25)
     }
 
-    private func scheduleFullScan() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            MainActor.assumeIsolated { self?.fullScan() }
-        }
+    private func scanAll() {
+        for pid in observers.keys { scan(pid) }
     }
 
-    private func fullScan() {
-        guard isEnabled else { return }
-        for pid in observers.keys { scan(pid) }
+    private func scan(_ pid: pid_t) {
+        guard enabled, observers[pid] != nil else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let windows: [AXUIElement] = AX.value(app, kAXWindowsAttribute) else { return }
+        for w in windows { pending[UInt64(CFHash(w))] = (w, pid) }
+        scheduleCheck(after: 0)
     }
 
     private func scheduleCheck(after delay: TimeInterval) {
         debounce?.cancel()
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.processPending() } }
+        let work = DispatchWorkItem { [weak self] in self?.processPending() }
         debounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func processPending() {
         // Wait until the user lets go of a window being dragged or resized.
-        if NSEvent.pressedMouseButtons != 0 { scheduleCheck(after: 0.25); return }
-        let batch = pending
-        pending = [:]
+        let buttons: [CGMouseButton] = [.left, .right, .center]
+        if buttons.contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0) }) {
+            scheduleCheck(after: 0.25)
+            return
+        }
+        // At most 40 windows per pass; the rest follow in the next pass.
+        let batch = Array(pending.prefix(40))
+        for (id, _) in batch { pending[id] = nil }
         for (id, (element, pid)) in batch { check(element, id: id, pid: pid) }
+        if !pending.isEmpty { scheduleCheck(after: 0.05) }
     }
 
     private func check(_ window: AXUIElement, id: UInt64, pid: pid_t) {
+        AXUIElementSetMessagingTimeout(window, 0.5)
         guard AX.string(window, kAXRoleAttribute) == kAXWindowRole,
               AX.string(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
               (AX.value(window, "AXFullScreen") as Bool?) != true,
@@ -178,14 +209,14 @@ final class WindowKeeper {
 
     /// The Dock band for the display that holds most of the window.
     private func band(for axFrame: CGRect) -> DockBand? {
-        let frame = ScreenCoordinates.fromAX(axFrame)
-        guard let screen = NSScreen.screens.max(by: { area($0.frame.intersection(frame)) < area($1.frame.intersection(frame)) }),
+        func toAX(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: mainHeight - r.maxY, width: r.width, height: r.height) }
+        let frame = CGRect(x: axFrame.minX, y: mainHeight - axFrame.maxY, width: axFrame.width, height: axFrame.height)
+        guard let screen = screens.max(by: { area($0.frame.intersection(frame)) < area($1.frame.intersection(frame)) }),
               area(screen.frame.intersection(frame)) > 0,
-              let dock = dockFrames.first(where: { screen.frame.intersects($0) })
+              let dock = docks.first(where: { screen.frame.intersects($0) })
         else { return nil }
-        let screenAX = ScreenCoordinates.toAX(screen.frame)
         let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
-        return DockBand(dock: ScreenCoordinates.toAX(dock), usableTop: screenAX.minY + menuBar, gap: 4)
+        return DockBand(dock: toAX(dock), usableTop: toAX(screen.frame).minY + menuBar, gap: 4)
     }
 
     private func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }

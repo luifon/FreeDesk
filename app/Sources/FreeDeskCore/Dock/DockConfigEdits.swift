@@ -39,18 +39,27 @@ public enum DockConfigEdits {
         return c
     }
 
-    /// Removes a folder or link from a workspace.
-    public static func removeFolder(path: String, workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+    /// Removes the folder at `index` of a workspace's `folders`, if it still
+    /// has `path` (the file may have changed since the menu opened).
+    public static func removeFolder(at index: Int, path: String, workspaceId: String,
+                                    in config: FreeDeskConfig) -> FreeDeskConfig {
         var c = config
-        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return config }
-        c.workspaces[w].folders.removeAll { $0.path == path }
+        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }),
+              c.workspaces[w].folders.indices.contains(index), c.workspaces[w].folders[index].path == path
+        else { return config }
+        c.workspaces[w].folders.remove(at: index)
         return c
     }
 
-    public static func removeLink(url: String, workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+    /// Removes the link at `index` of a workspace's `links`, if it still has
+    /// `url`.
+    public static func removeLink(at index: Int, url: String, workspaceId: String,
+                                  in config: FreeDeskConfig) -> FreeDeskConfig {
         var c = config
-        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return config }
-        c.workspaces[w].links.removeAll { $0.url == url }
+        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }),
+              c.workspaces[w].links.indices.contains(index), c.workspaces[w].links[index].url == url
+        else { return config }
+        c.workspaces[w].links.remove(at: index)
         return c
     }
 }

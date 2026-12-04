@@ -138,8 +138,8 @@ struct DockModelTests {
                            folders: [FolderEntry(path: "~/Documents/Example", label: "Example")],
                            links: [LinkEntry(url: "https://example.com", label: "Example")])
         let c = DockModel.build(workspace: ws, settings: settings(), processes: [])
-        #expect(c.folders.map(\.id) == ["folder:~/Documents/Example"])
-        #expect(c.links.map(\.id) == ["link:https://example.com"])
+        #expect(c.folders.map(\.id) == ["folder:0:~/Documents/Example"])
+        #expect(c.links.map(\.id) == ["link:0:https://example.com"])
         #expect(c.widgets == ["calendar", "clocks"])
     }
 
@@ -220,11 +220,14 @@ struct BadgeTests {
         #expect(badges == ["app:com.example.mail": "7", "instance:research": "2"])
     }
 
-    @Test("When item and process counts differ, only the first item is paired")
+    @Test("When item and process counts differ, no item of that path is paired")
     func countMismatch() {
-        let processes = [proc(20, browserId, "B", path: chromePath, at: 2), proc(30, browserId, "B", path: chromePath, at: 3)]
-        let items = [MacDockItem(title: "B", bundlePath: chromePath, statusLabel: "1", isRunning: true)]
-        #expect(MacDockItemMatcher.pair(items: items, processes: processes) == [0: 20])
+        let processes = [proc(20, browserId, "B", path: chromePath, at: 2), proc(30, browserId, "B", path: chromePath, at: 3),
+                         proc(40, "com.example.mail", "Mail", path: mailPath, at: 1)]
+        let items = [MacDockItem(title: "B", bundlePath: chromePath, statusLabel: "1", isRunning: true),
+                     MacDockItem(title: "Mail", bundlePath: mailPath, statusLabel: "2", isRunning: true)]
+        #expect(MacDockItemMatcher.pair(items: items, processes: processes) == [1: 40])
+        #expect(MacDockItemMatcher.itemIndex(for: 20, items: items, processes: processes) == nil)
     }
 
     @Test("Items of apps that do not run and empty labels give no badge")
@@ -474,5 +477,71 @@ struct FullScreenDetectorTests {
         let page = ScreenWindow(pid: 5, layer: 0, bounds: CGRect(x: 0, y: 121, width: 1512, height: 861))
         #expect(FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: [toolbar, page]))
         #expect(!FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: [page]))
+    }
+}
+
+
+@Suite("Dock model: names, hide rules and instances")
+struct DockModelNameTests {
+    private let names: (String) -> String? = { ["com.example.mail": "Mail", "org.example.Chromium": "Chromium"][$0] }
+
+    @Test("A pinned app that does not run shows the installed app's name")
+    func installedName() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail", "com.example.gone"])
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: [], appName: names)
+        #expect(c.apps.map(\.label) == ["Mail", "com.example.gone"])
+    }
+
+    @Test("A name rule hides a pinned app whether it runs or not")
+    func pinnedNameRule() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["org.example.Chromium"])
+        let stopped = DockModel.build(workspace: ws, settings: settings(), processes: [], appName: names)
+        #expect(stopped.apps.isEmpty)
+        let running = DockModel.build(workspace: ws, settings: settings(),
+                                      processes: [proc(1, "org.example.Chromium", "Chromium", at: 1)], appName: names)
+        #expect(running.apps.isEmpty)
+    }
+
+    @Test("Instance rules come before hide rules: hiding the plain app keeps the instance")
+    func instanceBeforeHide() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1")
+        let s = settings(hide: [HideRule(kind: .bundleId, value: browserId)])
+        let processes = [proc(1, browserId, "Example Browser", at: 1), proc(2, browserId, "Example Browser", at: 2, args: [profileArg])]
+        let c = DockModel.build(workspace: ws, settings: s, processes: processes)
+        #expect(c.apps.map(\.id) == ["instance:research"])
+    }
+
+    @Test("Two folders or links with the same target keep separate entries, and removal takes the right one")
+    func duplicates() {
+        var config = FreeDeskConfig.defaults
+        config.workspaces[0].folders = [FolderEntry(path: "~/A", label: "One"), FolderEntry(path: "~/A", label: "Two")]
+        config.workspaces[0].links = [LinkEntry(url: "https://example.com", label: "One"), LinkEntry(url: "https://example.com", label: "Two")]
+        let c = DockModel.build(workspace: config.workspaces[0], settings: settings(), processes: [])
+        #expect(Set(c.folders.map(\.id)).count == 2)
+        #expect(Set(c.links.map(\.id)).count == 2)
+        let edited = DockConfigEdits.removeFolder(at: 1, path: "~/A", workspaceId: "work", in: config)
+        #expect(edited.workspaces[0].folders.map(\.label) == ["One"])
+        let unchanged = DockConfigEdits.removeLink(at: 1, url: "https://other.example", workspaceId: "work", in: config)
+        #expect(unchanged == config)
+    }
+}
+
+@Suite("Keeping windows off the Dock: band changes")
+struct WindowOverlapBandTests {
+    @Test("A window left alone over one band is corrected again when the Dock band changes")
+    func bandChange() {
+        var tracker = OverlapTracker()
+        let bandA = DockBand(dock: CGRect(x: 8, y: 914, width: 1496, height: 62), usableTop: 37, gap: 4)
+        let refused = CGRect(x: 0, y: 37, width: 700, height: 900)
+        _ = tracker.correction(for: 1, frame: refused, band: bandA)
+        tracker.observedResult(for: 1, frame: refused)
+        #expect(tracker.correction(for: 1, frame: refused, band: bandA) == .none)
+        #expect(tracker.correction(for: 1, frame: refused, band: bandA) == .none)
+        // The Dock moves to a narrow position on the right: the window now fits beside it.
+        let bandB = DockBand(dock: CGRect(x: 1000, y: 914, width: 400, height: 62), usableTop: 37, gap: 4)
+        #expect(tracker.correction(for: 1, frame: refused, band: bandB) == .none)
+        // A wider Dock band again: a new attempt is made for the same frame.
+        let bandC = DockBand(dock: CGRect(x: 0, y: 914, width: 1512, height: 62), usableTop: 37, gap: 4)
+        #expect(tracker.correction(for: 1, frame: refused, band: bandC) == .resize(to: CGRect(x: 0, y: 37, width: 700, height: 873)))
     }
 }

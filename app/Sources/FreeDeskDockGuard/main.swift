@@ -6,16 +6,19 @@ import FreeDeskCore
 //
 //   FreeDeskDockGuard watch <pid> [--support <folder>]
 //       Started by FreeDesk with FreeDesk's process id, in its own session so
-//       that launchd does not stop it together with FreeDesk. Waits until that
-//       process exits, then restores the backup if FreeDesk left one.
+//       that launchd does not stop it together with FreeDesk. When its exit
+//       watcher is registered it writes "ready" to file descriptor 3 (if
+//       open); FreeDesk hides the macOS Dock only after that. When the
+//       process exits, it restores the backup if FreeDesk left one.
 //   FreeDeskDockGuard restore [--support <folder>] [--wait <seconds>]
-//       Restores a backup now. Used by `freedesk-off`. Waits up to --wait
-//       seconds (default 15) for a running FreeDesk to release the lock.
+//       Restores a backup now. Waits up to --wait seconds (default 15) for a
+//       running FreeDesk to release the lock.
 //   FreeDeskDockGuard status [--support <folder>]
-//       Prints whether a backup exists (FreeDesk's values are in place).
+//       Prints whether a backup exists and whether it is valid.
 //
-// Exit codes: 0 done or nothing to do, 1 error, 2 a running FreeDesk holds
-// the lock, 64 usage.
+// Exit codes: 0 restored or nothing to restore, 1 the restore failed (the
+// backup is kept; the message says why), 2 a running FreeDesk holds the
+// lock, 64 usage.
 
 func log(_ s: String) {
     let f = DateFormatter()
@@ -45,24 +48,37 @@ let settings = MacDockSettings(supportDirectory: supportDirectory, store: CFPref
                                restarter: KillallDockRestarter(), log: log)
 let lock = FileLock(url: supportDirectory.appendingPathComponent(MacDockSettings.lockFileName))
 
-/// Restores the backup if one exists. The lock keeps the guard from acting
-/// while a FreeDesk process manages the settings.
+/// Restores the backup if one exists, with up to three attempts. The lock
+/// keeps the guard from acting while a FreeDesk process manages the
+/// settings.
 @MainActor func restoreIfNeeded(waitForLock seconds: TimeInterval) -> Int32 {
-    guard settings.hasBackup else {
-        return 0
-    }
+    guard settings.hasBackup else { return 0 }
     guard lock.lock(timeout: seconds) else {
         log("a running FreeDesk holds \(lock.url.lastPathComponent); it manages the macOS Dock settings")
         return 2
     }
     defer { lock.unlock() }
-    do {
-        if try settings.restore() { log("restored the macOS Dock settings") }
-        return 0
-    } catch {
-        log("restore failed: \(error)")
-        return 1
+    for attempt in 1...3 {
+        do {
+            if try settings.restore() { log("restored and checked the macOS Dock settings") }
+            return 0
+        } catch let error as MacDockError {
+            log("restore attempt \(attempt) failed: \(error); the backup is kept")
+            if case .backupInvalid = error { return 1 }
+            if case .backupUnreadable = error { return 1 }
+        } catch {
+            log("restore attempt \(attempt) failed: \(error); the backup is kept")
+        }
+        sleep(2)
     }
+    return 1
+}
+
+/// Tells FreeDesk that the exit watcher is registered.
+func signalReady() {
+    guard fcntl(3, F_GETFD) != -1 else { return }
+    _ = "ready\n".withCString { write(3, $0, 6) }
+    close(3)
 }
 
 switch command {
@@ -75,28 +91,34 @@ case "watch":
 
     let onExit: @MainActor () -> Void = {
         // A FreeDesk that quits normally restores and deletes the backup
-        // before it exits; then there is nothing to do. After a crash
-        // launchd starts FreeDesk again within about 10 seconds; the lock
-        // is free until then.
+        // before it exits; then there is nothing to do.
         if settings.hasBackup { log("FreeDesk (pid \(pid)) exited without restoring the macOS Dock") }
-        exit(restoreIfNeeded(waitForLock: 1))
+        exit(restoreIfNeeded(waitForLock: 5))
     }
-    if kill(pid, 0) != 0 && errno == ESRCH {
-        onExit()
-    }
+    if kill(pid, 0) != 0 && errno == ESRCH { onExit() }
     let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
     source.setEventHandler { MainActor.assumeIsolated { onExit() } }
     source.resume()
     // The process may have exited between the check and the source start.
     if kill(pid, 0) != 0 && errno == ESRCH { onExit() }
+    signalReady()
     dispatchMain()
 
 case "restore":
     exit(restoreIfNeeded(waitForLock: waitSeconds))
 
 case "status":
-    print(settings.hasBackup ? "hidden by FreeDesk (backup present)" : "not changed by FreeDesk (no backup)")
-    exit(0)
+    do {
+        if let backup = try settings.readBackup() {
+            print("hidden by FreeDesk: backup present (format \(backup.format), saved \(ISO8601DateFormatter().string(from: backup.savedAt)))")
+        } else {
+            print("not changed by FreeDesk (no backup)")
+        }
+        exit(0)
+    } catch {
+        print("backup present but not usable: \(error)")
+        exit(1)
+    }
 
 default:
     usage()

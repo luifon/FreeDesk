@@ -39,14 +39,16 @@ final class DockRuntime: NSObject {
             freedeskLog("dock: FREEDESK_DOCK=off; no Dock")
             return
         }
+        // FreeDesk's Dock first, so the macOS Dock is hidden only when its
+        // replacement is on screen.
+        let controller = DockController(appConfig: appConfig)
+        self.controller = controller
+        controller.start()
         if isMockMode || env["FREEDESK_MACOS_DOCK"] == "keep" {
             freedeskLog("dock: the macOS Dock settings are left unchanged (mock mode or FREEDESK_MACOS_DOCK=keep)")
         } else {
             macDock.start()
         }
-        let controller = DockController(appConfig: appConfig)
-        self.controller = controller
-        controller.start()
     }
 
     /// Items for FreeDesk's own menus (the notch and the Dock background).

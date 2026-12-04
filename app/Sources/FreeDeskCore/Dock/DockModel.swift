@@ -34,14 +34,19 @@ public struct DockAppEntry: Equatable, Sendable, Identifiable {
 }
 
 public struct DockFolderEntry: Equatable, Sendable, Identifiable {
-    public var id: String { "folder:" + path }
+    /// Position in the workspace's `folders`; keeps two entries with the
+    /// same path apart.
+    public var index: Int
+    public var id: String { "folder:\(index):" + path }
     /// The path as written in the configuration (`~` for the home folder).
     public var path: String
     public var label: String
 }
 
 public struct DockLinkEntry: Equatable, Sendable, Identifiable {
-    public var id: String { "link:" + url }
+    /// Position in the workspace's `links`.
+    public var index: Int
+    public var id: String { "link:\(index):" + url }
     public var url: String
     public var label: String
 }
@@ -82,12 +87,21 @@ public struct DockContent: Equatable, Sendable {
 ///   entry, never to the app's plain entry. An instance that is not pinned
 ///   appears while it runs, like any other app.
 /// - A hide rule (`dock.hideApps`) removes every matching process and every
-///   matching pinned entry. The configuration's validator does not stop a
-///   pinned app from also matching a hide rule, so the hide rule decides.
+///   matching pinned entry; for a pinned app that does not run, the rule's
+///   name pattern is matched against the installed app's name. The
+///   configuration's validator does not stop a pinned app from also
+///   matching a hide rule, so the hide rule decides.
+/// - Instance rules come before hide rules: an instance is configured on
+///   purpose, so a hide rule for the same app (for example "Always hide" on
+///   the plain browser icon) does not hide it. To hide an instance, remove
+///   its rule.
 /// - Downloads and Trash are never shown (FreeDesk has no such entries).
 public enum DockModel {
+    /// `appName` gives the installed app's name for a bundle id (`nil` when
+    /// it is not installed); it names pinned apps that do not run.
     public static func build(workspace: Workspace, settings: DockSettings,
-                             processes: [RunningProcess], ownPid: Int32? = nil) -> DockContent {
+                             processes: [RunningProcess], ownPid: Int32? = nil,
+                             appName: (String) -> String? = { _ in nil }) -> DockContent {
         let rulesById = Dictionary(settings.instances.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let widgetByBundle = Dictionary(settings.appWidgets.map { ($0.bundleId.lowercased(), $0.widget) },
                                         uniquingKeysWith: { a, _ in a })
@@ -120,7 +134,7 @@ public enum DockModel {
             let first = procs.first
             switch kind {
             case .app(let bundleId):
-                return DockAppEntry(id: key, kind: kind, label: first?.name ?? bundleId, bundleId: bundleId,
+                return DockAppEntry(id: key, kind: kind, label: first?.name ?? appName(bundleId) ?? bundleId, bundleId: bundleId,
                                     bundlePath: first?.bundlePath, iconPath: nil, pids: procs.map(\.pid),
                                     isPinned: pinned, widget: widgetByBundle[bundleId.lowercased()])
             case .instance(let rule):
@@ -158,7 +172,8 @@ public enum DockModel {
                     key = appKey(item)
                     kind = .app(bundleId: item)
                 }
-                if HideRuleMatcher.hides(bundleId: item, name: groups[key]?.processes.first?.name, rules: settings.hideApps) {
+                let name = groups[key]?.processes.first?.name ?? appName(item)
+                if HideRuleMatcher.hides(bundleId: item, name: name, rules: settings.hideApps) {
                     continue
                 }
             }
@@ -172,8 +187,8 @@ public enum DockModel {
 
         return DockContent(
             apps: apps,
-            folders: workspace.folders.map { DockFolderEntry(path: $0.path, label: $0.label) },
-            links: workspace.links.map { DockLinkEntry(url: $0.url, label: $0.label) },
+            folders: workspace.folders.enumerated().map { DockFolderEntry(index: $0.offset, path: $0.element.path, label: $0.element.label) },
+            links: workspace.links.enumerated().map { DockLinkEntry(index: $0.offset, url: $0.element.url, label: $0.element.label) },
             widgets: workspace.widgets)
     }
 

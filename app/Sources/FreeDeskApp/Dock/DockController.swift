@@ -21,6 +21,9 @@ final class DockController {
     private var workspaceTokens: [NSObjectProtocol] = []
     private var badgeTimer: Timer?
     private var fullScreenTimer: Timer?
+    private var fullScreenCheckRunning = false
+    /// Serial queue for accessibility calls to other apps.
+    private let axQueue = DispatchQueue(label: "dev.freedesk.dock.ax")
     private var refreshWork: DispatchWorkItem?
 
     private var processes: [RunningProcess] = []
@@ -100,7 +103,8 @@ final class DockController {
     private func refresh() {
         processes = runningApps.snapshot()
         content = DockModel.build(workspace: workspace, settings: config.dock, processes: processes,
-                                  ownPid: getpid())
+                                  ownPid: getpid(),
+                                  appName: { SystemCatalog.isInstalled($0) ? SystemCatalog.appName($0) : nil })
         launching = launching.filter { id in content.apps.first { $0.id == id }?.isRunning == false }
         recomputeBadges()
         layoutDisplays()
@@ -135,8 +139,7 @@ final class DockController {
     private func updateKeeper() {
         let wanted = config.dock.keepWindowsOffDock && config.dock.visibility == .alwaysHiddenInFullScreen
             && !DockRuntime.shared.isMockMode
-        keeper.setEnabled(wanted)
-        keeper.dockFrames = docks.values.map(\.frame)
+        keeper.update(enabled: wanted, docks: docks.values.map(\.frame))
     }
 
     // MARK: full screen
@@ -145,24 +148,39 @@ final class DockController {
     /// shows it again when that display leaves full screen. Checked every
     /// second and on every Space change.
     private func checkFullScreen() {
-        guard !docks.isEmpty else { return }
-        let windows = Self.onScreenWindows()
-        for (id, dock) in docks {
-            guard let screen = NSScreen.screens.first(where: { Self.displayId($0) == id }) else { continue }
-            let display = ScreenCoordinates.toAX(screen.frame)
-            let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
-            dock.setFullScreen(FullScreenDetector.isFullScreen(display: display, menuBarHeight: menuBar, windows: windows))
+        guard !docks.isEmpty, !fullScreenCheckRunning else { return }
+        let targets: [(UInt32, CGRect, CGFloat)] = docks.keys.compactMap { id in
+            guard let screen = NSScreen.screens.first(where: { Self.displayId($0) == id }) else { return nil }
+            return (id, ScreenCoordinates.toAX(screen.frame), screen.frame.maxY - screen.visibleFrame.maxY)
+        }
+        fullScreenCheckRunning = true
+        // Accessibility calls to other apps can be slow; they run on a
+        // background queue, one check at a time, so clicks, menus and the
+        // quit handler on the main thread never wait for them.
+        axQueue.async {
+            let windows = Self.onScreenWindows()
+            let result = targets.map { id, display, menuBar in
+                (id, FullScreenDetector.isFullScreen(display: display, menuBarHeight: menuBar, windows: windows))
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self else { return }
+                    self.fullScreenCheckRunning = false
+                    for (id, full) in result { self.docks[id]?.setFullScreen(full) }
+                }
+            }
         }
     }
 
     /// Normal windows on the visible Spaces, with `AXFullScreen` read for
     /// each process that has one. Window bounds need no permission.
-    static func onScreenWindows() -> [ScreenWindow] {
+    nonisolated static func onScreenWindows() -> [ScreenWindow] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return [] }
         let trusted = AXIsProcessTrusted()
         let own = getpid()
         var axFrames: [pid_t: [(CGRect, Bool)]] = [:]
+        var unresponsive = Set<pid_t>()
         var result: [ScreenWindow] = []
         for info in list {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
@@ -170,11 +188,17 @@ final class DockController {
                   let b = info[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
             var full: Bool?
-            if trusted {
+            if trusted && !unresponsive.contains(pid) {
                 if axFrames[pid] == nil {
                     let app = AXUIElementCreateApplication(pid)
                     AXUIElementSetMessagingTimeout(app, 0.3)
-                    let windows: [AXUIElement] = AX.value(app, kAXWindowsAttribute) ?? []
+                    // An app that does not answer: its windows count as
+                    // unknown (`nil`), not as "not full screen".
+                    guard let windows: [AXUIElement] = AX.value(app, kAXWindowsAttribute) else {
+                        result.append(ScreenWindow(pid: pid, layer: layer, bounds: bounds, axFullScreen: nil))
+                        unresponsive.insert(pid)
+                        continue
+                    }
                     axFrames[pid] = windows.compactMap { w in
                         guard let f = AX.frame(w) else { return nil }
                         return (f, (AX.value(w, "AXFullScreen") as Bool?) ?? false)
@@ -340,19 +364,17 @@ final class DockController {
     }
 
     private func start(_ app: DockAppEntry) {
-        launching.insert(app.id)
-        updateAppearances()
-        if case .instance(let rule) = app.kind, !rule.startCommand.isEmpty {
-            freedeskLog("dock: starting \(rule.label) with its start command")
-            DetachedProcess.spawn(rule.startCommand) { status in
-                if status != 0 { freedeskLog("dock: the start command of \(rule.label) exited with status \(status)") }
-            }
+        if case .instance(let rule) = app.kind {
+            startInstance(app, rule: rule)
             return
         }
+        launching.insert(app.id)
+        updateAppearances()
         guard let bundleId = app.bundleId,
               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
-            freedeskLog("dock: \(app.label) is not installed")
             launching.remove(app.id)
+            updateAppearances()
+            report("\(app.label) is not installed", detail: "No app with the bundle id \(app.bundleId ?? "-") is installed.")
             return
         }
         let cfg = NSWorkspace.OpenConfiguration()
@@ -361,11 +383,61 @@ final class DockController {
             guard let error else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    freedeskLog("dock: cannot start \(app.label): \(error.localizedDescription)")
                     self?.launching.remove(app.id)
+                    self?.updateAppearances()
+                    self?.report("\(app.label) did not start", detail: error.localizedDescription)
                 }
             }
         }
+    }
+
+    /// An instance starts only through its own start command: opening the
+    /// app normally would start the plain app, not the instance. Without a
+    /// command, a failing command, or no matching process within 20
+    /// seconds, FreeDesk says so.
+    private func startInstance(_ app: DockAppEntry, rule: InstanceRule) {
+        guard !rule.startCommand.isEmpty else {
+            report("\(rule.label) has no start command",
+                   detail: "Set its start command in Settings → Dock → Regular instances. Opening \(SystemCatalog.appName(rule.bundleId)) normally would start the plain app, not this instance.")
+            return
+        }
+        launching.insert(app.id)
+        updateAppearances()
+        freedeskLog("dock: starting \(rule.label) with its start command")
+        let started = DetachedProcess.spawn(rule.startCommand) { [weak self] status in
+            MainActor.assumeIsolated {
+                guard status != 0, let self else { return }
+                self.launching.remove(app.id)
+                self.updateAppearances()
+                self.report("The start command of \(rule.label) failed",
+                            detail: "\(rule.startCommand.joined(separator: " ")) exited with status \(status >> 8).")
+            }
+        }
+        guard started != nil else {
+            launching.remove(app.id)
+            updateAppearances()
+            report("The start command of \(rule.label) could not run", detail: rule.startCommand.joined(separator: " "))
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.launching.contains(app.id) else { return }
+            self.launching.remove(app.id)
+            self.updateAppearances()
+            self.report("\(rule.label) did not appear",
+                        detail: "The start command ran, but within 20 seconds no \(SystemCatalog.appName(rule.bundleId)) process had a start argument containing \"\(rule.argumentContains)\".")
+        }
+    }
+
+    /// Logs a problem and shows it in an alert (the user clicked something
+    /// and expects a result).
+    private func report(_ title: String, detail: String) {
+        freedeskLog("dock: \(title): \(detail)")
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     // MARK: menus
@@ -448,27 +520,37 @@ final class DockController {
     /// such item, FreeDesk brings the app forward and sends ⌘N.
     private func newWindow(_ app: DockAppEntry) {
         guard let pid = app.pids.first else { start(app); return }
-        if AXIsProcessTrusted(), let snapshot = MacDockReader.readNow(),
-           let index = MacDockItemMatcher.itemIndex(for: pid, items: snapshot.items, processes: processes) {
-            let item = snapshot.elements[index]
-            if AXUIElementPerformAction(item, kAXShowMenuAction as CFString) == .success {
-                if let menu = Self.waitForMenu(of: item),
-                   let entries: [AXUIElement] = AX.value(menu, kAXChildrenAttribute),
-                   let newWindow = entries.first(where: { (AX.string($0, kAXTitleAttribute) ?? "").hasPrefix("New Window") }) {
-                    AXUIElementPerformAction(newWindow, kAXPressAction as CFString)
-                    return
-                }
-                // No New Window item: close the menu and use ⌘N.
-                if let menu = Self.waitForMenu(of: item, timeout: 0) {
-                    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-                }
+        let processes = self.processes
+        axQueue.async {
+            if Self.pressNewWindowInDockMenu(pid: pid, processes: processes) { return }
+            DispatchQueue.main.async {
+                Self.bringForward(pid)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { Self.sendCommandN(to: pid) }
             }
         }
-        Self.bringForward(pid)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { Self.sendCommandN(to: pid) }
     }
 
-    private static func waitForMenu(of item: AXUIElement, timeout: TimeInterval = 0.6) -> AXUIElement? {
+    /// Runs on `axQueue`. Returns false when the item cannot be paired with
+    /// the process (ambiguous pairing included) or has no New Window entry.
+    nonisolated private static func pressNewWindowInDockMenu(pid: pid_t, processes: [RunningProcess]) -> Bool {
+        guard AXIsProcessTrusted(), let snapshot = MacDockReader.readNow(),
+              let index = MacDockItemMatcher.itemIndex(for: pid, items: snapshot.items, processes: processes) else { return false }
+        let item = snapshot.elements[index]
+        guard AXUIElementPerformAction(item, kAXShowMenuAction as CFString) == .success else { return false }
+        if let menu = waitForMenu(of: item),
+           let entries: [AXUIElement] = AX.value(menu, kAXChildrenAttribute),
+           let newWindow = entries.first(where: { (AX.string($0, kAXTitleAttribute) ?? "").hasPrefix("New Window") }) {
+            AXUIElementPerformAction(newWindow, kAXPressAction as CFString)
+            return true
+        }
+        // No New Window item: close the menu; the caller uses ⌘N.
+        if let menu = waitForMenu(of: item, timeout: 0) {
+            AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+        }
+        return false
+    }
+
+    nonisolated private static func waitForMenu(of item: AXUIElement, timeout: TimeInterval = 0.6) -> AXUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
             if let children: [AXUIElement] = AX.value(item, kAXChildrenAttribute),
@@ -501,7 +583,7 @@ final class DockController {
         menu.addItem(.separator())
         let wsId = workspace.id
         menu.addItem(ClosureMenuItem(title: "Remove from Dock (\(workspace.name))") { [weak self] in
-            self?.edit { DockConfigEdits.removeFolder(path: folder.path, workspaceId: wsId, in: $0) }
+            self?.edit { DockConfigEdits.removeFolder(at: folder.index, path: folder.path, workspaceId: wsId, in: $0) }
         })
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
@@ -516,7 +598,7 @@ final class DockController {
         menu.addItem(.separator())
         let wsId = workspace.id
         menu.addItem(ClosureMenuItem(title: "Remove from Dock (\(workspace.name))") { [weak self] in
-            self?.edit { DockConfigEdits.removeLink(url: link.url, workspaceId: wsId, in: $0) }
+            self?.edit { DockConfigEdits.removeLink(at: link.index, url: link.url, workspaceId: wsId, in: $0) }
         })
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
@@ -551,6 +633,7 @@ final class DisplayDock {
     private var tiles: [String: NSView] = [:]
     private var autoHide = false
     private var hideWork: DispatchWorkItem?
+    private var pointerTimer: Timer?
     private var screenFrame: CGRect = .zero
     /// The display shows a full-screen window: the Dock is out of the way.
     private var fullScreen = false
@@ -674,6 +757,30 @@ final class DisplayDock {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.15
                 self.window.animator().alphaValue = 1
+            }
+            self.watchPointer()
+        }
+    }
+
+    /// While the Dock is shown in auto-hide mode, checks the pointer 4 times
+    /// a second and hides the Dock when the pointer has been away from the
+    /// Dock for 0.6 seconds. Leaving the bar is not the only way out: the
+    /// edge trigger spans the whole display, so the pointer can reveal the
+    /// Dock far from the bar and move away without ever entering it.
+    /// (The timer does not fire while a Dock menu is open.)
+    private func watchPointer() {
+        pointerTimer?.invalidate()
+        var awaySince: Date?
+        pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.autoHide, self.window.alphaValue > 0 else { timer.invalidate(); return }
+                let near = self.window.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+                if near { awaySince = nil; return }
+                if awaySince == nil { awaySince = Date() }
+                if let since = awaySince, Date().timeIntervalSince(since) >= 0.6 {
+                    timer.invalidate()
+                    self.hide()
+                }
             }
         }
     }

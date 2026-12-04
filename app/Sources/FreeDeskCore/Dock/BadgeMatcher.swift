@@ -28,8 +28,9 @@ public struct MacDockItem: Equatable, Sendable {
 /// the macOS Dock's order: a pinned item first, then the items of processes
 /// that started later. FreeDesk pairs the running items of one path with
 /// that path's processes in start order. When the counts differ (a process
-/// started or quit between the two reads), FreeDesk pairs only the first
-/// item with the first process.
+/// started or quit between the two reads), the pairing is ambiguous and
+/// FreeDesk pairs none of that path's items: no badge until the next read,
+/// and New Window uses the process-directed fallback.
 public enum MacDockItemMatcher {
     /// The process id for each macOS Dock item index that FreeDesk can pair.
     public static func pair(items: [MacDockItem], processes: [RunningProcess]) -> [Int: Int32] {
@@ -49,11 +50,8 @@ public enum MacDockItemMatcher {
         var result: [Int: Int32] = [:]
         for (path, indices) in itemsByPath {
             guard let procs = processesByPath[path], !procs.isEmpty else { continue }
-            if indices.count == procs.count {
-                for (i, index) in indices.enumerated() { result[index] = procs[i].pid }
-            } else {
-                result[indices[0]] = procs[0].pid
-            }
+            guard indices.count == procs.count else { continue }
+            for (i, index) in indices.enumerated() { result[index] = procs[i].pid }
         }
         return result
     }
