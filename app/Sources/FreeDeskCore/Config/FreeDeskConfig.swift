@@ -22,6 +22,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
     public var quickActions: [QuickAction]
     public var dictation: DictationSettings
     public var notch: NotchSettings
+    /// Keys of `config.json` that this version does not know (`UnknownKeys`).
+    public var unknownKeys = UnknownKeys()
 
     public init(schemaVersion: Int = FreeDeskConfig.currentSchemaVersion,
                 workspaces: [Workspace], dock: DockSettings = .init(), widgets: WidgetSettings = .init(),

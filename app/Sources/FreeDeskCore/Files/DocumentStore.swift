@@ -14,7 +14,10 @@ import Foundation
 ///   against the file on disk first. When the file changed since the value
 ///   `base` that the edit started from, both changes are merged
 ///   (`JSONMerge`); when they touch the same setting, nothing is written and
-///   the conflict is returned. While the file has problems, nothing is written
+///   the conflict is returned.
+/// - Keys that this version does not know are not problems: the value is
+///   valid, `warnings` lists each key with its line, and every write keeps
+///   the keys with their values (`UnknownKeys`). While the file has problems, nothing is written
 ///   unless the caller forces it. A valid result is written at once
 ///   (temporary file + rename) and becomes active.
 ///
@@ -39,6 +42,9 @@ public final class DocumentStore<Document: ConfigDocument>: @unchecked Sendable 
         public var fileText: String
         /// The schema version the file had before it was migrated at start.
         public var migratedFrom: Int?
+        /// Keys of the active value that this version does not know, with
+        /// their lines in `fileText` when it is the active value's text.
+        public var warnings: [ConfigIssue] = []
     }
 
     /// The outcome of `update(_:base:force:)`.
@@ -162,7 +168,8 @@ public final class DocumentStore<Document: ConfigDocument>: @unchecked Sendable 
         }
         let text = result.fileText()
         if text != lastText || !FileManager.default.fileExists(atPath: url.path) { try writeText(text) }
-        state = State(active: result, fileIssues: [], fileText: text, migratedFrom: state.migratedFrom)
+        state = State(active: result, fileIssues: [], fileText: text, migratedFrom: state.migratedFrom,
+                      warnings: DocumentLoader.warnings(result, text: text))
         onChange?(state, .update)
         return merged ? .merged(result) : .saved
     }
@@ -214,7 +221,8 @@ public final class DocumentStore<Document: ConfigDocument>: @unchecked Sendable 
                 }
             }
             state = State(active: document, fileIssues: [], fileText: shown,
-                          migratedFrom: migratedFrom ?? state.migratedFrom)
+                          migratedFrom: migratedFrom ?? state.migratedFrom,
+                          warnings: DocumentLoader.warnings(document, text: shown))
         case .invalid(let issues):
             state.fileIssues = issues
             state.fileText = text
@@ -238,7 +246,8 @@ public final class DocumentStore<Document: ConfigDocument>: @unchecked Sendable 
     private func failMigration(_ document: Document, text: String, origin: Origin, message: String) {
         state = State(active: document,
                       fileIssues: [ConfigIssue(path: JSONPath("schemaVersion"), message: message, line: nil)],
-                      fileText: text, migratedFrom: nil)
+                      fileText: text, migratedFrom: nil,
+                      warnings: document.unknownKeys.warnings(in: document.json()))
         onChange?(state, origin)
     }
 

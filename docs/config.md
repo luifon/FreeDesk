@@ -32,16 +32,25 @@ line numbers, and `layouts.json` on its second tab.
   newer FreeDesk is refused.
 - **Edits.** FreeDesk watches the file (also when an editor saves by writing a
   temporary file and renaming it). Valid text is applied at once.
-- **Problems.** Text that is not valid JSON, has an unknown key, a value of the
-  wrong type, or a value that breaks a rule below is not applied. FreeDesk
+- **Problems.** Text that is not valid JSON, has a value of the wrong type,
+  or a value that breaks a rule below is not applied. FreeDesk
   keeps the last valid settings, logs each problem with its line to
   `~/Library/Logs/FreeDesk/freedesk.log`, and Settings shows the problems at
   the top and marks the lines in the file pane. While the file has problems,
   Settings does not write it; **Replace the file with the settings shown here**
   overwrites it with the values in use.
 - Every problem in the file is reported in one pass, not only the first.
-- Keys are case-sensitive. An unknown key is an error (a misspelled key would
-  otherwise be ignored without notice); the message names the nearest known key.
+- **Unknown keys.** Keys are case-sensitive. A key that this FreeDesk version
+  does not know (a key of a newer version or of a part that this build does
+  not contain, or a misspelled key) does not stop the file from being
+  applied. FreeDesk does not use it, logs it, and Settings shows each such key
+  with its line in an amber note at the top and marks its line amber in the
+  file pane; the message names the nearest known key. Every write from
+  Settings keeps these keys with their values unchanged, in their object. A
+  key inside a list item stays with that item by its `id` (in `layouts.json`:
+  by its `workspace`) when the list order changes, and is dropped when the
+  item is removed. A misspelled key leaves the known key at its default, so
+  read the note after a hand edit.
 
 FreeDesk writes the file with two-space indentation, keys in a fixed order,
 and short lists on one line. Hand-written formatting is replaced at the next

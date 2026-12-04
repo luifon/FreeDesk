@@ -8,11 +8,16 @@ public protocol ConfigDocument: Equatable, Sendable {
     static var migrator: ConfigMigrator { get }
     /// The value used when the file does not exist yet.
     static var initial: Self { get }
-    /// Reads the document; reports type errors and unknown keys to `sink`.
+    /// Reads the document; reports type errors to `sink` and keeps unknown
+    /// keys in `unknownKeys`.
     static func read(_ value: JSONValue, sink: IssueSink) -> Self
     /// Rules about the values (ranges, references).
     static func validate(_ document: Self) -> [ConfigIssue]
+    /// The document, with the keys in `unknownKeys` put back.
     func json() -> JSONValue
+    /// Keys of the file that this version does not know; written back by
+    /// `json()`.
+    var unknownKeys: UnknownKeys { get set }
 }
 
 extension ConfigDocument {
@@ -76,5 +81,15 @@ public enum DocumentLoader {
             return .invalid(issues)
         }
         return .valid(document, migratedFrom: migration.migrated ? migration.fromVersion : nil)
+    }
+
+    /// One warning per unknown key that `document` keeps, with its line in
+    /// `text` (the text of `document` as written or read).
+    public static func warnings<D: ConfigDocument>(_ document: D, text: String) -> [ConfigIssue] {
+        guard !document.unknownKeys.isEmpty else { return [] }
+        guard let (value, map) = try? JSONParser.parse(text) else {
+            return document.unknownKeys.warnings(in: document.json())
+        }
+        return document.unknownKeys.warnings(in: value, map: map)
     }
 }

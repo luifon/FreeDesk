@@ -2,8 +2,8 @@ import Foundation
 
 /// Rules about configuration values: ranges, formats, and references between
 /// sections (a workspace that names an instance rule or a widget that does not
-/// exist). Type errors and unknown keys are found while reading
-/// (`FreeDeskConfig.read`); this runs on the result.
+/// exist). Type errors are found while reading (`FreeDeskConfig.read`);
+/// this runs on the result. Unknown keys are kept, not checked.
 ///
 /// Every message says what is wrong and, where it helps, what is allowed.
 public enum ConfigValidator {

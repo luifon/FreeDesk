@@ -104,6 +104,10 @@ final class AppConfig: ObservableObject {
                 freedeskLog("config: migrated config.json from schema version \(from); old text kept as config.json.v\(from).bak")
             }
             if origin == .file { freedeskLog("config: config.json changed on disk; applied") }
+            if origin != .update, !state.warnings.isEmpty {
+                freedeskLog("config: config.json has \(state.warnings.count) key(s) this version does not know; kept and not used")
+                for warning in state.warnings.prefix(5) { freedeskLog("config:   \(warning)") }
+            }
         } else {
             freedeskLog("config: config.json has \(state.fileIssues.count) problem(s); the last valid settings stay active")
             for issue in state.fileIssues.prefix(5) { freedeskLog("config:   \(issue)") }
@@ -115,6 +119,8 @@ final class AppConfig: ObservableObject {
     private func layoutsDidChange(_ state: LayoutState, _ origin: DocumentStore<SavedLayouts>.Origin) {
         if !state.fileIssues.isEmpty {
             freedeskLog("layouts: layouts.json has \(state.fileIssues.count) problem(s); the last valid layouts stay active")
+        } else if origin != .update, !state.warnings.isEmpty {
+            freedeskLog("layouts: layouts.json has \(state.warnings.count) key(s) this version does not know; kept and not used")
         }
         layouts = state
     }

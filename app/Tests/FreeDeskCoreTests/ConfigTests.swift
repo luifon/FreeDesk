@@ -173,8 +173,6 @@ struct ConfigValidationTests {
          "dictation.en", "⌥⌘2 is already used by workspaces[1].shortcut"),
         ("unknown notch page", { $0["notch"]?["pages"] = .array([.string("meetings"), .string("stocks")]) },
          "notch.pages[1]", "unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather, finance)"),
-        ("unknown key with suggestion", { $0["worksapces"] = .array([]) },
-         "worksapces", "unknown key \"worksapces\"; did you mean \"workspaces\"?"),
         ("wrong type", { $0["dock"]?["keepWindowsOffDock"] = .string("yes") },
          "dock.keepWindowsOffDock", "expected true or false, found a string"),
         ("no workspaces", { $0["workspaces"] = .array([]) },

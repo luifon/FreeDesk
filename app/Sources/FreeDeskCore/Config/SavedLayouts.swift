@@ -12,6 +12,8 @@ public struct SavedLayouts: Equatable, Sendable {
 
     public var schemaVersion: Int
     public var workspaces: [WorkspaceLayout]
+    /// Keys of `layouts.json` that this version does not know (`UnknownKeys`).
+    public var unknownKeys = UnknownKeys(identityKey: "workspace")
 
     public init(schemaVersion: Int = SavedLayouts.currentSchemaVersion, workspaces: [WorkspaceLayout] = []) {
         self.schemaVersion = schemaVersion
@@ -127,6 +129,7 @@ extension SavedLayouts: ConfigDocument {
             }
         }
         r.finish()
+        result.unknownKeys = UnknownKeys(found: sink.unknown, root: value, identityKey: "workspace")
         return result
     }
 
@@ -167,7 +170,7 @@ extension SavedLayouts: ConfigDocument {
 
     public func json() -> JSONValue {
         func num(_ d: Double) -> JSONValue { d == d.rounded() && abs(d) < 1e15 ? .int(Int(d)) : .double(d) }
-        return .object(JSONObject([
+        return unknownKeys.applied(to: .object(JSONObject([
             ("schemaVersion", .int(schemaVersion)),
             ("workspaces", .array(workspaces.map { layout in
                 .object(JSONObject([
@@ -186,6 +189,6 @@ extension SavedLayouts: ConfigDocument {
                     })),
                 ]))
             })),
-        ]))
+        ])))
     }
 }

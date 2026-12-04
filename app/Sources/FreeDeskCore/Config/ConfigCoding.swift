@@ -2,8 +2,9 @@ import Foundation
 
 // Reading `config.json` into `FreeDeskConfig` and writing it back.
 //
-// Reading checks types and unknown keys and reports every problem with its
-// path; a missing optional value takes its default. Rules about the values
+// Reading checks types and reports every problem with its path; a missing
+// optional value takes its default. Unknown keys are not problems: they are
+// kept in `unknownKeys` and written back unchanged. Rules about the values
 // themselves (ranges, references between sections) are in `ConfigValidator`.
 // Writing produces every key in a fixed order, so a file written by Settings
 // lists every setting.
@@ -41,6 +42,7 @@ extension FreeDeskConfig {
             c.notch.pages = d.notch.pages.filter(available.contains)
         }
         r.finish()
+        c.unknownKeys = UnknownKeys(found: sink.unknown, root: value)
         return c
     }
 
@@ -57,7 +59,7 @@ extension FreeDeskConfig {
         o["quickActions"] = .array(quickActions.map { $0.json() })
         o["dictation"] = dictation.json()
         o["notch"] = .object(JSONObject([("pages", .strings(notch.pages))]))
-        return .object(o)
+        return unknownKeys.applied(to: .object(o))
     }
 }
 
@@ -68,8 +70,8 @@ extension JSONValue {
 // MARK: - Codable
 
 /// `FreeDeskConfig` can pass through `JSONDecoder` and `JSONEncoder`. Decoding
-/// applies the same checks as `ConfigLoader` (types, unknown keys and
-/// `ConfigValidator`) and throws `DecodingError.dataCorrupted` that lists
+/// applies the same checks as `ConfigLoader` (types and `ConfigValidator`;
+/// unknown keys are kept) and throws `DecodingError.dataCorrupted` that lists
 /// every issue. FreeDesk's own file handling uses `ConfigLoader`, which also
 /// reports line numbers and runs migrations.
 extension FreeDeskConfig: Codable {

@@ -199,7 +199,16 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(text.contains("longer than 20"))
         #expect(text.contains("is not a color"))
         #expect(text.contains("set \"name\", \"color\" or both"))
-        #expect(text.contains("did you mean \"name\""))
+        // A misspelled key is kept as a warning, not a problem.
+        #expect(!text.contains("nmae"))
+        var value = FreeDeskConfig.defaults.json()
+        value["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject([
+            ("d@example.com", .object(JSONObject([("color", .string("#4d9fff")), ("nmae", .string("D"))]))),
+        ])))]))
+        let fileText = JSONPrinter.print(value)
+        let c = try #require(load(fileText).document)
+        let warning = DocumentLoader.warnings(c, text: fileText).map(\.description).joined()
+        #expect(warning.contains("did you mean \"name\""))
     }
 }
 

@@ -16,6 +16,7 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 if !app.config.fileIssues.isEmpty { FileProblemBanner(model: model, app: app) }
                 else if let paths = model.conflict { ConflictBanner(model: model, paths: paths) }
+                if !app.config.warnings.isEmpty { UnknownKeysBanner(model: model, app: app) }
                 ScrollView {
                     tabBody
                         .padding(.horizontal, 16)
@@ -141,6 +142,39 @@ private struct FileProblemBanner: View {
     }
 }
 
+/// Shown while `config.json` holds keys that this FreeDesk version does not
+/// know. The file is valid; the keys are kept and written back on save.
+private struct UnknownKeysBanner: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var app: AppConfig
+
+    var body: some View {
+        let warnings = app.config.warnings
+        VStack(alignment: .leading, spacing: 4) {
+            Text("config.json has \(warnings.count == 1 ? "a key" : "\(warnings.count) keys") that this FreeDesk version does not know.")
+                .font(SettingsStyle.mono(11, .semibold))
+            ForEach(warnings.prefix(6), id: \.self) { issue in
+                Text(issue.description).font(SettingsStyle.mono(10.5))
+            }
+            if warnings.count > 6 {
+                Text("and \(warnings.count - 6) more (marked in the file on the right)").font(SettingsStyle.mono(10.5))
+            }
+            Text("FreeDesk does not use them. Saving from Settings keeps them in the file with their values. Remove or correct them in the file if they are typing errors.")
+                .font(SettingsStyle.mono(10.5)).foregroundStyle(SettingsStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Open config.json") { model.openInEditor(app.configURL) }
+            }
+            .buttonStyle(FDButtonStyle())
+        }
+        .foregroundStyle(SettingsStyle.ink)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SettingsStyle.amber.opacity(0.10))
+        .overlay(Rectangle().fill(SettingsStyle.amber).frame(height: 1), alignment: .bottom)
+    }
+}
+
 /// Shown when the same settings changed here and in the file.
 private struct ConflictBanner: View {
     @ObservedObject var model: SettingsModel
@@ -167,7 +201,8 @@ private struct ConflictBanner: View {
     }
 }
 
-/// The file FreeDesk reads, with line numbers; lines with a problem are red.
+/// The file FreeDesk reads, with line numbers; lines with a problem are red,
+/// lines with a key this version does not know are amber.
 private struct FilePane: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var app: AppConfig
@@ -203,12 +238,12 @@ private struct FilePane: View {
                                 .foregroundStyle(SettingsStyle.faint.opacity(0.7))
                                 .frame(width: 26, alignment: .trailing)
                             Text(line.isEmpty ? " " : line)
-                                .foregroundStyle(problemLines.contains(n + 1) ? SettingsStyle.ink : SettingsStyle.json)
+                                .foregroundStyle(lineBackground(n + 1) == .clear ? SettingsStyle.json : SettingsStyle.ink)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.trailing, 8)
-                        .background(problemLines.contains(n + 1) ? SettingsStyle.bad.opacity(0.35) : Color.clear)
+                        .background(lineBackground(n + 1))
                     }
                 }
                 .font(SettingsStyle.mono(10.5))
@@ -235,5 +270,19 @@ private struct FilePane: View {
     private var problemLines: Set<Int> {
         let issues = model.paneFile == .config ? app.config.fileIssues : app.layouts.fileIssues
         return Set(issues.compactMap(\.line))
+    }
+
+    /// Lines of unknown keys; shown only while the file has no problems
+    /// (then `warnings` belong to the text in the pane).
+    private var warningLines: Set<Int> {
+        let state = model.paneFile == .config ? app.config.fileIssues.isEmpty ? app.config.warnings : []
+                                              : app.layouts.fileIssues.isEmpty ? app.layouts.warnings : []
+        return Set(state.compactMap(\.line))
+    }
+
+    private func lineBackground(_ line: Int) -> Color {
+        if problemLines.contains(line) { return SettingsStyle.bad.opacity(0.35) }
+        if warningLines.contains(line) { return SettingsStyle.amber.opacity(0.22) }
+        return .clear
     }
 }

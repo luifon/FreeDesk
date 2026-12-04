@@ -25,8 +25,21 @@ public struct ConfigIssue: Equatable, Hashable, Sendable, CustomStringConvertibl
 /// Collects issues while a document is read. Reading never stops at the first
 /// problem: a wrong value is reported and replaced by its default, so one pass
 /// reports every problem in the file.
+///
+/// Keys that no reader asked for are not problems: they go to `unknown`, and
+/// the document keeps them (`UnknownKeys`).
 public final class IssueSink {
+    /// A member of an object that the reader does not know.
+    public struct UnknownMember: Equatable, Sendable {
+        /// The path of the object that holds the member.
+        public var container: JSONPath
+        public var key: String
+        public var value: JSONValue
+        public var message: String
+    }
+
     public private(set) var issues: [ConfigIssue] = []
+    public private(set) var unknown: [UnknownMember] = []
 
     public init() {}
 
@@ -34,11 +47,16 @@ public final class IssueSink {
         let issue = ConfigIssue(path: path, message: message)
         if !issues.contains(issue) { issues.append(issue) }
     }
+
+    public func addUnknown(_ member: UnknownMember) {
+        if !unknown.contains(member) { unknown.append(member) }
+    }
 }
 
 /// Reads the members of one JSON object with type checks. Every member that is
 /// read is marked as known; `finish()` reports the members that were not read
-/// as unknown keys, with a suggestion when one known key is close in spelling.
+/// as unknown keys (`IssueSink.unknown`), with a suggestion when one known key
+/// is close in spelling.
 public final class ObjectReader {
     public let path: JSONPath
     public let sink: IssueSink
@@ -145,12 +163,14 @@ public final class ObjectReader {
         return items.enumerated().map { (p.appending($0.offset), $0.element) }
     }
 
-    /// Reports every member that no read asked for.
+    /// Reports every member that no read asked for, with its value, so the
+    /// document can keep it.
     public func finish() {
         for key in object.keys where !known.contains(key) {
             var message = "unknown key \"\(key)\""
             if let near = ObjectReader.closest(to: key, in: known) { message += "; did you mean \"\(near)\"?" }
-            sink.add(path.appending(key), message)
+            message += "; not used by this FreeDesk version, kept in the file"
+            sink.addUnknown(.init(container: path, key: key, value: object[key] ?? .null, message: message))
         }
     }
 
