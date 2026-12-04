@@ -208,6 +208,12 @@ private final class WidgetReading {
         case "icon":
             let glyph = o.requiredString("glyph")
             result = glyph.map { .icon(glyph: $0, label: o.string("label"), level: o.level("level")) }
+        case "item":
+            let label = o.string("label")
+            let title = o.requiredString("title")
+            let detail = o.string("detail")
+            let level = o.level("level")
+            result = title.map { .item(label: label, title: $0, detail: detail, level: level) }
         default:
             warn(o.path.appending("kind"), "unknown tile kind \"\(kind)\"; this FreeDesk knows "
                  + WidgetTile.kinds.joined(separator: ", ") + "; the tile shows the title")
@@ -242,6 +248,7 @@ private final class WidgetReading {
         let header = o.string("header")
         let empty = o.string("empty")
         let note = o.string("note", limit: WidgetLimits.maxLongTextLength)
+        let tagFilter = o.bool("tagFilter") ?? false
         var groups: [ListPanel.Group] = []
         var itemCount = 0, dropped = 0
         var seenIds = Set<String>()
@@ -271,7 +278,7 @@ private final class WidgetReading {
             warn(o.path.appending("groups"), "has more than \(WidgetLimits.maxItems) items; FreeDesk shows the first \(WidgetLimits.maxItems)")
         }
         guard o.has("groups") else { return nil }
-        return ListPanel(header: header, empty: empty, groups: groups, note: note)
+        return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter)
     }
 
     func listItem(_ v: JSONValue, _ p: JSONPath) -> ListPanel.Item? {
@@ -282,6 +289,7 @@ private final class WidgetReading {
         let version = i.versionString("version")
         let changedAt = i.date("changedAt")
         let meta = i.string("meta")
+        let tag = i.string("tag").flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         let badge = i.object("badge").flatMap { b -> WidgetBadge? in
             defer { b.finish() }
             guard let text = b.optionalRequired("text") else { return nil }
@@ -294,7 +302,7 @@ private final class WidgetReading {
             return nil
         }
         return ListPanel.Item(id: id, version: version, changedAt: changedAt, title: title, meta: meta,
-                              badge: badge, openURL: open?.url, openAction: open?.action, actions: actions)
+                              badge: badge, openURL: open?.url, openAction: open?.action, actions: actions, tag: tag)
     }
 
     /// A list item's `open`: `{ "url" }` or `{ "action" }` (an action id

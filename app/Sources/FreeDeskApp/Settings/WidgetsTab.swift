@@ -235,6 +235,98 @@ private struct CustomWidgetRow: View {
                 }
             }
             ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
+            TagColorsEditor(model: model, index: index)
+        }
+    }
+}
+
+/// The colors of a custom widget's row tags (`tagColors`): one line per
+/// configured tag, and the tags of the current widget file that have no
+/// color yet as chips to add.
+private struct TagColorsEditor: View {
+    @ObservedObject var model: SettingsModel
+    let index: Int
+    /// The tags of the widget file as it was when Settings showed it.
+    @State private var fileTags: [String] = []
+
+    private var c: Binding<CustomWidget> {
+        $model.draft.widgets.custom.element(index, fallback: CustomWidget(id: "", file: ""))
+    }
+    private var base: JSONPath { JSONPath("widgets.custom").appending(index).appending("tagColors") }
+
+    private var missing: [String] {
+        let configured = Set(c.wrappedValue.tagColors.map(\.tag))
+        return fileTags.filter { !configured.contains($0) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !c.wrappedValue.tagColors.isEmpty || !missing.isEmpty {
+                Text("Tag colors").foregroundStyle(SettingsStyle.muted).padding(.top, 2)
+            }
+            ForEach(c.wrappedValue.tagColors.indices, id: \.self) { i in
+                let entry = c.tagColors.element(i, fallback: TagColor(tag: "", color: ""))
+                HStack(spacing: 6) {
+                    ColorPicker("", selection: swatch(entry.color), supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(width: 28)
+                        .help("Choose the color")
+                    FDTextField("Tag", text: entry.tag, width: 150, invalid: entry.wrappedValue.tag.trimmingCharacters(in: .whitespaces).isEmpty)
+                    FDTextField("#62dcff", text: entry.color, width: 80,
+                                invalid: HexColor(hex: entry.wrappedValue.color) == nil || !entry.wrappedValue.color.hasPrefix("#"))
+                    Text(fileTags.isEmpty || fileTags.contains(entry.wrappedValue.tag) ? "" : "not in the file now")
+                        .foregroundStyle(SettingsStyle.faint)
+                    IconButton(symbol: "minus", help: "Remove this tag color", destructive: true) {
+                        c.wrappedValue.tagColors.remove(at: i)
+                    }
+                }
+            }
+            if !missing.isEmpty {
+                HStack(spacing: 6) {
+                    Text("No color yet:").foregroundStyle(SettingsStyle.faint)
+                    WrapLayout(spacing: 4) {
+                        ForEach(missing, id: \.self) { tag in
+                            Chip(label: "+ \(tag)", isOn: false) { add(tag) }.help("Give \(tag) a color")
+                        }
+                    }
+                }
+            }
+            ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
+            if !c.wrappedValue.tagColors.isEmpty || !missing.isEmpty {
+                Note(text: "A list item's tag is drawn at the start of its row in this color, and the panel's filter tags use it too. A tag without a color is gray.")
+            }
+        }
+        .onAppear(perform: loadTags)
+        .onChange(of: c.wrappedValue.file) { _ in loadTags() }
+    }
+
+    private func add(_ tag: String) {
+        c.wrappedValue.tagColors.append(TagColor(tag: tag, color: TagColor.nextColor(used: c.wrappedValue.tagColors)))
+    }
+
+    /// A color picker binding for a `#rrggbb` text.
+    private func swatch(_ text: Binding<String>) -> Binding<Color> {
+        Binding(
+            get: {
+                let h = HexColor(hex: text.wrappedValue) ?? HexColor(red: 0x70, green: 0x70, blue: 0x70)
+                return Color(.sRGB, red: Double(h.red) / 255, green: Double(h.green) / 255, blue: Double(h.blue) / 255)
+            },
+            set: { color in
+                guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+                text.wrappedValue = HexColor(unitRed: Double(c.redComponent), green: Double(c.greenComponent),
+                                             blue: Double(c.blueComponent)).hex
+            })
+    }
+
+    private func loadTags() {
+        let w = c.wrappedValue
+        guard !w.file.isEmpty else { fileTags = []; return }
+        let url = model.app.paths.widgetFile(w.file)
+        let id = w.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            var tags: [String] = []
+            if case .list(let p)? = WidgetDecoder.load(contentsOf: url, expectedId: id).document?.panel { tags = p.tags }
+            DispatchQueue.main.async { fileTags = tags }
         }
     }
 }

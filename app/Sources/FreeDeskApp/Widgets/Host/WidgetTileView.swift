@@ -7,6 +7,8 @@ enum TileContent: Equatable {
     case text(label: String, value: String, level: WidgetLevel?)
     case metrics([WidgetMetric])
     case icon(glyph: String, label: String, level: WidgetLevel?)
+    /// The most pressing item: a label line above "title · detail".
+    case item(label: String, title: String, detail: String?, level: WidgetLevel?)
     /// No data, an unusable file, or a tile kind this FreeDesk does not know.
     case message(label: String, value: String, isError: Bool)
 
@@ -22,6 +24,8 @@ enum TileContent: Equatable {
             case .text(let label, let value, let level)?: return .text(label: label ?? d.title, value: value, level: level)
             case .metrics(let cells)?: return .metrics(cells)
             case .icon(let glyph, let label, let level)?: return .icon(glyph: glyph, label: label ?? d.title, level: level)
+            case .item(let label, let title, let detail, let level)?:
+                return .item(label: label ?? d.title, title: title, detail: detail, level: level)
             case .unsupported?, nil: return .text(label: d.title, value: "", level: nil)
             }
         }
@@ -97,7 +101,32 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
             return Self.metricsWidth(cells.count)
         case .icon:
             return Self.height
+        case .item(let label, let title, let detail, _):
+            let l = PanelDrawing.width(labelText(label), Self.labelFont) * 1.08 + (labelIcon?.advance ?? 0)
+            let v = PanelDrawing.width(Self.itemValue(title: title, detail: detail), Self.valueFont)
+            return min(Self.itemMaxWidth, max(80, ceil(max(l, v)) + 18))
         }
+    }
+
+    /// The widest an `item` tile gets; a longer title is shortened.
+    static let itemMaxWidth: CGFloat = 240
+
+    static func itemValue(title: String, detail: String?) -> String {
+        guard let detail, !detail.isEmpty else { return title }
+        return "\(title) · \(detail)"
+    }
+
+    /// "title · detail" in `width`: the title is shortened first, so the
+    /// detail stays whole as long as it fits by itself.
+    static func fittedItemValue(title: String, detail: String?, width: CGFloat, font: NSFont) -> String {
+        let full = itemValue(title: title, detail: detail)
+        guard let detail, !detail.isEmpty, PanelDrawing.width(full, font) > width else {
+            return PanelDrawing.truncate(full, width, font)
+        }
+        let tail = " · \(detail)"
+        let titleWidth = width - PanelDrawing.width(tail, font)
+        guard titleWidth >= PanelDrawing.width("ab…", font) else { return PanelDrawing.truncate(full, width, font) }
+        return PanelDrawing.truncate(title, titleWidth, font) + tail
     }
 
     private func textWidth(label: String, value: String) -> CGFloat {
@@ -127,6 +156,11 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
         Theme.surface.setFill(); path.fill()
+        // An `item` tile with a level is tinted in the level's color (amber
+        // for warn, red for bad), as the metric cells are.
+        if case .item(_, _, _, let level?) = content {
+            Self.metricColors(level).0.setFill(); path.fill()
+        }
         path.lineWidth = isOpen ? 2 : 1
         (isOpen || hovering ? Theme.amber : Theme.border).setStroke()
         path.stroke()
@@ -142,6 +176,9 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
         case .icon(let glyph, let label, let level):
             drawIcon(glyph: glyph, label: label, color: PanelDrawing.color(level))
             drawCornerAge()
+        case .item(let label, let title, let detail, let level):
+            let value = Self.fittedItemValue(title: title, detail: detail, width: bounds.width - 16, font: Self.valueFont)
+            drawText(label: label, value: value, valueColor: level == nil ? Theme.ink : Self.metricColors(level).1)
         }
 
         drawRunningDot()

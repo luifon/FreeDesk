@@ -115,6 +115,10 @@ final class WidgetPanelBinder {
                 self.library.perform(action, item: item, widget: self.widgetId)
             }
             v.onScrollActivity = { [weak self] in self?.onScrollActivity?($0) }
+            v.onFilter = { [weak self] tag in
+                guard let self else { return }
+                self.library.toggleTagFilter(tag, widget: self.widgetId)
+            }
         }
         let w = library.widget(widgetId)
         // Mock and demo mode answer every button (`WidgetLibrary.perform`).
@@ -122,7 +126,8 @@ final class WidgetPanelBinder {
             ? Set(p.allItems.flatMap { $0.actions.map(\.id) })
             : Set(library.actions.map(\.id))
         v.show(library.visibleList(widgetId, p), configured: configured,
-               dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:])
+               dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:],
+               tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId])
     }
 
     private func open(_ url: URL) {

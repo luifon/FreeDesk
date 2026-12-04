@@ -43,6 +43,10 @@ final class WidgetLibrary {
     /// A short message per widget that the panel header shows for a while
     /// (for example a vote that could not be saved).
     private(set) var notices: [String: String] = [:]
+    /// The tag filter of each list widget (`tagFilter`). Kept while FreeDesk
+    /// runs, so the notch page and the Dock panel show the same filter and
+    /// a panel opens with the filter it had.
+    private(set) var tagFilters: [String: String] = [:]
 
     let changes = PassthroughSubject<String, Never>()
 
@@ -258,6 +262,22 @@ final class WidgetLibrary {
     }
 
     // MARK: List
+
+    /// A filter tag was clicked: select it, or clear the filter when it was
+    /// already selected.
+    func toggleTagFilter(_ tag: String, widget id: String) {
+        tagFilters[id] = ListPanel.toggledFilter(current: tagFilters[id], clicked: tag)
+        changes.send(id)
+    }
+
+    /// The color of each row tag of a widget, from its `tagColors`.
+    func tagColors(_ id: String) -> [String: NSColor] {
+        var out: [String: NSColor] = [:]
+        for t in widget(id)?.tagColors ?? [] {
+            if let c = HexColor(hex: t.color) { out[t.tag] = CalendarStyle.color(c) }
+        }
+        return out
+    }
 
     /// The list without the items dismissed until they change.
     func visibleList(_ id: String, _ panel: ListPanel) -> ListPanel {

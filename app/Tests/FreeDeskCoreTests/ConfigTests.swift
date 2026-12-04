@@ -50,6 +50,9 @@ struct ConfigModelTests {
         #expect(c.widgets.clocks.map(\.short) == ["NY", "TYO"])
         #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance", "tasks"])
         #expect(c.widgets.custom[3].dismissUntilChanged)
+        #expect(c.widgets.custom[3].tagColors == [TagColor(tag: "Home", color: "#62dcff"), TagColor(tag: "Errands", color: "#73e9ac")])
+        #expect(c.widgets.custom[3].color(ofTag: "Errands") == HexColor(hex: "#73e9ac"))
+        #expect(c.widgets.custom[3].color(ofTag: "Garden") == nil)
         #expect(c.actions.map(\.id) == ["tasks.done", "tasks.open"])
         #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut, .builtIn])
         #expect(c.dictation.command == ["/usr/local/bin/example-dictate"])
@@ -79,7 +82,7 @@ struct ConfigModelTests {
     }
 
     /// The config with the lists that come from JSON objects (keyed by id,
-    /// bundle id or calendar title) put in key order. `JSONDecoder` does not
+    /// bundle id, calendar title or row tag) put in key order. `JSONDecoder` does not
     /// give the order of an object's keys (see the Codable bridge of
     /// `JSONValue`), so after a pass through it these lists can be in any
     /// order. FreeDesk's own files keep the order (`JSONParser`).
@@ -89,6 +92,7 @@ struct ConfigModelTests {
         c.dock.appWidgets.sort { $0.bundleId < $1.bundleId }
         c.dock.appLabels.sort { $0.bundleId < $1.bundleId }
         c.widgets.calendar.calendars.sort { $0.title < $1.title }
+        for i in c.widgets.custom.indices { c.widgets.custom[i].tagColors.sort { $0.tag < $1.tag } }
         return c
     }
 
@@ -184,6 +188,14 @@ struct ConfigValidationTests {
         ("unknown surface", { $0["widgets"]?["custom"] = .array([.object(JSONObject([
             ("id", .string("tasks")), ("file", .string("tasks.widget.json")), ("surfaces", .array([.string("menu")]))]))]) },
          "widgets.custom[0].surfaces[0]", "unknown surface \"menu\"; expected \"dock\" or \"notch\""),
+        ("tag color", { $0["widgets"]?["custom"] = .array([.object(JSONObject([
+            ("id", .string("tasks")), ("file", .string("tasks.widget.json")),
+            ("tagColors", .object(JSONObject([("Home", .string("blue"))])))]))]) },
+         "widgets.custom[0].tagColors.Home", "\"blue\" is not a color such as \"#4d9fff\""),
+        ("tag color type", { $0["widgets"]?["custom"] = .array([.object(JSONObject([
+            ("id", .string("tasks")), ("file", .string("tasks.widget.json")),
+            ("tagColors", .object(JSONObject([("Home", .int(3))])))]))]) },
+         "widgets.custom[0].tagColors.Home", "expected a color such as \"#4d9fff\", found a number"),
         ("action placeholder", { $0["actions"] = .object(JSONObject([("tasks.done", .object(JSONObject([
             ("command", .array([.string("x"), .string("{itemTitle}")]))])))])) },
          "actions.tasks.done.command[1]", "unknown placeholder {itemTitle}; only {itemId} and {itemVersion} are replaced"),

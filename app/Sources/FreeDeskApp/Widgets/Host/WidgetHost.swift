@@ -235,6 +235,9 @@ final class WidgetHost {
             t.toolTip = errors.prefix(3).map(\.description).joined(separator: "\n")
         } else if case .metrics? = state?.document?.tile {
             // The tile sets its own tool tip with the cell labels.
+        } else if case .item(_, let title, let detail, _)? = state?.document?.tile {
+            // The tile shortens the title; the tool tip has all of it.
+            t.toolTip = WidgetTileView.itemValue(title: title, detail: detail)
         } else {
             t.toolTip = nil
         }

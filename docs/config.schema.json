@@ -280,7 +280,12 @@
                 "uniqueItems": true,
                 "items": { "enum": ["dock", "notch"] }
               },
-              "dismissUntilChanged": { "type": "boolean" }
+              "dismissUntilChanged": { "type": "boolean" },
+              "tagColors": {
+                "type": "object",
+                "description": "Row tag (a list item's tag) to its color.",
+                "additionalProperties": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" }
+              }
             }
           }
         }

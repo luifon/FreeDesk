@@ -264,6 +264,17 @@ public enum ConfigValidator {
             } else { files[cw.file] = i }
             if cw.surfaces.isEmpty { v.add("\(p).surfaces", "needs at least one of \"dock\" and \"notch\"") }
             if Set(cw.surfaces).count != cw.surfaces.count { v.add("\(p).surfaces", "lists a surface twice") }
+            var tags = Set<String>()
+            for t in cw.tagColors {
+                // Tags are free text (spaces, dots), so the path is built
+                // from components.
+                let tp = JSONPath("widgets.custom").appending(i).appending("tagColors")
+                if isBlank(t.tag) { v.add(tp, "a tag must not be empty") }
+                else if !tags.insert(t.tag).inserted { v.add(tp.appending(t.tag), "\"\(t.tag)\" has a color twice") }
+                if HexColor(hex: t.color) == nil || !t.color.hasPrefix("#") {
+                    v.add(tp.appending(t.tag), "\"\(t.color)\" is not a color such as \"#4d9fff\"")
+                }
+            }
         }
     }
 

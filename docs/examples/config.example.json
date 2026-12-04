@@ -97,7 +97,8 @@
         "id": "tasks",
         "file": "tasks.widget.json",
         "surfaces": ["dock"],
-        "dismissUntilChanged": true
+        "dismissUntilChanged": true,
+        "tagColors": { "Home": "#62dcff", "Errands": "#73e9ac" }
       }
     ]
   },

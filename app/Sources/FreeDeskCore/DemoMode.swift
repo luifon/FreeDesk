@@ -33,6 +33,13 @@ public enum DemoMode {
     /// The name of the demo support folder inside FreeDesk's support folder.
     public static let folderName = "demo"
 
+    /// The synthetic row tags of the "needs me" demo and mock widget, with
+    /// their colors.
+    public static let needsMeTagColors = [
+        TagColor(tag: "Home", color: "#62dcff"), TagColor(tag: "Health", color: "#73e9ac"),
+        TagColor(tag: "Travel", color: "#c794ff"), TagColor(tag: "Admin", color: "#89aaff"),
+    ]
+
     /// The configuration written to a demo folder that has no `config.json`.
     /// Two workspaces with apps that every Mac has, every built-in widget,
     /// and the two synthetic list widgets of `FREEDESK_MOCK=1` ("What needs
@@ -59,7 +66,7 @@ public enum DemoMode {
                 CustomWidget(id: "news", file: "news.widget.json", surfaces: [.notch]),
                 CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
                 CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
-                CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock]),
+                CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock], tagColors: needsMeTagColors),
                 CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
             ]),
         quickActions: [

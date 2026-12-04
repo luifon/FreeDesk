@@ -18,8 +18,14 @@ Synthetic examples of every kind are in `docs/examples/*.widget.example.json`.
 A widget exists only when `config.json` lists it in `widgets.custom`:
 
 ```json
-{ "id": "tasks", "file": "tasks.widget.json", "surfaces": ["dock"], "dismissUntilChanged": true }
+{ "id": "tasks", "file": "tasks.widget.json", "surfaces": ["dock"], "dismissUntilChanged": true,
+  "tagColors": { "Home": "#62dcff", "Errands": "#73e9ac" } }
 ```
+
+`tagColors` gives the color of each row tag of a list (see `tag` below).
+The colors belong to the person, not to the producer: they are set in
+Settings › Widgets, under the widget, where the tags of the current file
+that have no color yet are offered. A tag without a color is drawn gray.
 
 `surfaces`: `dock` (a tile in the Dock row, with a panel above it) and
 `notch` (a notch page; list its id in `notch.pages` to show it). A workspace
@@ -46,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.1`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -64,18 +70,32 @@ normal text color.
 | `text` | `label` (small, in capitals), `value` (one line), `level` |
 | `metrics` | `cells`: 1 to 3 of `{ "label", "value", "level" }`; the value is shown in a small square, the labels in the tool tip |
 | `icon` | `glyph` (an SF Symbols name, or up to 4 characters), `label`, `level` |
+| `item` | `title` (required), `label`, `detail`, `level`. The most pressing item of a list: the label line (for example "Chores · 3") above "title · detail" (for example "Pay the bill · overdue 1 d"). When the line is too long, the title is shortened and the detail stays whole; the tool tip has the full line. The tile is up to 240 points wide. A level tints the whole tile and colors the line: `warn` amber, `bad` red. |
 
 ### Panels
 
 **`list`**: `header` (text at the right of the panel header), `empty` (text
-when nothing is listed), `note` (text below the list), and `groups`: each
-`{ "title", "items": [...] }`. An item:
+when nothing is listed), `note` (text below the list), `tagFilter`, and
+`groups`: each `{ "title", "items": [...] }`. FreeDesk shows the groups and
+items in the file's order, so the producer decides the grouping and the
+order.
+
+`tagFilter: true` shows a row of filter tags above the list, one per
+distinct item `tag` in the order of their first item, in the tags' colors.
+A click on a tag shows only the items with that tag (groups without one are
+left out); a click on the selected tag shows every item again. FreeDesk
+keeps the selected tag per widget while it runs (the Dock panel and the
+notch page share it) and forgets it when it quits. While the selected tag
+has no item in the file, every item is shown.
+
+An item:
 
 | Key | Meaning |
 |---|---|
 | `id` | Required; unique in the file. |
 | `title` | Required. |
 | `meta` | A second, smaller line. |
+| `tag` | A short category name (version 1.1), drawn as a chip at the start of the row in the color `tagColors` gives it. The chips of all rows have the width of the widest one, so the titles start at the same position. |
 | `version` | Passed to actions as `{itemVersion}` (for example the version an edit must match). |
 | `changedAt` | ISO 8601; used by "dismiss until changed". |
 | `badge` | `{ "text", "level" }` |

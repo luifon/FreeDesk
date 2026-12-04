@@ -45,7 +45,7 @@ public struct WidgetFormatVersion: Equatable, Sendable, CustomStringConvertible 
     public var minor: Int
 
     public static let prefix = "freedesk.widget/"
-    public static let current = WidgetFormatVersion(major: 1, minor: 0)
+    public static let current = WidgetFormatVersion(major: 1, minor: 1)
     /// The major versions this FreeDesk reads.
     public static let supportedMajors = [1]
 
@@ -89,11 +89,16 @@ public enum WidgetTile: Equatable, Sendable {
     case metrics([WidgetMetric])
     /// A glyph (an SF Symbols name or up to 4 characters) above a short label.
     case icon(glyph: String, label: String?, level: WidgetLevel?)
+    /// The most pressing item of a list: a small label (for example the
+    /// widget name and a count) above the item's title and a short detail
+    /// (for example when it is due). The title is shortened first, so the
+    /// detail stays readable. The level tints the whole tile.
+    case item(label: String?, title: String, detail: String?, level: WidgetLevel?)
     /// A kind this FreeDesk does not know (from a newer minor version). The
     /// tile then shows the widget title.
     case unsupported(kind: String)
 
-    public static let kinds = ["text", "metrics", "icon"]
+    public static let kinds = ["text", "metrics", "icon", "item"]
     public static let maxMetrics = 3
 }
 
@@ -185,6 +190,10 @@ public struct ListPanel: Equatable, Sendable {
     public var groups: [Group]
     /// A short text below the list.
     public var note: String?
+    /// Show a row of filter tags above the list: one per distinct item
+    /// `tag`. A click on a tag shows only its items; a second click shows
+    /// every item again.
+    public var tagFilter: Bool
 
     public struct Group: Equatable, Sendable {
         public var title: String?
@@ -211,10 +220,14 @@ public struct ListPanel: Equatable, Sendable {
         /// same lookup as a button). Set only when `openURL` is nil.
         public var openAction: String?
         public var actions: [WidgetItemAction]
+        /// A short category name shown at the start of the row, in the color
+        /// that `tagColors` of the widget's `config.json` entry gives it.
+        /// The panel's tag filter selects items by this value.
+        public var tag: String?
 
         public init(id: String, version: String? = nil, changedAt: Date? = nil, title: String, meta: String? = nil,
                     badge: WidgetBadge? = nil, openURL: URL? = nil, openAction: String? = nil,
-                    actions: [WidgetItemAction] = []) {
+                    actions: [WidgetItemAction] = [], tag: String? = nil) {
             self.id = id
             self.version = version
             self.changedAt = changedAt
@@ -224,6 +237,7 @@ public struct ListPanel: Equatable, Sendable {
             self.openURL = openURL
             self.openAction = openURL == nil ? openAction : nil
             self.actions = actions
+            self.tag = tag
         }
 
         /// The button-like action a row click runs, when the item has an
@@ -233,14 +247,48 @@ public struct ListPanel: Equatable, Sendable {
         }
     }
 
-    public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil) {
+    public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil,
+                tagFilter: Bool = false) {
         self.header = header
         self.empty = empty
         self.groups = groups
         self.note = note
+        self.tagFilter = tagFilter
     }
 
     public var allItems: [Item] { groups.flatMap(\.items) }
+
+    /// The distinct item tags in the order of their first item.
+    public var tags: [String] {
+        var seen = Set<String>()
+        return allItems.compactMap(\.tag).filter { seen.insert($0).inserted }
+    }
+
+    /// The filter that applies: `selected` when the panel has the tag
+    /// filter and an item with that tag; otherwise `nil` (every item). A
+    /// remembered filter whose tag left the list therefore shows every item
+    /// until the tag returns.
+    public func activeFilter(_ selected: String?) -> String? {
+        guard tagFilter, let selected, tags.contains(selected) else { return nil }
+        return selected
+    }
+
+    /// The panel with only the items tagged `tag`; groups without such an
+    /// item are left out. `nil` returns the panel unchanged.
+    public func filtered(byTag tag: String?) -> ListPanel {
+        guard let tag else { return self }
+        var p = self
+        p.groups = groups.compactMap { g in
+            let items = g.items.filter { $0.tag == tag }
+            return items.isEmpty ? nil : Group(title: g.title, items: items)
+        }
+        return p
+    }
+
+    /// The filter after a click on `clicked`: the same tag again clears it.
+    public static func toggledFilter(current: String?, clicked: String) -> String? {
+        current == clicked ? nil : clicked
+    }
 }
 
 /// `ranked-list`: items in the producer's order, with up and down votes, an

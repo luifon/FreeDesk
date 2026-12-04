@@ -32,7 +32,11 @@ final class AppConfig: ObservableObject {
     private let configStore: DocumentStore<FreeDeskConfig>
     private let layoutStore: DocumentStore<SavedLayouts>
 
+    /// Where FreeDesk's files are (Settings reads widget files from it).
+    let paths: FreeDeskPaths
+
     init(paths: FreeDeskPaths = .standard) {
+        self.paths = paths
         configStore = DocumentStore(directory: paths.supportDirectory)
         layoutStore = DocumentStore(directory: paths.supportDirectory)
         config = configStore.state

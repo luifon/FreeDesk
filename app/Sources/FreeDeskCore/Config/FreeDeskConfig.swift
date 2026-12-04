@@ -380,12 +380,46 @@ public struct CustomWidget: Equatable, Sendable, Identifiable {
     public var surfaces: [Surface]
     /// Hide a dismissed item until the producer reports a newer `changedAt`.
     public var dismissUntilChanged: Bool
+    /// The color of each row tag (`tag` on a list item), in the order of
+    /// `tagColors` in `config.json`. A tag without a color is drawn in the
+    /// muted text color.
+    public var tagColors: [TagColor]
 
-    public init(id: String, file: String, surfaces: [Surface] = [.dock], dismissUntilChanged: Bool = false) {
+    public init(id: String, file: String, surfaces: [Surface] = [.dock], dismissUntilChanged: Bool = false,
+                tagColors: [TagColor] = []) {
         self.id = id
         self.file = file
         self.surfaces = surfaces
         self.dismissUntilChanged = dismissUntilChanged
+        self.tagColors = tagColors
+    }
+
+    /// The configured color of `tag`, or `nil` when it has none or the
+    /// value is not a color.
+    public func color(ofTag tag: String) -> HexColor? {
+        tagColors.first { $0.tag == tag }.flatMap { HexColor(hex: $0.color) }
+    }
+}
+
+/// One entry of a custom widget's `tagColors`: a row tag and its color.
+public struct TagColor: Equatable, Sendable {
+    public var tag: String
+    /// `#rrggbb`.
+    public var color: String
+    public init(tag: String, color: String) {
+        self.tag = tag
+        self.color = color
+    }
+
+    /// Colors offered for a new tag, in order. They are readable on the
+    /// dark panel and leave out amber and red, which mean warn and bad.
+    public static let palette = ["#62dcff", "#73e9ac", "#c794ff", "#89aaff", "#ff91bf", "#7dd9cc"]
+
+    /// The first palette color that `used` does not have; when every one is
+    /// used, the palette starts again.
+    public static func nextColor(used: [TagColor]) -> String {
+        let taken = Set(used.compactMap { HexColor(hex: $0.color)?.hex })
+        return palette.first { !taken.contains($0) } ?? palette[used.count % palette.count]
     }
 }
 

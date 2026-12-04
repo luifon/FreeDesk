@@ -15,7 +15,7 @@ enum MockWidgets {
         CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
         CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
         CustomWidget(id: "tasks", file: "tasks.widget.json", surfaces: [.dock], dismissUntilChanged: true),
-        CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock]),
+        CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock], tagColors: DemoMode.needsMeTagColors),
         CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
     ]
 
@@ -34,8 +34,16 @@ enum MockWidgets {
         let summary = countText(document.id, panel.allItems)
         panel.header = summary.text
         next.panel = .list(panel)
-        if case .text(let label, _, _) = document.tile {
+        switch document.tile {
+        case .text(let label, _, _)?:
             next.tile = .text(label: label, value: summary.text, level: summary.level)
+        case .item?:
+            // The next listed item becomes the most pressing one.
+            let first = panel.allItems.first
+            next.tile = .item(label: "Needs me · \(panel.allItems.count)", title: first?.title ?? "Nothing open",
+                              detail: first?.meta, level: first?.badge?.level)
+        default:
+            break
         }
         return next
     }
@@ -141,31 +149,39 @@ enum MockWidgets {
                        ], note: "Synthetic example data.")))
     }
 
-    /// "What needs me": tasks and requests from several places, by day.
+    /// "What needs me": tasks grouped by urgency, each with a tag, the tag
+    /// filter, and the most pressing task on the tile.
     static func needsMe(_ now: Date) -> WidgetDocument {
         typealias I = ListPanel.Item
         let buttons = [WidgetItemAction(id: "needs-me.done", label: "Done"), WidgetItemAction(id: "needs-me.snooze", label: "Snooze")]
         func at(_ minutesAgo: Double) -> Date { now.addingTimeInterval(-minutesAgo * 60) }
         let items: [ListPanel.Group] = [
+            .init(title: "Overdue", items: [
+                I(id: "nm1", version: "1", changedAt: at(20), title: "Renew the example.com domain",
+                  meta: "due 2 Dec · 2 d overdue", badge: .init(text: "overdue", level: .bad), actions: buttons, tag: "Admin"),
+            ]),
             .init(title: "Today", items: [
-                I(id: "nm1", version: "1", changedAt: at(20), title: "Reply to the design feedback on the onboarding flow",
-                  meta: "mail · Ana Example", badge: .init(text: "urgent", level: .bad), actions: buttons),
-                I(id: "nm2", version: "1", changedAt: at(45), title: "Approve the example pull request",
-                  meta: "acme/widget#12", actions: buttons),
-                I(id: "nm3", version: "1", changedAt: at(90), title: "Book the meeting room for Friday",
-                  meta: "reminder", actions: buttons),
+                I(id: "nm2", version: "1", changedAt: at(45), title: "Book the dentist appointment",
+                  meta: "due today", badge: .init(text: "urgent", level: .warn), actions: buttons, tag: "Health"),
+                I(id: "nm3", version: "1", changedAt: at(90), title: "Water the plants on the balcony",
+                  meta: "do today", actions: buttons, tag: "Home"),
             ]),
             .init(title: "This week", items: [
-                I(id: "nm4", version: "1", changedAt: at(600), title: "Write the release notes for version 2.4",
-                  meta: "task", actions: buttons),
-                I(id: "nm5", version: "1", changedAt: at(1500), title: "Renew the example.com domain",
-                  meta: "reminder", actions: buttons),
+                I(id: "nm4", version: "1", changedAt: at(600), title: "Check in for the train to the coast",
+                  meta: "due Sat 6 Dec", actions: buttons, tag: "Travel"),
+                I(id: "nm5", version: "1", changedAt: at(1500), title: "Fix the dripping kitchen tap",
+                  meta: "do Sun 7 Dec", actions: buttons, tag: "Home"),
+            ]),
+            .init(title: "No date", items: [
+                I(id: "nm6", version: "1", changedAt: at(3000), title: "Sort the old tax receipts",
+                  actions: buttons, tag: "Admin"),
             ]),
         ]
-        return WidgetDocument(id: "needs-me", title: "Needs me", asOf: now, staleAfter: 2 * 86400,
-                              tile: .text(label: "Needs me", value: "5 open · 1 urgent", level: .warn),
-                              panel: .list(ListPanel(header: "5 open · 1 urgent", empty: "Nothing open", groups: items,
-                                                     note: "Synthetic example data.")))
+        return WidgetDocument(id: "needs-me", title: "What Needs Me", asOf: now, staleAfter: 2 * 86400,
+                              tile: .item(label: "Needs me · 6", title: "Renew the example.com domain",
+                                          detail: "overdue 2 d", level: .bad),
+                              panel: .list(ListPanel(header: "6 open · 1 urgent · 1 overdue", empty: "Nothing open", groups: items,
+                                                     note: "Synthetic example data.", tagFilter: true)))
     }
 
     /// "Agents": coding sessions that wait for an answer or still work.

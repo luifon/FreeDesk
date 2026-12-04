@@ -310,6 +310,20 @@ extension WidgetSettings {
                     return nil
                 }
                 widget.dismissUntilChanged = c.bool("dismissUntilChanged", default: false)
+                if let raw = c.raw("tagColors") {
+                    let tp = p.appending("tagColors")
+                    if case .object(let o) = raw {
+                        widget.tagColors = o.members.compactMap { tag, value in
+                            guard case .string(let color) = value else {
+                                r.sink.add(tp.appending(tag), "expected a color such as \"#4d9fff\", found \(value.typeName)")
+                                return nil
+                            }
+                            return TagColor(tag: tag, color: color)
+                        }
+                    } else {
+                        r.sink.add(tp, "expected an object of tag to color, found \(raw.typeName)")
+                    }
+                }
                 return widget
             }
         }
@@ -350,6 +364,9 @@ extension WidgetSettings {
                 var o = JSONObject([("id", .string(c.id)), ("file", .string(c.file)),
                                     ("surfaces", .strings(c.surfaces.map(\.rawValue)))])
                 if c.dismissUntilChanged { o["dismissUntilChanged"] = .bool(true) }
+                if !c.tagColors.isEmpty {
+                    o["tagColors"] = .object(JSONObject(c.tagColors.map { ($0.tag, .string($0.color)) }))
+                }
                 return .object(o)
             })),
         ]))

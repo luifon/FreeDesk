@@ -21,7 +21,7 @@ struct WidgetExampleTests {
         let r = WidgetDecoder.decode(try widgetExample("example-tasks.widget.example.json"), expectedId: "tasks")
         let d = try #require(r.document, "\(r.errors)")
         #expect(r.warnings.isEmpty)
-        #expect(d.version == .current)
+        #expect(d.version == WidgetFormatVersion(major: 1, minor: 0))
         #expect(d.asOf == date("2026-12-03T21:00:00-03:00"))
         #expect(d.staleAfter == 300)
         #expect(d.tile == .text(label: "Tasks", value: "3 open · 1 urgent", level: .warn))
@@ -693,5 +693,82 @@ struct MigrationCollisionTests {
         let c = try migrate(#", "actions": {"dismiss": {"command": ["/bin/echo"]}, "dismiss-command": {"command": ["/bin/true"]}}, "notch": {"pages": ["meetings"]}"#)
         #expect(c.actions == [ConfiguredAction(id: "dismiss-command-2", command: ["/bin/echo"]),
                               ConfiguredAction(id: "dismiss-command", command: ["/bin/true"])])
+    }
+}
+
+@Suite("Widget format: row tags, tag filter and item tile")
+struct WidgetTagTests {
+    @Test("The tags example decodes with its item tile, tags and tag filter")
+    func example() throws {
+        let r = WidgetDecoder.decode(try widgetExample("example-tags.widget.example.json"), expectedId: "chores")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty)
+        #expect(d.version == WidgetFormatVersion(major: 1, minor: 1))
+        #expect(d.tile == .item(label: "Chores · 3", title: "Pay the example electricity bill", detail: "overdue 1 d", level: .bad))
+        guard case .list(let p)? = d.panel else { Issue.record("not a list"); return }
+        #expect(p.tagFilter)
+        #expect(p.allItems.map(\.tag) == ["Errands", "Home", "Errands"])
+        #expect(p.tags == ["Errands", "Home"])
+    }
+
+    @Test("An item tile needs a title; label, detail and level are optional")
+    func itemTile() {
+        let ok = WidgetDecoder.decode(widgetText(#""tile": {"kind": "item", "title": "Do it"}"#), expectedId: "w")
+        #expect(ok.document?.tile == .item(label: nil, title: "Do it", detail: nil, level: nil))
+        let missing = WidgetDecoder.decode(widgetText(#""tile": {"kind": "item", "detail": "today"}"#), expectedId: "w")
+        #expect(missing.document == nil)
+        #expect(missing.errors.map(\.path.description) == ["tile.title"])
+    }
+
+    @Test("A blank tag is no tag; tagFilter defaults to off")
+    func blankTag() throws {
+        let text = widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "1", "title": "A", "tag": "  "}, {"id": "2", "title": "B", "tag": "Home"}]}]}"#)
+        let d = try #require(WidgetDecoder.decode(text, expectedId: "w").document)
+        guard case .list(let p)? = d.panel else { Issue.record("not a list"); return }
+        #expect(p.allItems.map(\.tag) == [nil, "Home"])
+        #expect(!p.tagFilter)
+    }
+
+    private func panel() -> ListPanel {
+        ListPanel(groups: [
+            .init(title: "Today", items: [.init(id: "1", title: "A", tag: "Home"), .init(id: "2", title: "B", tag: "Garden")]),
+            .init(title: "Later", items: [.init(id: "3", title: "C", tag: "Garden")]),
+            .init(title: "No date", items: [.init(id: "4", title: "D")]),
+        ], tagFilter: true)
+    }
+
+    @Test("Filtering keeps the items with the tag and drops empty groups")
+    func filtering() {
+        let p = panel()
+        #expect(p.tags == ["Home", "Garden"])
+        let garden = p.filtered(byTag: "Garden")
+        #expect(garden.groups.map(\.title) == ["Today", "Later"])
+        #expect(garden.allItems.map(\.id) == ["2", "3"])
+        #expect(p.filtered(byTag: nil) == p)
+    }
+
+    @Test("A remembered filter applies only while its tag is listed and the panel has the filter")
+    func activeFilter() {
+        var p = panel()
+        #expect(p.activeFilter("Garden") == "Garden")
+        #expect(p.activeFilter("Gone") == nil)
+        #expect(p.activeFilter(nil) == nil)
+        p.tagFilter = false
+        #expect(p.activeFilter("Garden") == nil)
+    }
+
+    @Test("A click on the selected tag clears the filter; another tag replaces it")
+    func toggle() {
+        #expect(ListPanel.toggledFilter(current: nil, clicked: "Home") == "Home")
+        #expect(ListPanel.toggledFilter(current: "Home", clicked: "Home") == nil)
+        #expect(ListPanel.toggledFilter(current: "Home", clicked: "Garden") == "Garden")
+    }
+
+    @Test("A new tag gets the first palette color that is not used")
+    func nextColor() {
+        #expect(TagColor.nextColor(used: []) == TagColor.palette[0])
+        #expect(TagColor.nextColor(used: [TagColor(tag: "A", color: TagColor.palette[0].uppercased())]) == TagColor.palette[1])
+        let all = TagColor.palette.enumerated().map { TagColor(tag: "\($0.offset)", color: $0.element) }
+        #expect(TagColor.nextColor(used: all) == TagColor.palette[0])
     }
 }

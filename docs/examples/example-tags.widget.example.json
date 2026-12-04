@@ -1,0 +1,30 @@
+{
+  "format": "freedesk.widget/1.1",
+  "id": "chores",
+  "title": "Chores",
+  "asOf": "2026-12-04T09:00:00-03:00",
+  "staleAfter": 300,
+  "tile": { "kind": "item", "label": "Chores · 3", "title": "Pay the example electricity bill", "detail": "overdue 1 d", "level": "bad" },
+  "panel": {
+    "kind": "list",
+    "header": "3 open · 1 overdue",
+    "empty": "Nothing open",
+    "tagFilter": true,
+    "groups": [
+      {
+        "title": "Overdue",
+        "items": [
+          { "id": "c1", "tag": "Errands", "title": "Pay the example electricity bill", "meta": "due 3 Dec",
+            "badge": { "text": "overdue", "level": "bad" } }
+        ]
+      },
+      {
+        "title": "Today",
+        "items": [
+          { "id": "c2", "tag": "Home", "title": "Water the plants", "meta": "do today" },
+          { "id": "c3", "tag": "Errands", "title": "Return the library books", "meta": "due today" }
+        ]
+      }
+    ]
+  }
+}
