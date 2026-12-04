@@ -35,8 +35,8 @@ struct SupportFolderMigrationTests {
         #expect(p.supportDirectory.path == "/var/empty/home/Library/Application Support/FreeDesk")
         #expect(p.legacyDirectory.path == "/var/empty/home/Library/Application Support/NotchWidget")
         #expect(p.weatherConfig.deletingLastPathComponent() == p.supportDirectory)
-        #expect(p.newsSummary.deletingLastPathComponent() == p.legacyDirectory)
-        #expect(p.financeSummary.deletingLastPathComponent() == p.legacyDirectory)
+        #expect(p.widgetsDirectory.deletingLastPathComponent() == p.supportDirectory)
+        #expect(p.widgetOutbox("news").lastPathComponent == "news.actions.jsonl")
     }
 
     @Test("No legacy folder (new machine): nothing copied, FreeDesk folder created")

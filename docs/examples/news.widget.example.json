@@ -1,0 +1,51 @@
+{
+  "format": "freedesk.widget/1",
+  "id": "news",
+  "title": "News",
+  "asOf": "2026-12-04T07:30:00-03:00",
+  "staleAfter": 86400,
+  "tile": { "kind": "icon", "glyph": "newspaper", "label": "3 new" },
+  "panel": {
+    "kind": "ranked-list",
+    "brief": "A quiet morning. One item about the example language release stands out.",
+    "caption": "RANKED",
+    "reasons": [
+      { "key": "dup", "label": "dup" },
+      { "key": "old", "label": "old" },
+      { "key": "knew-it", "label": "knew it" },
+      { "key": "off-topic", "label": "off-topic" },
+      { "key": "weak-piece", "label": "weak piece" },
+      { "key": "other", "label": "other…", "freeText": true }
+    ],
+    "items": [
+      {
+        "id": "n1",
+        "title": "Example language 2.0 ships with a new type checker",
+        "source": "Example News",
+        "open": { "url": "https://example.com/news/1" },
+        "publishedAt": "2026-12-04T05:10:00-03:00",
+        "why": "a language you follow",
+        "vote": 1
+      },
+      {
+        "id": "n2",
+        "title": "Example database adds asynchronous input and output",
+        "source": "Example Weekly",
+        "open": { "url": "https://example.com/news/2" },
+        "publishedAt": "2026-12-03T22:00:00-03:00",
+        "why": "a database you use",
+        "opened": true
+      },
+      {
+        "id": "n3",
+        "title": "A field guide to window levels",
+        "source": "Example Blog",
+        "open": { "url": "https://example.com/news/3" },
+        "publishedAt": "2026-12-03T12:00:00-03:00",
+        "why": "same API this app uses",
+        "vote": -1,
+        "voteReason": "dup"
+      }
+    ]
+  }
+}

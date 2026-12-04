@@ -246,7 +246,7 @@ struct DocumentStoreTests {
     func startMigrates() throws {
         let dir = try TemporaryFolder()
         let file = dir.url.appendingPathComponent("config.json")
-        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        let v1 = try exampleV1Text().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
         try atomicWrite(v1, to: file)
         let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
         try h.sync { try $0.start() }
@@ -394,7 +394,7 @@ struct DocumentStoreSafetyTests {
     func migrationBackupFails() throws {
         let dir = try TemporaryFolder()
         let file = dir.url.appendingPathComponent(Self.file)
-        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        let v1 = try exampleV1Text().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
         try atomicWrite(v1, to: file)
         let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
         h.store.fileOperations.write = { data, url in
@@ -418,7 +418,7 @@ struct DocumentStoreSafetyTests {
     func migrationReplaceFails() throws {
         let dir = try TemporaryFolder()
         let file = dir.url.appendingPathComponent(Self.file)
-        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        let v1 = try exampleV1Text().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
         try atomicWrite(v1, to: file)
         let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
         h.store.fileOperations.rename = { _, _ in throw WriteFailure() }
@@ -437,7 +437,7 @@ struct DocumentStoreSafetyTests {
         let file = dir.url.appendingPathComponent(Self.file)
         try FileManager.default.createDirectory(at: dir.url.appendingPathComponent("config.json.v1.bak"),
                                                 withIntermediateDirectories: true)
-        let v1 = try exampleText().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
+        let v1 = try exampleV1Text().replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
         try atomicWrite(v1, to: file)
         let h = StoreHarness(directory: dir.url, migrator: ConfigMigrationTests.dummy)
         try h.sync { try $0.start() }

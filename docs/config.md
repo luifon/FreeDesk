@@ -104,14 +104,15 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 | `screenshots` | `folder`, `copyToClipboard`, `keep` (1–100). |
 | `quickNote.enabled` | Show the quick-note widget. |
 | `focus` | `focus`, `short`, `long` minutes (1–240), `longEvery` (1–20). |
-| `custom` | File-fed widgets: `id` (not a built-in id), `file` (a name ending in `.widget.json`, in `~/Library/Application Support/FreeDesk/widgets/`), `surfaces` (`dock`, `notch`), `dismissUntilChanged`. |
+| `custom` | File-fed widgets: `id` (not a built-in id), `file` (a name ending in `.widget.json`, in `~/Library/Application Support/FreeDesk/widgets/`), `surfaces` (`dock`, `notch`), `dismissUntilChanged`. The file format is in `docs/widgets.md`. |
 
 ### `actions`
 
 An object: action id → `{ "command": ["program", "arg", …] }`. A widget item's
 button names an action id; a widget file can never supply a command. `{itemId}`
 and `{itemVersion}` in an argument are replaced by the item's values; any other
-`{…}` is an error. The id `outbox` is reserved.
+`{…}` is an error. The ids `outbox` and `dismiss` are reserved (see
+`docs/widgets.md`, "Buttons and actions").
 
 ### `quickActions`
 
@@ -131,8 +132,15 @@ An empty list turns dictation off.
 
 ### `notch`
 
-`pages`: the expanded notch pages in order, from `meetings`, `news`, `weather`,
-`finance`. A page without data is not shown. FreeDesk applies a change at once.
+`pages`: the expanded notch pages in order: `meetings`, or the id of a
+`widgets.custom` entry whose `surfaces` include `notch` (news, weather and
+finance are such widgets; see `docs/widgets.md`). A widget page is shown once
+its file exists. FreeDesk applies a change at once.
+
+Schema version 2 made news, weather and finance file-fed widgets. A version 1
+file is migrated at start: each of those pages in `notch.pages` gets a
+`widgets.custom` entry `{ "id": "<page>", "file": "<page>.widget.json",
+"surfaces": ["notch"] }`, and the old text is kept as `config.json.v1.bak`.
 
 ## Commands in the file
 

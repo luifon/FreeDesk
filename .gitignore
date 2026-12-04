@@ -36,3 +36,4 @@ quick-notes*.json*
 *.widget.json
 *.actions.jsonl
 !*.example.json
+widget-dismissals.json

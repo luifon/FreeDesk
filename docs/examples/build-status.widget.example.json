@@ -1,0 +1,13 @@
+{
+  "format": "freedesk.widget/1",
+  "id": "build-status",
+  "title": "Builds",
+  "tile": {
+    "kind": "metrics",
+    "cells": [
+      { "label": "main", "value": "ok", "level": "ok" },
+      { "label": "dev", "value": "2", "level": "warn" },
+      { "label": "rel", "value": "fail", "level": "bad" }
+    ]
+  }
+}

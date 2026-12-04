@@ -63,15 +63,25 @@ final class FeedbackEditor: NSObject, NSTextFieldDelegate {
     private var field: NSTextField?
     private var previousApp: NSRunningApplication?
 
-    /// Show the editor centered under `anchor` (the expanded panel's frame).
+    /// Show the editor centered under `anchor` (the notch panel's frame).
     func open(itemId id: String, below anchor: NSRect) {
+        let s = Self.size
+        open(itemId: id, frame: NSRect(x: anchor.midX - s.width / 2, y: anchor.minY - 8 - s.height,
+                                       width: s.width, height: s.height))
+    }
+
+    /// Show the editor centered above `anchor` (a panel above the Dock).
+    func open(itemId id: String, above anchor: NSRect) {
+        let s = Self.size
+        open(itemId: id, frame: NSRect(x: anchor.midX - s.width / 2, y: anchor.maxY + 8,
+                                       width: s.width, height: s.height))
+    }
+
+    private func open(itemId id: String, frame: NSRect) {
         if isOpen { close(save: false) }
         itemId = id
         isOpen = true
 
-        let s = Self.size
-        let frame = NSRect(x: anchor.midX - s.width / 2, y: anchor.minY - 8 - s.height,
-                           width: s.width, height: s.height)
         let p = panel ?? makePanel()
         p.setFrame(frame, display: false)
 

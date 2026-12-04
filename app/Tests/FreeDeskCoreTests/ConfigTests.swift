@@ -11,6 +11,13 @@ func exampleText() throws -> String {
     String(decoding: try Data(contentsOf: exampleConfigURL), as: UTF8.self)
 }
 
+/// The example with `schemaVersion` 1, for tests of a migration from
+/// version 1. Its content is already in the version 2 shape.
+func exampleV1Text() throws -> String {
+    try exampleText().replacingOccurrences(of: #""schemaVersion": \#(FreeDeskConfig.currentSchemaVersion)"#,
+                                           with: #""schemaVersion": 1"#)
+}
+
 func load(_ text: String) -> LoadResult<FreeDeskConfig> {
     DocumentLoader.load(FreeDeskConfig.self, text: text)
 }
@@ -29,7 +36,7 @@ struct ConfigModelTests {
     func decodeExample() throws {
         let result = load(try exampleText())
         let c = try #require(result.document, "issues: \(result.issues)")
-        #expect(c.schemaVersion == 1)
+        #expect(c.schemaVersion == 2)
         #expect(c.workspaces.map(\.name) == ["Work", "Personal"])
         #expect(c.workspaces[0].apps.contains("instance:research"))
         #expect(c.workspaces[0].folders == [FolderEntry(path: "~/Documents/Example", label: "Example")])
@@ -39,12 +46,12 @@ struct ConfigModelTests {
         #expect(c.dock.appWidgets == [AppWidget(bundleId: "com.spotify.client", widget: "spotify")])
         #expect(c.widgets.system.cpu == ThresholdPair(70, 90))
         #expect(c.widgets.clocks.map(\.short) == ["NY", "TYO"])
-        #expect(c.widgets.custom.map(\.id) == ["news", "tasks"])
-        #expect(c.widgets.custom[1].dismissUntilChanged)
+        #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance", "tasks"])
+        #expect(c.widgets.custom[3].dismissUntilChanged)
         #expect(c.actions.map(\.id) == ["tasks.done"])
         #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut])
         #expect(c.dictation.command == ["/usr/local/bin/example-dictate"])
-        #expect(c.notch.pages == NotchSettings.knownPages)
+        #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])
     }
 
     @Test("The example file is in the form FreeDesk writes")
@@ -81,9 +88,10 @@ struct ConfigModelTests {
 
     @Test("Missing sections take their defaults")
     func partial() throws {
-        let c = try #require(load(#"{"schemaVersion": 1, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}]}"#).document)
+        let c = try #require(load(#"{"schemaVersion": 2, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}]}"#).document)
         #expect(c.dock == DockSettings())
-        #expect(c.widgets == WidgetSettings())
+        #expect(c.widgets == FreeDeskConfig.defaults.widgets)
+        #expect(c.notch == FreeDeskConfig.defaults.notch)
         #expect(c.dictation == DictationSettings())
         #expect(c.workspaces[0].apps.isEmpty)
     }
@@ -164,7 +172,7 @@ struct ConfigValidationTests {
         ("dictation key equals workspace key", { $0["dictation"]?["en"] = .string("cmd+opt+2") },
          "dictation.en", "⌥⌘2 is already used by workspaces[1].shortcut"),
         ("unknown notch page", { $0["notch"]?["pages"] = .array([.string("meetings"), .string("stocks")]) },
-         "notch.pages[1]", "unknown page \"stocks\"; expected one of meetings, news, weather, finance"),
+         "notch.pages[1]", "unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather, finance)"),
         ("unknown key with suggestion", { $0["worksapces"] = .array([]) },
          "worksapces", "unknown key \"worksapces\"; did you mean \"workspaces\"?"),
         ("wrong type", { $0["dock"]?["keepWindowsOffDock"] = .string("yes") },
@@ -229,7 +237,7 @@ struct ConfigMigrationTests {
 
     @Test("Version 1 → 2 with a dummy change")
     func migrate() throws {
-        let v1 = try exampleText()
+        let v1 = try exampleV1Text()
             .replacingOccurrences(of: #""workspaces":"#, with: #""spaces":"#)
         let result = DocumentLoader.load(FreeDeskConfig.self, text: v1, migrator: Self.dummy)
         guard case .valid(let c, let from) = result else { Issue.record("not valid: \(result.issues)"); return }
@@ -248,10 +256,10 @@ struct ConfigMigrationTests {
 
     @Test("A newer version is refused with a message")
     func newer() throws {
-        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": 1"#, with: #""schemaVersion": 7"#)
+        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": 2"#, with: #""schemaVersion": 7"#)
         let issues = load(text).issues
         #expect(issues == [ConfigIssue(path: JSONPath("schemaVersion"),
-                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to 1",
+                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to 2",
                                        line: 2)])
     }
 

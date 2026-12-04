@@ -8,7 +8,9 @@ import Foundation
 /// documented in `docs/config.md` and `docs/config.schema.json`.
 public struct FreeDeskConfig: Equatable, Sendable {
     /// The schema version this FreeDesk reads and writes.
-    public static let currentSchemaVersion = 1
+    /// Version 2 (FreeDesk P2): the notch pages news, weather and finance are
+    /// file-fed widgets listed in `widgets.custom`.
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var workspaces: [Workspace]
@@ -44,11 +46,17 @@ public struct FreeDeskConfig: Equatable, Sendable {
             Workspace(id: "personal", name: "Personal", shortcut: "cmd+opt+2",
                       apps: ["com.apple.finder"], widgets: ["calendar", "workspace"]),
         ],
+        widgets: WidgetSettings(custom: [
+            CustomWidget(id: "news", file: "news.widget.json", surfaces: [.notch]),
+            CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
+            CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
+        ]),
         quickActions: [
             QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt")),
             QuickAction(label: "Dictate en", icon: "mic", action: .builtIn("dictate-en")),
             QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
-        ]
+        ],
+        notch: NotchSettings(pages: ["meetings", "news", "weather", "finance"])
     )
 }
 
@@ -392,8 +400,16 @@ public struct DictationSettings: Equatable, Sendable {
 }
 
 public struct NotchSettings: Equatable, Sendable {
-    public static let knownPages = ["meetings", "news", "weather", "finance"]
+    /// Pages that FreeDesk draws itself. Every other page is the id of a
+    /// `widgets.custom` entry whose surfaces include `notch`.
+    public static let builtInPages = ["meetings"]
     /// Pages of the expanded notch panel, in order.
     public var pages: [String]
-    public init(pages: [String] = NotchSettings.knownPages) { self.pages = pages }
+    public init(pages: [String] = NotchSettings.builtInPages) { self.pages = pages }
+
+    /// The pages the configuration can list: the built-in pages and the
+    /// custom widgets shown in the notch.
+    public static func availablePages(_ widgets: WidgetSettings) -> [String] {
+        builtInPages + widgets.custom.filter { $0.surfaces.contains(.notch) }.map(\.id)
+    }
 }

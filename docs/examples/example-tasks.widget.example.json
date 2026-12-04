@@ -1,0 +1,48 @@
+{
+  "format": "freedesk.widget/1",
+  "id": "tasks",
+  "title": "Tasks",
+  "asOf": "2026-12-03T21:00:00-03:00",
+  "staleAfter": 300,
+  "tile": { "kind": "text", "label": "Tasks", "value": "3 open · 1 urgent", "level": "warn" },
+  "panel": {
+    "kind": "list",
+    "header": "3 open · 1 urgent · 0 overdue",
+    "empty": "Nothing open",
+    "groups": [
+      {
+        "title": "Thu 4 Dec",
+        "items": [
+          {
+            "id": "42",
+            "version": "2026-12-03T18:00:00Z",
+            "changedAt": "2026-12-03T18:00:00Z",
+            "title": "Send the example report",
+            "meta": "writing",
+            "badge": { "text": "urgent", "level": "bad" },
+            "open": { "url": "https://example.com/tasks/42" },
+            "actions": [
+              { "id": "tasks.done", "label": "Done" },
+              { "id": "outbox", "label": "Snooze" }
+            ]
+          },
+          {
+            "id": "43",
+            "version": "7",
+            "changedAt": "2026-12-03T19:30:00Z",
+            "title": "Review the example pull request",
+            "meta": "acme/widget#12",
+            "actions": [{ "id": "dismiss", "label": "Clear" }]
+          }
+        ]
+      },
+      {
+        "title": "No date",
+        "items": [
+          { "id": "44", "title": "Read the example article", "meta": "reading" }
+        ]
+      }
+    ],
+    "note": "Synthetic example data."
+  }
+}

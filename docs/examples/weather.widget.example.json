@@ -1,0 +1,23 @@
+{
+  "format": "freedesk.widget/1",
+  "id": "weather",
+  "title": "Weather",
+  "asOf": "2026-12-04T09:00:00-03:00",
+  "staleAfter": 3600,
+  "tile": { "kind": "text", "label": "Example City", "value": "25° Overcast" },
+  "panel": {
+    "kind": "forecast",
+    "header": "Example City",
+    "unit": "C",
+    "current": { "temperature": 24.6, "feelsLike": 25.9, "condition": "cloudy", "label": "Overcast" },
+    "high": 29.6,
+    "low": 17.8,
+    "hourly": [
+      { "label": "10h", "temperature": 26, "condition": "mostly-clear" },
+      { "label": "11h", "temperature": 24, "condition": "partly-cloudy" },
+      { "label": "12h", "temperature": 21, "condition": "cloudy" },
+      { "label": "13h", "temperature": 19, "condition": "rain" },
+      { "label": "14h", "temperature": 18, "condition": "cloudy" }
+    ]
+  }
+}

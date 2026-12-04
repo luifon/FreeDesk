@@ -213,7 +213,11 @@ public enum ConfigValidator {
             } else if !seen.insert(a.id).inserted {
                 v.add("actions", "the action id \"\(a.id)\" is used twice")
             }
-            if a.id == "outbox" { v.add(p, "\"outbox\" is reserved: widget files name it to append to their outbox file") }
+            if a.id == WidgetItemAction.outboxId {
+                v.add(p, "\"outbox\" is reserved: widget files name it to append to their outbox file")
+            } else if a.id == WidgetItemAction.dismissId {
+                v.add(p, "\"dismiss\" is reserved: widget files name it to hide an item until it changes")
+            }
             if a.command.isEmpty || isBlank(a.command[0]) {
                 v.add(p.appending("command"), "needs a program as the first item")
             }
@@ -271,10 +275,16 @@ public enum ConfigValidator {
 
     static func validateNotch(_ c: FreeDeskConfig, _ v: inout Collector) {
         if c.notch.pages.isEmpty { v.add("notch.pages", "needs at least one page") }
+        let available = NotchSettings.availablePages(c.widgets)
         var seen = Set<String>()
         for (i, page) in c.notch.pages.enumerated() {
-            if !NotchSettings.knownPages.contains(page) {
-                v.add("notch.pages[\(i)]", "unknown page \"\(page)\"; expected one of \(NotchSettings.knownPages.joined(separator: ", "))")
+            if !available.contains(page) {
+                if c.widgets.custom.contains(where: { $0.id == page }) {
+                    v.add("notch.pages[\(i)]", "the widget \"\(page)\" is not shown in the notch; add \"notch\" to its surfaces in widgets.custom")
+                } else {
+                    v.add("notch.pages[\(i)]", "unknown page \"\(page)\"; use meetings or the id of a widgets.custom entry with the surface \"notch\""
+                          + " (now: \(available.joined(separator: ", ")))")
+                }
             } else if !seen.insert(page).inserted {
                 v.add("notch.pages[\(i)]", "\"\(page)\" is listed twice")
             }

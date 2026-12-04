@@ -2,13 +2,11 @@ import Foundation
 
 /// The file locations FreeDesk reads and writes, derived from one home folder.
 ///
-/// FreeDesk keeps its own files in `~/Library/Application Support/FreeDesk/`.
-/// Two producers outside this repo still write to the folder of the earlier
-/// app name, `~/Library/Application Support/NotchWidget/`: the news fetcher
-/// (`news.json`, and it reads the vote and open outboxes from there) and the
-/// finance producer (`finance.json`). Those files stay in the legacy folder
-/// until the widget format (P2) and the finance producer change (L1) move them.
-/// Every other file is in the FreeDesk folder.
+/// FreeDesk keeps its files in `~/Library/Application Support/FreeDesk/`.
+/// File-fed widgets are in its `widgets/` folder. The folder of the earlier
+/// app name, `~/Library/Application Support/NotchWidget/`, is read only by the
+/// one-time migration at start; producers that still write there are
+/// converted by local adapter programs outside FreeDesk (`docs/widgets.md`).
 public struct FreeDeskPaths: Sendable, Equatable {
     /// `~/Library/Application Support/FreeDesk/`.
     public let supportDirectory: URL
@@ -34,17 +32,22 @@ public struct FreeDeskPaths: Sendable, Equatable {
     /// Saved window layouts per workspace (`SavedLayouts`).
     public var layouts: URL { supportDirectory.appendingPathComponent(SavedLayouts.fileName) }
 
-    /// Location for the weather page (latitude, longitude, place name).
+    /// Location for the weather producer (`producers/weather/`): latitude,
+    /// longitude, place name. FreeDesk itself does not read it.
     public var weatherConfig: URL { supportDirectory.appendingPathComponent("weather-config.json") }
 
-    // MARK: Files that external producers own (legacy folder)
+    // MARK: Widgets
 
-    /// Written by the news fetcher.
-    public var newsSummary: URL { legacyDirectory.appendingPathComponent("news.json") }
-    /// Vote outbox: FreeDesk appends, the news fetcher reads.
-    public var newsVotes: URL { legacyDirectory.appendingPathComponent("news-votes.json") }
-    /// Open outbox: FreeDesk appends, the news fetcher reads.
-    public var newsOpens: URL { legacyDirectory.appendingPathComponent("news-opens.json") }
-    /// Written by the finance producer.
-    public var financeSummary: URL { legacyDirectory.appendingPathComponent("finance.json") }
+    /// The folder of the widget files (`<id>.widget.json`) and their outbox
+    /// files (`<id>.actions.jsonl`).
+    public var widgetsDirectory: URL { supportDirectory.appendingPathComponent("widgets", isDirectory: true) }
+
+    /// The widget file named `file` in `widgets.custom`.
+    public func widgetFile(_ file: String) -> URL { widgetsDirectory.appendingPathComponent(file) }
+
+    /// The outbox of widget `id`: FreeDesk appends, the producer reads.
+    public func widgetOutbox(_ id: String) -> URL { widgetsDirectory.appendingPathComponent("\(id).actions.jsonl") }
+
+    /// Items hidden by "dismiss until changed" (`WidgetDismissals`).
+    public var widgetDismissals: URL { supportDirectory.appendingPathComponent(WidgetDismissals.fileName) }
 }

@@ -1,0 +1,513 @@
+import Foundation
+import Testing
+@testable import FreeDeskCore
+
+/// A synthetic widget example committed in `docs/examples/`.
+func widgetExample(_ name: String) throws -> Data {
+    try Data(contentsOf: exampleConfigURL.deletingLastPathComponent().appendingPathComponent(name))
+}
+
+func date(_ s: String) -> Date { WidgetDate.parse(s)! }
+
+/// A minimal valid document with `body` added to its top-level members.
+func widgetText(_ body: String = "", id: String = "w") -> String {
+    #"{"format": "freedesk.widget/1", "id": "\#(id)", "title": "W"\#(body.isEmpty ? "" : ", " + body)}"#
+}
+
+@Suite("Widget format: examples")
+struct WidgetExampleTests {
+    @Test("The list example decodes with its groups, items and actions")
+    func list() throws {
+        let r = WidgetDecoder.decode(try widgetExample("example-tasks.widget.example.json"), expectedId: "tasks")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty)
+        #expect(d.version == .current)
+        #expect(d.asOf == date("2026-12-03T21:00:00-03:00"))
+        #expect(d.staleAfter == 300)
+        #expect(d.tile == .text(label: "Tasks", value: "3 open · 1 urgent", level: .warn))
+        guard case .list(let p)? = d.panel else { Issue.record("not a list: \(String(describing: d.panel))"); return }
+        #expect(p.header == "3 open · 1 urgent · 0 overdue")
+        #expect(p.groups.map(\.title) == ["Thu 4 Dec", "No date"])
+        let first = p.groups[0].items[0]
+        #expect(first.id == "42")
+        #expect(first.version == "2026-12-03T18:00:00Z")
+        #expect(first.badge == WidgetBadge(text: "urgent", level: .bad))
+        #expect(first.openURL == URL(string: "https://example.com/tasks/42"))
+        #expect(first.actions == [WidgetItemAction(id: "tasks.done", label: "Done"), WidgetItemAction(id: "outbox", label: "Snooze")])
+        #expect(p.groups[1].items[0].changedAt == nil)
+    }
+
+    @Test("The ranked-list example decodes with reasons, votes and opens")
+    func rankedList() throws {
+        let r = WidgetDecoder.decode(try widgetExample("news.widget.example.json"), expectedId: "news")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty)
+        #expect(d.tile == .icon(glyph: "newspaper", label: "3 new", level: nil))
+        guard case .rankedList(let p)? = d.panel else { Issue.record("not a ranked list"); return }
+        #expect(p.caption == "RANKED")
+        #expect(p.reasons.count == 6)
+        #expect(p.reasons.last == .init(key: "other", label: "other…", freeText: true))
+        #expect(p.items.map(\.vote) == [1, 0, -1])
+        #expect(p.items[1].opened)
+        #expect(p.items[2].voteReason == "dup")
+        #expect(p.reasonLabel("knew-it") == "knew it")
+        #expect(p.reasonLabel("unknown-key") == "unknown-key")
+    }
+
+    @Test("The summary example decodes with its number style")
+    func summary() throws {
+        let r = WidgetDecoder.decode(try widgetExample("finance.widget.example.json"), expectedId: "finance")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty)
+        guard case .summary(let p)? = d.panel else { Issue.record("not a summary"); return }
+        #expect(p.number == NumberStyle(currency: "EUR", locale: "en-IE", fractionDigits: 0))
+        #expect(p.value == 123456)
+        #expect(p.delta == .init(abs: 321, pct: 0.26))
+        #expect(p.lines == [.init(label: "Liquid", value: 45678)])
+        #expect(p.series.count == 8)
+        #expect(p.movers.map(\.name) == ["ACME", "EXMPL", "WIDGT"])
+    }
+
+    @Test("The forecast example decodes with its conditions")
+    func forecast() throws {
+        let r = WidgetDecoder.decode(try widgetExample("weather.widget.example.json"), expectedId: "weather")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(r.warnings.isEmpty)
+        guard case .forecast(let p)? = d.panel else { Issue.record("not a forecast"); return }
+        #expect(p.header == "Example City")
+        #expect(p.current.condition == .cloudy)
+        #expect(p.current.text == "Overcast")
+        #expect(p.hourly.map(\.condition) == [.mostlyClear, .partlyCloudy, .cloudy, .rain, .cloudy])
+        #expect(p.high == 29.6)
+        #expect(p.low == 17.8)
+    }
+
+    @Test("The metrics example decodes without a panel")
+    func metrics() throws {
+        let r = WidgetDecoder.decode(try widgetExample("build-status.widget.example.json"), expectedId: "build-status")
+        let d = try #require(r.document, "\(r.errors)")
+        #expect(d.panel == nil)
+        #expect(d.tile == .metrics([WidgetMetric(label: "main", value: "ok", level: .ok),
+                                    WidgetMetric(label: "dev", value: "2", level: .warn),
+                                    WidgetMetric(label: "rel", value: "fail", level: .bad)]))
+    }
+}
+
+@Suite("Widget format: rejected and shortened files")
+struct WidgetRejectionTests {
+    func errors(_ text: String, id: String? = "w") -> [String] {
+        WidgetDecoder.decode(text, expectedId: id).errors.map(\.description)
+    }
+
+    @Test("A syntax error is reported with its line")
+    func syntax() {
+        let e = WidgetDecoder.decode("{\n  \"format\": \"freedesk.widget/1\",\n  \"id\": }", expectedId: "w").errors
+        #expect(e.count == 1)
+        #expect(e[0].line == 3)
+        #expect(e[0].message.hasPrefix("JSON syntax error"))
+    }
+
+    @Test("A file over the size limit is rejected before it is parsed")
+    func oversize() throws {
+        let padding = String(repeating: " ", count: WidgetLimits.maxFileBytes)
+        #expect(errors(widgetText() + padding) == ["the file has \(WidgetLimits.maxFileBytes + widgetText().utf8.count) bytes; the limit is \(WidgetLimits.maxFileBytes) bytes"])
+
+        let dir = try TemporaryFolder()
+        let url = dir.url.appendingPathComponent("big.widget.json")
+        try Data((widgetText() + padding).utf8).write(to: url)
+        #expect(WidgetDecoder.load(contentsOf: url, expectedId: "w").errors.first?.message.hasPrefix("the file has") == true)
+    }
+
+    @Test("An unknown major version is rejected with a message for the tile")
+    func unknownMajor() {
+        #expect(errors(#"{"format": "freedesk.widget/2", "id": "w", "title": "W"}"#)
+                == ["line 1, format: format version 2 is not supported; this FreeDesk reads freedesk.widget/1"])
+    }
+
+    @Test("A newer minor version is read")
+    func newerMinor() throws {
+        let d = try #require(WidgetDecoder.decode(#"{"format": "freedesk.widget/1.4", "id": "w", "title": "W", "future": 1}"#, expectedId: "w").document)
+        #expect(d.version == WidgetFormatVersion(major: 1, minor: 4))
+    }
+
+    @Test("Malformed format names are rejected")
+    func badFormat() {
+        for f in ["freedesk.widget/", "freedesk.widget/01", "freedesk.widget/1.x", "widget/1", "freedesk.widget/1.2.3"] {
+            #expect(errors(#"{"format": "\#(f)", "id": "w", "title": "W"}"#).first?.contains("is not a format name") == true, "\(f)")
+        }
+    }
+
+    @Test("Missing id, title or format, and a document that is not an object")
+    func missing() {
+        #expect(errors(#"{"format": "freedesk.widget/1", "title": "W"}"#) == ["line 1, id: missing; expected a string"])
+        #expect(errors(#"{"format": "freedesk.widget/1", "id": "w"}"#) == ["line 1, title: missing; expected a string"])
+        #expect(errors(#"{"id": "w", "title": "W"}"#) == ["line 1, format: missing; expected a string"])
+        #expect(errors("[1, 2]") == ["line 1: expected an object, found a list"])
+    }
+
+    @Test("An id that is not the configured widget's id is rejected")
+    func wrongId() {
+        #expect(errors(widgetText(id: "other"), id: "w")
+                == ["line 1, id: \"other\" is not the id of this widget; the configuration names it \"w\""])
+        #expect(errors(widgetText(id: "other"), id: nil).isEmpty)
+    }
+
+    @Test("A panel without its required values is rejected")
+    func panelRequired() {
+        #expect(errors(widgetText(#""panel": {"kind": "summary"}"#)) == ["line 1, panel.value: missing; expected a number"])
+        #expect(errors(widgetText(#""panel": {"kind": "list"}"#)) == ["line 1, panel.groups: missing; expected a list"])
+        #expect(errors(widgetText(#""panel": {"kind": "forecast", "current": {"temperature": 3, "condition": "sunny"}}"#)).first?
+                .contains("unknown condition \"sunny\"") == true)
+        #expect(errors(widgetText(#""tile": "big""#)) == ["line 1, tile: expected an object, found a string"])
+        #expect(errors(widgetText(#""tile": {"kind": "text"}"#)) == ["line 1, tile.value: missing; expected a string"])
+    }
+
+    @Test("Unknown kinds and keys are warnings, not errors")
+    func unknownKinds() throws {
+        let r = WidgetDecoder.decode(widgetText(#""tile": {"kind": "gauge", "x": 1}, "panel": {"kind": "map"}, "colour": "red""#), expectedId: "w")
+        let d = try #require(r.document)
+        #expect(d.tile == .unsupported(kind: "gauge"))
+        #expect(d.panel == .unsupported(kind: "map"))
+        #expect(r.warnings.map(\.path.description) == ["tile.kind", "panel.kind", "colour"])
+    }
+
+    @Test("A misspelt key gets a suggestion")
+    func suggestion() {
+        let w = WidgetDecoder.decode(widgetText(#""stalAfter": 5"#), expectedId: "w").warnings
+        #expect(w.map(\.message) == ["unknown key \"stalAfter\"; ignored (did you mean \"staleAfter\"?)"])
+    }
+
+    @Test("Items without id or title, and duplicate ids, are left out with a warning")
+    func badItems() throws {
+        let text = widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "a", "title": "A"}, {"title": "no id"}, {"id": "a", "title": "again"}, 7, {"id": 5, "title": "number id"}]}]}"#)
+        let r = WidgetDecoder.decode(text, expectedId: "w")
+        let d = try #require(r.document)
+        guard case .list(let p)? = d.panel else { Issue.record("no list"); return }
+        #expect(p.allItems.map(\.id) == ["a", "5"])
+        #expect(r.warnings.count == 3)
+    }
+
+    @Test("Item count, text length and series length are limited")
+    func limits() throws {
+        let items = (0..<(WidgetLimits.maxItems + 20)).map { #"{"id": "i\#($0)", "title": "T"}"# }.joined(separator: ",")
+        let long = String(repeating: "x", count: WidgetLimits.maxTextLength + 5)
+        let text = widgetText(#""panel": {"kind": "ranked-list", "header": "\#(long)", "items": [\#(items)]}"#)
+        let r = WidgetDecoder.decode(text, expectedId: "w")
+        let d = try #require(r.document)
+        guard case .rankedList(let p)? = d.panel else { Issue.record("no ranked list"); return }
+        #expect(p.items.count == WidgetLimits.maxItems)
+        #expect(p.header?.count == WidgetLimits.maxTextLength)
+        #expect(r.warnings.count == 2)
+
+        let series = (0..<(WidgetLimits.maxSeries + 3)).map(String.init).joined(separator: ",")
+        let s = try #require(WidgetDecoder.decode(widgetText(#""panel": {"kind": "summary", "value": 1, "series": [\#(series)]}"#), expectedId: "w").document)
+        guard case .summary(let sp)? = s.panel else { Issue.record("no summary"); return }
+        #expect(sp.series.count == WidgetLimits.maxSeries)
+        #expect(sp.series.last == Double(WidgetLimits.maxSeries + 2))   // the latest values are kept
+    }
+
+    @Test("URLs for local files and scripts are not opened")
+    func blockedURL() throws {
+        let text = widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "a", "title": "A", "open": {"url": "file:///Applications/Calculator.app"}}, {"id": "b", "title": "B", "open": {"url": "obsidian://open?vault=x"}}]}]}"#)
+        let r = WidgetDecoder.decode(text, expectedId: "w")
+        guard case .list(let p)? = r.document?.panel else { Issue.record("no list"); return }
+        #expect(p.allItems[0].openURL == nil)
+        #expect(p.allItems[1].openURL?.scheme == "obsidian")
+        #expect(r.warnings.first?.message == "file: URLs are not opened from widget files")
+    }
+}
+
+@Suite("Dismiss until changed")
+struct WidgetDismissalTests {
+    let panel = ListPanel(groups: [.init(items: [
+        .init(id: "a", changedAt: date("2026-12-03T10:00:00Z"), title: "A"),
+        .init(id: "b", changedAt: nil, title: "B"),
+        .init(id: "c", changedAt: date("2026-12-03T10:00:00Z"), title: "C"),
+    ])])
+
+    @Test("A dismissed item stays hidden until its changedAt is later than the dismissal")
+    func hideUntilChanged() {
+        var d = WidgetDismissals()
+        d.dismiss(widget: "agents", item: "a", at: date("2026-12-03T11:00:00Z"))
+        #expect(d.visible(panel, widget: "agents").allItems.map(\.id) == ["b", "c"])
+        // Reloads with the same changedAt: still hidden.
+        #expect(d.hides(widget: "agents", item: "a", changedAt: date("2026-12-03T10:00:00Z")))
+        #expect(d.hides(widget: "agents", item: "a", changedAt: date("2026-12-03T11:00:00Z")))
+        // The producer reports a newer change: shown again.
+        #expect(!d.hides(widget: "agents", item: "a", changedAt: date("2026-12-03T11:00:01Z")))
+        // Another widget with the same item id is not affected.
+        #expect(!d.hides(widget: "tasks", item: "a", changedAt: nil))
+    }
+
+    @Test("An item without changedAt stays hidden while it is listed")
+    func noChangedAt() {
+        var d = WidgetDismissals()
+        d.dismiss(widget: "w", item: "b", at: date("2026-12-03T11:00:00Z"))
+        #expect(d.visible(panel, widget: "w").allItems.map(\.id) == ["a", "c"])
+    }
+
+    @Test("Pruning forgets changed items and old dismissals of unlisted items")
+    func prune() {
+        var d = WidgetDismissals()
+        let now = date("2026-12-04T12:00:00Z")
+        d.dismiss(widget: "w", item: "a", at: date("2026-12-03T09:00:00Z"))   // changed since (10:00)
+        d.dismiss(widget: "w", item: "c", at: date("2026-12-03T11:00:00Z"))   // still hidden
+        d.dismiss(widget: "w", item: "gone-recent", at: date("2026-12-01T00:00:00Z"))
+        d.dismiss(widget: "w", item: "gone-old", at: date("2026-10-01T00:00:00Z"))
+        let first = d.prune(widget: "w", listed: panel, now: now)
+        #expect(first)
+        #expect(d.entries["w"].map { Set($0.keys) } == ["c", "gone-recent"])
+        let second = d.prune(widget: "w", listed: panel, now: now)
+        #expect(!second)
+    }
+
+    @Test("The file round trip keeps every dismissal; a damaged file reads as empty")
+    func file() {
+        var d = WidgetDismissals()
+        d.dismiss(widget: "w", item: "a", at: date("2026-12-03T11:00:00.250Z"))
+        d.dismiss(widget: "v", item: "x y", at: date("2026-12-03T12:00:00Z"))
+        #expect(WidgetDismissals.decode(d.encoded()) == d)
+        #expect(WidgetDismissals.decode(Data("{ broken".utf8)) == WidgetDismissals())
+    }
+}
+
+@Suite("Tile click state machine")
+struct TileClickMachineTests {
+    let interval = 0.5
+
+    @Test("Single click opens the panel; a later click closes it")
+    func single() {
+        var m = TileClickMachine()
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10, doubleClickInterval: interval) == [.openPanel(tile: "spotify")])
+        #expect(m.openTile == "spotify")
+        #expect(m.click(tile: "spotify", hasApp: true, at: 12, doubleClickInterval: interval) == [.closePanel(tile: "spotify")])
+        #expect(m.openTile == nil)
+    }
+
+    @Test("Double click within the interval closes the panel and brings the app forward")
+    func doubleWithin() {
+        var m = TileClickMachine()
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10, doubleClickInterval: interval) == [.openPanel(tile: "spotify")])
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10.3, doubleClickInterval: interval)
+                == [.closePanel(tile: "spotify"), .activateApp(tile: "spotify")])
+        #expect(m.openTile == nil)
+        // A third quick click starts a new pair.
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10.5, doubleClickInterval: interval) == [.openPanel(tile: "spotify")])
+    }
+
+    @Test("A second click after the interval is a single click")
+    func doubleAfter() {
+        var m = TileClickMachine()
+        _ = m.click(tile: "spotify", hasApp: true, at: 10, doubleClickInterval: interval)
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10.6, doubleClickInterval: interval) == [.closePanel(tile: "spotify")])
+    }
+
+    @Test("A click on another tile in between ends the pair")
+    func otherTileBetween() {
+        var m = TileClickMachine()
+        _ = m.click(tile: "spotify", hasApp: true, at: 10, doubleClickInterval: interval)
+        #expect(m.click(tile: "calendar", hasApp: false, at: 10.1, doubleClickInterval: interval)
+                == [.closePanel(tile: "spotify"), .openPanel(tile: "calendar")])
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10.2, doubleClickInterval: interval)
+                == [.closePanel(tile: "calendar"), .openPanel(tile: "spotify")])
+    }
+
+    @Test("A tile without an app never brings an app forward")
+    func noApp() {
+        var m = TileClickMachine()
+        _ = m.click(tile: "clocks", hasApp: false, at: 10, doubleClickInterval: interval)
+        #expect(m.click(tile: "clocks", hasApp: false, at: 10.1, doubleClickInterval: interval) == [.closePanel(tile: "clocks")])
+    }
+
+    @Test("A panel closed from outside resets the machine")
+    func closedOutside() {
+        var m = TileClickMachine()
+        _ = m.click(tile: "spotify", hasApp: true, at: 10, doubleClickInterval: interval)
+        m.panelClosed()
+        #expect(m.openTile == nil)
+        #expect(m.click(tile: "spotify", hasApp: true, at: 10.2, doubleClickInterval: interval) == [.openPanel(tile: "spotify")])
+    }
+}
+
+@Suite("Widget actions and the outbox")
+struct WidgetActionTests {
+    let configured = [ConfiguredAction(id: "tasks.done", command: ["/usr/local/bin/tasks", "done", "{itemId}", "--version={itemVersion}"])]
+
+    @Test("A configured action gets the item's values; reserved and unknown ids")
+    func resolve() {
+        #expect(WidgetActionResolver.resolve(.init(id: "tasks.done", label: "Done"), itemId: "42", itemVersion: "7", configured: configured)
+                == .command(["/usr/local/bin/tasks", "done", "42", "--version=7"]))
+        #expect(WidgetActionResolver.resolve(.init(id: "outbox", label: "Snooze"), itemId: "42", itemVersion: nil, configured: configured) == .outbox)
+        #expect(WidgetActionResolver.resolve(.init(id: "dismiss", label: "Clear"), itemId: "42", itemVersion: nil, configured: configured) == .dismissOnly)
+        #expect(WidgetActionResolver.resolve(.init(id: "rm.everything", label: "X"), itemId: "42", itemVersion: nil, configured: configured)
+                == .notConfigured(id: "rm.everything"))
+    }
+
+    @Test("An item id with spaces or shell syntax stays one argument")
+    func noInjection() {
+        let argv = WidgetActionResolver.substitute(["prog", "{itemId}"], itemId: "a; rm -rf ~ $(x)", itemVersion: nil)
+        #expect(argv == ["prog", "a; rm -rf ~ $(x)"])
+    }
+
+    @Test("Program lookup: ~ expansion, paths, and the search path")
+    func locate() {
+        let exists: Set<String> = ["/home/x/.local/bin/tool", "/usr/bin/env", "/opt/homebrew/bin/node"]
+        let path = CommandLocator.searchPath(environmentPath: "/usr/bin:/bin", home: "/home/x")
+        #expect(path.first == "/usr/bin")
+        #expect(path.contains("/home/x/.local/bin"))
+        func find(_ p: String) -> String? { CommandLocator.locate(p, searchPath: path, home: "/home/x", isExecutable: exists.contains) }
+        #expect(find("tool") == "/home/x/.local/bin/tool")
+        #expect(find("~/.local/bin/tool") == "/home/x/.local/bin/tool")
+        #expect(find("node") == "/opt/homebrew/bin/node")
+        #expect(find("env") == "/usr/bin/env")
+        #expect(find("missing") == nil)
+        #expect(find("/usr/bin/missing") == nil)
+    }
+
+    @Test("Records are appended one per line and read back in order")
+    func appendAndRead() throws {
+        let dir = try TemporaryFolder()
+        let url = dir.url.appendingPathComponent("sub/w.actions.jsonl")
+        let a = OutboxRecord(at: date("2026-12-04T10:00:00Z"), widget: "w", type: .action, itemId: "1", itemVersion: "3", actionId: "outbox")
+        let b = OutboxRecord(at: date("2026-12-04T10:00:01Z"), widget: "w", type: .vote, itemId: "2", vote: -1, reason: "dup")
+        try WidgetOutbox.append(a, to: url)
+        try WidgetOutbox.append(b, to: url)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(text.split(separator: "\n").count == 2)
+        #expect(!text.contains("\\/"))
+        #expect(WidgetOutbox.read(url) == [a, b])
+    }
+
+    @Test("Pruning removes old records and lines that are not records")
+    func prune() throws {
+        let dir = try TemporaryFolder()
+        let url = dir.url.appendingPathComponent("w.actions.jsonl")
+        let now = date("2026-12-20T00:00:00Z")
+        let old = OutboxRecord(at: date("2026-12-01T00:00:00Z"), widget: "w", type: .open, itemId: "1", url: "https://example.com")
+        let recent = OutboxRecord(at: date("2026-12-19T00:00:00Z"), widget: "w", type: .open, itemId: "2", url: "https://example.com")
+        try Data((old.line() + "not json\n" + recent.line()).utf8).write(to: url)
+        #expect(try WidgetOutbox.prune(url, now: now) == 2)
+        #expect(WidgetOutbox.read(url) == [recent])
+        #expect(try WidgetOutbox.prune(url, now: now) == 0)
+    }
+}
+
+@Suite("Ranked list votes and opens")
+struct RankedListOverlayTests {
+    let panel = RankedListPanel(items: [
+        .init(id: "a", title: "A", vote: 1),
+        .init(id: "b", title: "B", vote: -1, voteReason: "dup"),
+        .init(id: "c", title: "C", opened: true),
+    ])
+    let asOf = date("2026-12-04T08:00:00Z")
+
+    func vote(_ item: String, _ v: Int, at: String, reason: String? = nil) -> OutboxRecord {
+        OutboxRecord(at: date(at), widget: "news", type: .vote, itemId: item, vote: v, reason: reason)
+    }
+
+    @Test("A vote recorded after asOf wins; an older one does not")
+    func votes() {
+        let records = [vote("a", -1, at: "2026-12-04T07:00:00Z"), vote("b", 0, at: "2026-12-04T09:00:00Z")]
+        let v = RankedListOverlay.votes(panel, asOf: asOf, records: records)
+        #expect(v["a"] == RankedVote(vote: 1))
+        #expect(v["b"] == RankedVote(vote: 0))
+        #expect(v["c"] == RankedVote(vote: 0))
+    }
+
+    @Test("Of two records at the same time, the later line wins")
+    func tie() {
+        let t = "2026-12-04T09:00:00.500Z"
+        let v = RankedListOverlay.votes(panel, asOf: asOf, records: [vote("c", -1, at: t), vote("c", -1, at: t, reason: "old")])
+        #expect(v["c"] == RankedVote(vote: -1, reason: "old"))
+    }
+
+    @Test("Opens combine the document and the outbox; toggling clears a repeated vote")
+    func opensAndToggle() {
+        let o = OutboxRecord(at: date("2026-12-04T09:00:00Z"), widget: "news", type: .open, itemId: "a", url: "https://example.com")
+        #expect(RankedListOverlay.opened(panel, records: [o]) == ["a", "c"])
+        #expect(RankedListOverlay.toggled(current: 1, clicked: 1) == 0)
+        #expect(RankedListOverlay.toggled(current: -1, clicked: 1) == 1)
+        #expect(RankedListOverlay.toggled(current: 0, clicked: -1) == -1)
+    }
+
+    @Test("Default header: count and time today, age in days before")
+    func header() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = date("2026-12-04T12:00:00Z")
+        #expect(RankedListOverlay.defaultHeader(count: 13, asOf: date("2026-12-04T08:30:00Z"), now: now, calendar: cal) == "13 · 08:30")
+        #expect(RankedListOverlay.defaultHeader(count: 13, asOf: date("2026-12-02T08:30:00Z"), now: now, calendar: cal) == "13 · 2d")
+        #expect(RankedListOverlay.defaultHeader(count: 0, asOf: nil, now: now, calendar: cal) == nil)
+    }
+
+    @Test("Staleness and age text")
+    func stale() {
+        let d = WidgetDocument(id: "w", title: "W", asOf: date("2026-12-04T08:00:00Z"), staleAfter: 300)
+        #expect(!WidgetFreshness.isStale(d, now: date("2026-12-04T08:05:00Z")))
+        #expect(WidgetFreshness.isStale(d, now: date("2026-12-04T08:05:01Z")))
+        #expect(!WidgetFreshness.isStale(WidgetDocument(id: "w", title: "W"), now: .now))
+        #expect(WidgetFreshness.ageText(30) == "now")
+        #expect(WidgetFreshness.ageText(42 * 60) == "42m")
+        #expect(WidgetFreshness.ageText(3 * 3600 + 5) == "3h")
+        #expect(WidgetFreshness.ageText(2 * 86400) == "2d")
+    }
+}
+
+@Suite("Configuration version 2: notch pages are widgets")
+struct NotchPagesMigrationTests {
+    let v1 = """
+    {
+      "schemaVersion": 1,
+      "workspaces": [{ "id": "work", "name": "Work", "shortcut": "cmd+opt+1" }],
+      "widgets": { "custom": [{ "id": "news", "file": "news.widget.json", "surfaces": ["dock"] }] },
+      "notch": { "pages": ["meetings", "news", "finance"] }
+    }
+    """
+
+    @Test("Version 1 pages news and finance get custom entries; an existing entry gets the notch surface")
+    func migrate() throws {
+        let r = DocumentLoader.load(FreeDeskConfig.self, text: v1)
+        guard case .valid(let c, let from) = r else { Issue.record("\(r.issues)"); return }
+        #expect(from == 1)
+        #expect(c.schemaVersion == 2)
+        #expect(c.notch.pages == ["meetings", "news", "finance"])
+        #expect(c.widgets.custom == [
+            CustomWidget(id: "news", file: "news.widget.json", surfaces: [.dock, .notch]),
+            CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
+        ])
+    }
+
+    @Test("A version 1 file without notch pages keeps the four pages it showed")
+    func defaultPages() throws {
+        let text = #"{"schemaVersion": 1, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}]}"#
+        let c = try #require(load(text).document, "\(load(text).issues)")
+        #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])
+        #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance"])
+    }
+
+    @Test("A notch page must be meetings or a custom widget shown in the notch")
+    func validation() {
+        var c = FreeDeskConfig.defaults
+        c.notch.pages = ["meetings", "stocks"]
+        #expect(ConfigValidator.validate(c).map(\.message)
+                == ["unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather, finance)"])
+        c.notch.pages = ["news"]
+        c.widgets.custom[0].surfaces = [.dock]
+        #expect(ConfigValidator.validate(c).map(\.message)
+                == ["the widget \"news\" is not shown in the notch; add \"notch\" to its surfaces in widgets.custom"])
+    }
+
+    @Test("Without a notch section, only the default pages the widgets can show are used")
+    func missingNotch() throws {
+        let text = #"{"schemaVersion": 2, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}], "widgets": {"custom": [{"id": "news", "file": "news.widget.json", "surfaces": ["notch"]}]}}"#
+        let c = try #require(load(text).document, "\(load(text).issues)")
+        #expect(c.notch.pages == ["meetings", "news"])
+    }
+
+    @Test("dismiss is a reserved action id")
+    func reserved() {
+        var c = FreeDeskConfig.defaults
+        c.actions = [ConfiguredAction(id: "dismiss", command: ["/bin/echo"])]
+        #expect(ConfigValidator.validate(c).map(\.message) == ["\"dismiss\" is reserved: widget files name it to hide an item until it changes"])
+    }
+}

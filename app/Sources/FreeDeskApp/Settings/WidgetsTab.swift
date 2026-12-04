@@ -20,7 +20,7 @@ struct WidgetsTab: View {
                                 Button("Move later") { movePage(page, by: 1) }
                             }
                     }
-                    ForEach(NotchSettings.knownPages.filter { !model.draft.notch.pages.contains($0) }, id: \.self) { page in
+                    ForEach(NotchSettings.availablePages(model.draft.widgets).filter { !model.draft.notch.pages.contains($0) }, id: \.self) { page in
                         Chip(label: page, isOn: false) { model.draft.notch.pages.append(page) }.help("Click to add")
                     }
                 }

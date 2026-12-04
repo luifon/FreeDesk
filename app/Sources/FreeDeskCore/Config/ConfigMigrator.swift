@@ -26,10 +26,10 @@ public struct ConfigMigrator: Sendable {
         self.steps = steps
     }
 
-    /// The migrator for this FreeDesk. Version 1 is the first version, so
-    /// there are no steps yet. A change to the schema adds a step here and
-    /// raises `FreeDeskConfig.currentSchemaVersion`.
-    public static let standard = ConfigMigrator(targetVersion: FreeDeskConfig.currentSchemaVersion, steps: [])
+    /// The migrator for this FreeDesk. A change to the schema adds a step here
+    /// and raises `FreeDeskConfig.currentSchemaVersion`.
+    public static let standard = ConfigMigrator(targetVersion: FreeDeskConfig.currentSchemaVersion,
+                                                steps: [.notchPagesBecomeWidgets])
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case notAnObject
@@ -79,5 +79,67 @@ public struct ConfigMigrator: Sendable {
             o["schemaVersion"] = .int(current)
         }
         return Result(document: .object(o), fromVersion: version, documentVersion: current)
+    }
+}
+
+extension ConfigMigration {
+    /// Version 1 → 2. In version 1 the notch pages `news`, `weather` and
+    /// `finance` were fixed pages that read their own files. From version 2
+    /// they are file-fed widgets: each page that version 1 listed gets a
+    /// `widgets.custom` entry `{ "id": "<page>", "file": "<page>.widget.json",
+    /// "surfaces": ["notch"] }`, unless an entry with that id exists (then
+    /// `notch` is added to its surfaces). `notch.pages` is written out,
+    /// because the default list changed (version 1: all four pages; version
+    /// 2: `meetings` only).
+    public static let notchPagesBecomeWidgets = ConfigMigration(
+        from: 1, summary: "notch pages news, weather and finance become file-fed widgets"
+    ) { doc in
+        let movedPages = ["news", "weather", "finance"]
+        var notch: JSONObject
+        switch doc["notch"] {
+        case .object(let o)?: notch = o
+        case nil: notch = JSONObject()
+        default: return   // a wrong type is reported when the document is read
+        }
+        let pages: [String]
+        switch notch["pages"] {
+        case .array(let items)?:
+            pages = items.compactMap { if case .string(let s) = $0 { s } else { nil } }
+        case nil:
+            pages = ["meetings"] + movedPages
+            notch["pages"] = .array(pages.map { .string($0) })
+            doc["notch"] = .object(notch)
+        default: return
+        }
+
+        var widgets: JSONObject
+        switch doc["widgets"] {
+        case .object(let o)?: widgets = o
+        case nil: widgets = JSONObject()
+        default: return
+        }
+        var custom: [JSONValue]
+        switch widgets["custom"] {
+        case .array(let items)?: custom = items
+        case nil: custom = []
+        default: return
+        }
+        for page in movedPages where pages.contains(page) {
+            if let i = custom.firstIndex(where: { $0["id"] == .string(page) }) {
+                guard case .object(var entry) = custom[i] else { continue }
+                var surfaces: [JSONValue]
+                if case .array(let s)? = entry["surfaces"] { surfaces = s } else { surfaces = [.string("dock")] }
+                if !surfaces.contains(.string("notch")) { surfaces.append(.string("notch")) }
+                entry["surfaces"] = .array(surfaces)
+                custom[i] = .object(entry)
+            } else {
+                custom.append(.object(JSONObject([
+                    ("id", .string(page)), ("file", .string("\(page).widget.json")),
+                    ("surfaces", .array([.string("notch")])),
+                ])))
+            }
+        }
+        widgets["custom"] = .array(custom)
+        doc["widgets"] = .object(widgets)
     }
 }

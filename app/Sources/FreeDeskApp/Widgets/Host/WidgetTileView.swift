@@ -1,0 +1,219 @@
+import AppKit
+import FreeDeskCore
+
+/// What a tile shows. File-fed widgets map their document's tile to this;
+/// built-in widgets (W parts) can give their own content.
+enum TileContent: Equatable {
+    case text(label: String, value: String, level: WidgetLevel?)
+    case metrics([WidgetMetric])
+    case icon(glyph: String, label: String, level: WidgetLevel?)
+    /// No data, an unusable file, or a tile kind this FreeDesk does not know.
+    case message(label: String, value: String, isError: Bool)
+
+    /// The tile of a file-fed widget in `state`.
+    static func of(_ state: WidgetFileState?, widgetId: String) -> TileContent {
+        switch state ?? .missing {
+        case .missing:
+            return .message(label: widgetId, value: "no data", isError: false)
+        case .invalid:
+            return .message(label: widgetId, value: "file error", isError: true)
+        case .valid(let d, _):
+            switch d.tile {
+            case .text(let label, let value, let level)?: return .text(label: label ?? d.title, value: value, level: level)
+            case .metrics(let cells)?: return .metrics(cells)
+            case .icon(let glyph, let label, let level)?: return .icon(glyph: glyph, label: label ?? d.title, level: level)
+            case .unsupported?, nil: return .text(label: d.title, value: "", level: nil)
+            }
+        }
+    }
+}
+
+/// One widget tile in the Dock row (46 points high, as in the approved mock).
+/// A click is reported through `onClick`; `WidgetHost` decides what it does.
+final class WidgetTileView: NSView {
+    let widgetId: String
+    /// The app this tile stands for (`dock.appWidgets`), if any.
+    let appBundleId: String?
+
+    var content: TileContent = .message(label: "", value: "", isError: false) {
+        didSet { if content != oldValue { invalidateIntrinsicContentSize(); needsDisplay = true } }
+    }
+    /// Text after the label when the data is older than its `staleAfter`.
+    var staleAge: String? { didSet { if staleAge != oldValue { invalidateIntrinsicContentSize(); needsDisplay = true } } }
+    /// The tile's panel is open.
+    var isOpen = false { didSet { if isOpen != oldValue { needsDisplay = true } } }
+    /// The app of an app tile is running (a dot under the tile).
+    var isAppRunning = false { didSet { if isAppRunning != oldValue { needsDisplay = true } } }
+
+    var onClick: ((WidgetTileView) -> Void)?
+    /// A right click (the Dock shows the app's menu on an app tile).
+    var onRightClick: ((NSEvent, NSView) -> Void)?
+    /// The tile left its window (the Dock rebuilt its row).
+    var onRemoved: ((WidgetTileView) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { onRemoved?(self) }
+    }
+
+    static let height: CGFloat = 46
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
+
+    init(widgetId: String, appBundleId: String?) {
+        self.widgetId = widgetId
+        self.appBundleId = appBundleId
+        super.init(frame: NSRect(x: 0, y: 0, width: 96, height: Self.height))
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { false }
+    override var intrinsicContentSize: NSSize { NSSize(width: preferredWidth, height: Self.height) }
+
+    static let labelFont = Theme.mono(8.5)
+    static let valueFont = Theme.mono(11)
+
+    /// The width of the tile for its content.
+    var preferredWidth: CGFloat {
+        switch content {
+        case .text(let label, let value, _):
+            return textWidth(label: label, value: value)
+        case .message(let label, let value, _):
+            return textWidth(label: label, value: value)
+        case .metrics(let cells):
+            return CGFloat(cells.count) * 28 + CGFloat(max(0, cells.count - 1)) * 4 + 16
+        case .icon:
+            return 46
+        }
+    }
+
+    private func textWidth(label: String, value: String) -> CGFloat {
+        let l = PanelDrawing.width(labelText(label), Self.labelFont) * 1.08   // letter spacing
+        let v = PanelDrawing.width(value, Self.valueFont)
+        return min(160, max(80, ceil(max(l, v)) + 18))
+    }
+
+    private func labelText(_ label: String) -> String {
+        let base = label.uppercased()
+        return staleAge.map { "\(base) · \($0)" } ?? base
+    }
+
+    // MARK: Draw
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
+        Theme.surface.setFill(); path.fill()
+        path.lineWidth = isOpen ? 2 : 1
+        (isOpen || hovering ? Theme.amber : Theme.border).setStroke()
+        path.stroke()
+
+        switch content {
+        case .text(let label, let value, let level):
+            drawText(label: label, value: value, valueColor: PanelDrawing.color(level))
+        case .message(let label, let value, let isError):
+            drawText(label: label, value: value, valueColor: isError ? Theme.down : Theme.faint)
+        case .metrics(let cells):
+            drawMetrics(cells)
+        case .icon(let glyph, let label, let level):
+            drawIcon(glyph: glyph, label: label, color: PanelDrawing.color(level))
+        }
+
+        if isAppRunning {
+            Theme.muted.setFill()
+            NSBezierPath(ovalIn: NSRect(x: bounds.midX - 2, y: 1, width: 4, height: 4)).fill()
+        }
+    }
+
+    private func drawText(label: String, value: String, valueColor: NSColor) {
+        let w = bounds.width - 16
+        let labelAttr = NSMutableAttributedString(string: PanelDrawing.truncate(label.uppercased(), w, Self.labelFont),
+                                                  attributes: [.font: Self.labelFont, .foregroundColor: Theme.faint, .kern: 0.7])
+        if let age = staleAge {
+            labelAttr.append(NSAttributedString(string: " · \(age)", attributes: [.font: Self.labelFont, .foregroundColor: Theme.warn, .kern: 0.7]))
+        }
+        labelAttr.draw(at: NSPoint(x: 8, y: bounds.midY + 2))
+        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, valueColor)
+    }
+
+    private func drawMetrics(_ cells: [WidgetMetric]) {
+        var x: CGFloat = 8
+        let y = bounds.midY - 14
+        for cell in cells {
+            let r = NSRect(x: x, y: y, width: 28, height: 28)
+            let (fill, ink, border) = Self.metricColors(cell.level)
+            fill.setFill(); NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7).fill()
+            let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7); b.lineWidth = 1
+            border.setStroke(); b.stroke()
+            let font = Theme.mono(9, .semibold)
+            let text = PanelDrawing.truncate(cell.value, 26, font)
+            let a = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink])
+            let s = a.size()
+            a.draw(at: NSPoint(x: r.midX - s.width / 2, y: r.midY - s.height / 2))
+            x += 32
+        }
+        toolTip = cells.map { "\($0.label ?? ""): \($0.value)" }.joined(separator: "\n")
+    }
+
+    /// The mock's colors for metric cells: blue, amber and red tints.
+    static func metricColors(_ level: WidgetLevel?) -> (NSColor, NSColor, NSColor) {
+        switch level {
+        case .ok?: return (NSColor(hex: 0x4d9fff, alpha: 0x22 / 255), Theme.blue, NSColor(hex: 0x4d9fff, alpha: 0x66 / 255))
+        case .warn?: return (NSColor(hex: 0xe6b72e, alpha: 0x2a / 255), NSColor(hex: 0xe6b72e), NSColor(hex: 0xe6b72e, alpha: 0x88 / 255))
+        case .bad?: return (NSColor(hex: 0xd24b3b, alpha: 0x30 / 255), NSColor(hex: 0xff7b6e), NSColor(hex: 0xd24b3b))
+        case nil: return (Theme.surface2, Theme.ink, Theme.border2)
+        }
+    }
+
+    private func drawIcon(glyph: String, label: String, color: NSColor) {
+        let size: CGFloat = 17
+        if let image = NSImage(systemSymbolName: glyph, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: size - 2, weight: .regular)) {
+            let tinted = image.tinted(color)
+            let s = tinted.size
+            tinted.draw(in: NSRect(x: bounds.midX - s.width / 2, y: bounds.midY - 2, width: s.width, height: s.height))
+        } else {
+            let font = NSFont.systemFont(ofSize: size)
+            let a = NSAttributedString(string: String(glyph.prefix(4)), attributes: [.font: font, .foregroundColor: color])
+            let s = a.size()
+            a.draw(at: NSPoint(x: bounds.midX - s.width / 2, y: bounds.midY - 3))
+        }
+        let font = Theme.mono(7)
+        let text = PanelDrawing.truncate(label, bounds.width - 4, font)
+        let a = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.faint, .kern: 0.3])
+        a.draw(at: NSPoint(x: bounds.midX - a.size().width / 2, y: 5))
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = trackingArea { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways], owner: self, userInfo: nil)
+        addTrackingArea(t)
+        trackingArea = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true; NSCursor.arrow.set() }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?(self) }
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick { onRightClick(event, self) } else { super.rightMouseDown(with: event) }
+    }
+}
+
+extension NSImage {
+    /// A copy drawn in one color (for SF Symbols in a tile).
+    func tinted(_ color: NSColor) -> NSImage {
+        let image = NSImage(size: size)
+        image.lockFocus()
+        draw(in: NSRect(origin: .zero, size: size))
+        color.set()
+        NSRect(origin: .zero, size: size).fill(using: .sourceAtop)
+        image.unlockFocus()
+        return image
+    }
+}

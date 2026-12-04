@@ -1,0 +1,181 @@
+# FreeDesk widget format (`freedesk.widget/1`)
+
+Any local program (a "producer") can feed a FreeDesk widget by writing one
+JSON file. FreeDesk shows the file's tile in the Dock and its panel above the
+tile or as a page of the notch. FreeDesk never runs code from a widget file:
+a button in a file can only name an action that `config.json` defines.
+
+Synthetic examples of every kind are in `docs/examples/*.widget.example.json`.
+
+## Where the files are
+
+| File | Written by | Read by |
+|---|---|---|
+| `~/Library/Application Support/FreeDesk/widgets/<id>.widget.json` | the producer | FreeDesk |
+| `~/Library/Application Support/FreeDesk/widgets/<id>.actions.jsonl` (outbox) | FreeDesk | the producer |
+| `~/Library/Application Support/FreeDesk/widget-dismissals.json` | FreeDesk | FreeDesk |
+
+A widget exists only when `config.json` lists it in `widgets.custom`:
+
+```json
+{ "id": "tasks", "file": "tasks.widget.json", "surfaces": ["dock"], "dismissUntilChanged": true }
+```
+
+`surfaces`: `dock` (a tile in the Dock row, with a panel above it) and
+`notch` (a notch page; list its id in `notch.pages` to show it). A workspace
+shows a Dock tile when its `widgets` list names the id.
+
+Write the file to a temporary file in the same folder and rename it over the
+widget file. FreeDesk watches the file and shows each new version at once.
+When the file is removed, the notch page disappears and the tile says "no
+data".
+
+## The document
+
+```json
+{
+  "format": "freedesk.widget/1",
+  "id": "tasks",
+  "title": "Tasks",
+  "asOf": "2026-12-03T21:00:00-03:00",
+  "staleAfter": 300,
+  "tile": { "kind": "text", "label": "Tasks", "value": "3 open · 1 urgent", "level": "warn" },
+  "panel": { "kind": "list", "groups": [] }
+}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. |
+| `id` | yes | Must be the `id` of the `widgets.custom` entry. |
+| `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
+| `asOf` | no | ISO 8601 time of the data. |
+| `staleAfter` | no | Seconds. When `asOf` is older than this, the tile shows the age in amber and the panel header says "data … old". |
+| `tile` | no | What the Dock tile shows. |
+| `panel` | no | What the panel shows. |
+
+Levels (`level`): `ok` (blue), `warn` (amber), `bad` (red). No level: the
+normal text color.
+
+### Tiles
+
+| `kind` | Keys |
+|---|---|
+| `text` | `label` (small, in capitals), `value` (one line), `level` |
+| `metrics` | `cells`: 1 to 3 of `{ "label", "value", "level" }`; the value is shown in a small square, the labels in the tool tip |
+| `icon` | `glyph` (an SF Symbols name, or up to 4 characters), `label`, `level` |
+
+### Panels
+
+**`list`**: `header` (text at the right of the panel header), `empty` (text
+when nothing is listed), `note` (text below the list), and `groups`: each
+`{ "title", "items": [...] }`. An item:
+
+| Key | Meaning |
+|---|---|
+| `id` | Required; unique in the file. |
+| `title` | Required. |
+| `meta` | A second, smaller line. |
+| `version` | Passed to actions as `{itemVersion}` (for example the version an edit must match). |
+| `changedAt` | ISO 8601; used by "dismiss until changed". |
+| `badge` | `{ "text", "level" }` |
+| `open` | `{ "url" }`: a click on the row opens it. `file:`, `javascript:` and `data:` URLs are not opened. |
+| `actions` | Up to 4 buttons: `{ "id", "label", "dismiss" }`. |
+
+**`ranked-list`**: items in the producer's order, with up and down votes.
+`header` (default: the item count and the time of `asOf`), `brief` (a text
+above the list), `caption` (a small title above the list), `reasons` (the
+chips offered after a down vote: `{ "key", "label", "freeText" }`; a reason
+with `freeText` asks for a note), and `items`: `id`, `title`, `source`,
+`open: { "url" }`, `publishedAt`, `why` (why the item ranked here), `vote`
+(1, -1, 0), `voteReason`, `voteNote`, `opened`.
+
+**`summary`**: `value` (required), `number` (`{ "currency": "EUR",
+"locale": "de-DE", "fractionDigits": 0 }`), `delta` (`{ "abs", "pct" }`),
+`lines` (`[{ "label", "value" }]`, shown as "label · value"), `series`
+(numbers for the line chart, oldest first), `movers` (`[{ "name",
+"deltaAbs", "deltaPct" }]`, the first three are shown), `header`.
+
+**`forecast`**: `current` (required: `temperature`, `condition`, optional
+`feelsLike`, `label`), `high`, `low`, `unit` (`C` or `F`), `hourly`
+(`[{ "label", "temperature", "condition" }]`, the first five are shown),
+`header` (usually the place). Conditions: `clear`, `mostly-clear`,
+`partly-cloudy`, `cloudy`, `fog`, `drizzle`, `rain`, `showers`, `snow`,
+`thunderstorm`.
+
+## Errors, warnings and limits
+
+FreeDesk does not show a file with an error: a syntax error, a missing or
+unknown major `format`, a missing `id` or `title`, an `id` that is not the
+configured id, or a `tile`/`panel` without its required values. The tile
+then says "file error" (the tool tip and the panel show the message and the
+line), and FreeDesk's log has the same text.
+
+Everything else is a warning and the rest of the file is shown: unknown keys
+and kinds (from a newer minor version), an item without `id` or `title` (left
+out), a wrong type in an optional key (ignored).
+
+Limits: a file over 1 MiB is not read. Over the other limits FreeDesk keeps
+the first values and logs a warning: 500 items, 50 groups, 1,000 characters
+per text (4,000 for `brief` and `note`), 1,000 `series` values (the latest are
+kept), 20 movers, 48 hours, 12 reasons, 4 actions per item.
+
+## Buttons and actions
+
+A button's `id` is one of:
+
+- an id from the `actions` section of `config.json`. FreeDesk runs that
+  command (a program and its arguments, never a shell) with `{itemId}` and
+  `{itemVersion}` replaced. Each placeholder stays inside its argument, so an
+  item id cannot add arguments. The program is looked up in `PATH`,
+  `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. The command has
+  30 seconds; a failure (exit status not 0) shows the first line of its error
+  output on the item for 8 seconds. An id that `config.json` does not define
+  shows a disabled button.
+- `outbox`: FreeDesk appends an `action` record to the outbox.
+- `dismiss`: FreeDesk hides the item until it changes.
+
+With `"dismiss": true` on any button, FreeDesk also hides the item before the
+action runs. Dismissing works only for widgets with `dismissUntilChanged` in
+`config.json`.
+
+### Dismiss until changed
+
+FreeDesk records `{ item id: time of the dismissal }` per widget. The item
+stays hidden while its `changedAt` is not later than the dismissal; when the
+producer writes a later `changedAt`, the item shows again. An item without
+`changedAt` stays hidden while it is listed. A dismissal is forgotten when
+its item changed, or 30 days after the item left the file.
+
+## The outbox
+
+`<id>.actions.jsonl` has one JSON object per line. FreeDesk is its only
+writer. Records:
+
+```json
+{"at":"2026-12-04T09:12:03.120-03:00","itemId":"42","itemVersion":"7","actionId":"outbox","label":"Snooze","recordId":"…","type":"action","widget":"tasks"}
+{"at":"2026-12-04T09:13:44.001-03:00","itemId":"n3","recordId":"…","type":"vote","vote":-1,"reason":"other","note":"…","widget":"news"}
+{"at":"2026-12-04T09:14:10.530-03:00","itemId":"n3","recordId":"…","type":"open","url":"https://example.com/3","widget":"news"}
+```
+
+`vote` is 1, -1, or 0 (the vote was cleared); a reason is recorded as a new
+record for the same item. A ranked list shows a recorded vote until the
+producer writes a document with a later `asOf`.
+
+FreeDesk removes records older than 14 days by rewriting the file. A
+producer must therefore remember the `recordId`s (or the last `at`) it has
+handled, not a byte position.
+
+## Example producer
+
+`producers/weather/` is a complete producer: it reads Open-Meteo and writes
+the `forecast` widget every 20 minutes through a launchd job. Its location is
+in `~/Library/Application Support/FreeDesk/weather-config.json`; run
+`producers/weather/install.sh` to build and start it.
+
+## Checking tiles without the Dock
+
+`FREEDESK_WIDGET_STRIP=1` shows every `dock` widget as a row of tiles at the
+bottom of the main display, with their panels.
+`FREEDESK_WIDGET_STRIP_APPS=com.spotify.client=music` adds an app tile (one
+click opens the panel, a double click brings the app forward).

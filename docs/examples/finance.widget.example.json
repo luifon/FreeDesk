@@ -1,0 +1,21 @@
+{
+  "format": "freedesk.widget/1",
+  "id": "finance",
+  "title": "Net worth",
+  "asOf": "2026-12-04T06:00:00-03:00",
+  "staleAfter": 172800,
+  "tile": { "kind": "text", "label": "Net worth", "value": "+0.26%", "level": "ok" },
+  "panel": {
+    "kind": "summary",
+    "number": { "currency": "EUR", "locale": "en-IE", "fractionDigits": 0 },
+    "value": 123456,
+    "delta": { "abs": 321, "pct": 0.26 },
+    "lines": [{ "label": "Liquid", "value": 45678 }],
+    "series": [118000, 119200, 118800, 120500, 121000, 120200, 122100, 123456],
+    "movers": [
+      { "name": "ACME", "deltaAbs": 120, "deltaPct": 1.8 },
+      { "name": "EXMPL", "deltaAbs": -80, "deltaPct": -0.9 },
+      { "name": "WIDGT", "deltaAbs": 60, "deltaPct": 0.4 }
+    ]
+  }
+}

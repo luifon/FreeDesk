@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "workspaces": [
     {
       "id": "work",
@@ -82,6 +82,8 @@
     "focus": { "focus": 25, "short": 5, "long": 15, "longEvery": 4 },
     "custom": [
       { "id": "news", "file": "news.widget.json", "surfaces": ["notch"] },
+      { "id": "weather", "file": "weather.widget.json", "surfaces": ["notch"] },
+      { "id": "finance", "file": "finance.widget.json", "surfaces": ["notch"] },
       {
         "id": "tasks",
         "file": "tasks.widget.json",

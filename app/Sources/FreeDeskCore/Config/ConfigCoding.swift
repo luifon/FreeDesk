@@ -31,7 +31,15 @@ extension FreeDeskConfig {
             c.quickActions = items.compactMap { QuickAction.read($1, path: $0, sink: sink) }
         }
         if let o = r.object("dictation") { c.dictation = DictationSettings.read(o) }
-        if let o = r.object("notch") { c.notch = NotchSettings(pages: o.stringList("pages", default: NotchSettings.knownPages)); o.finish() }
+        if let o = r.object("notch") {
+            c.notch = NotchSettings(pages: o.stringList("pages", default: NotchSettings().pages))
+            o.finish()
+        } else {
+            // Without a notch section: the default pages that this file's
+            // widgets can show.
+            let available = NotchSettings.availablePages(c.widgets)
+            c.notch.pages = d.notch.pages.filter(available.contains)
+        }
         r.finish()
         return c
     }

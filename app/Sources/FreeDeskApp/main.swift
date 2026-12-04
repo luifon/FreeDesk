@@ -19,20 +19,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var acknowledged: Set<String> = []
     private var flashTimer: Timer?
 
-    private let finance = FinanceSource()
-    private var financeSummary: FinanceSummary?
-    private let weather = WeatherSource()
-    private var weatherSummary: WeatherSummary?
-    private let newsSource = NewsSource()
-    private var newsSummary: NewsSummary?
-    private var newsVotes: [String: NewsVote] = [:]
-    private var newsOpens: Set<String> = []
-    private let feedback = FeedbackEditor()
+    /// File-fed widgets (news, weather, finance and every `widgets.custom`
+    /// entry) and the Dock tiles and panels that show them.
+    private var widgetLibrary: WidgetLibrary!
+    private var widgetHost: WidgetHost!
+    private var widgetStrip: WidgetStripWindow?
+    private var widgetSubscription: AnyCancellable?
+    /// One binder per notch page that shows a widget, by widget id.
+    private var notchBinders: [String: WidgetPanelBinder] = [:]
     /// True while the free-text reason editor is up. The panel must not collapse
     /// out from under a reader who is typing into it.
     private var feedbackEditorOpen = false
-    private var weatherTimer: Timer?
-    private var externalTimer: Timer?
     private var mockMode = false
 
     private let expandedWidth: CGFloat = 470
@@ -44,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: SettingsWindowController!
     private var configSubscription: AnyCancellable?
     /// Notch pages from the configuration, in order.
-    private var notchPages: [String] = NotchSettings.knownPages
+    private var notchPages: [String] = NotchSettings().pages
     /// A feature that reads the calendar is turned on (`usesCalendar`).
     private var calendarInUse = false
     /// Calendar access was requested and its observers are set up (once).
@@ -78,27 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         container.onHoverChange = { [weak self] hovering in self?.hoverChanged(hovering) }
         container.onRightClick = { [weak self] event in self?.showNotchMenu(event) }
         carousel.onCardClick = { [weak self] id in self?.acknowledge(id) }
-        carousel.onNewsVote = { [weak self] id, direction in self?.voteNews(id, direction) }
-        carousel.onNewsReason = { [weak self] id, key in self?.pickReason(id, key) }
-        carousel.onNewsReasonEdit = { [weak self] id in self?.enterReasonMode(id) }
-        carousel.onNewsReasonDismiss = { [weak self] in self?.endReasonMode(save: false) }
-        carousel.onNewsOpen = { [weak self] id, url in self?.openNews(id, url) }
-        carousel.onScrollActivity = { [weak self] active in self?.scrollActivityChanged(active) }
         carousel.onPageChange = { [weak self] in
             guard let self else { return }
-            self.endReasonMode(save: false)
+            self.endReasonMode()
             self.resizeToCurrentPage()
         }
-        feedback.onSave = { [weak self] id, note in self?.saveReasonNote(id, note) }
-        feedback.onCancel = { [weak self] _ in self?.feedbackClosed() }
 
         panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: bandHeight))
         panel.contentView = container
         panel.acceptsMouseMovedEvents = true
         panel.orderFrontRegardless()
-
-        newsVotes = NewsSource.overlay()   // the outboxes are the record of what the reader did
-        newsOpens = NewsSource.openedIDs()
 
         space = CGSSpace(level: 2_147_483_647)
         space.windows = [panel]
@@ -118,19 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ]
             meetingCount = mock.count
             lastCards = mock
-            financeSummary = FinanceSummary(asOf: nil, since: "2026-09-09", netWorth: 1_234_567,
-                liquidNetWorth: 456_789, deltaAbs: 3210, deltaPct: 0.26, movers: [
-                    .init(name: "PETR4", deltaAbs: 1200, deltaPct: 1.8),
-                    .init(name: "BTC", deltaAbs: -800, deltaPct: -0.9),
-                    .init(name: "IVVB11", deltaAbs: 600, deltaPct: 0.4),
-                ], series: [1_180_000, 1_192_000, 1_188_000, 1_205_000, 1_210_000, 1_202_000,
-                            1_221_000, 1_218_000, 1_229_000, 1_224_000, 1_231_000, 1_240_000,
-                            1_236_000, 1_247_000, 1_231_000, 1_234_567])
-            weatherSummary = WeatherSummary(tempC: 24.6, feelsC: 25.9, code: 3, maxC: 29.6, minC: 17.8, place: "São Paulo",
-                hourly: [.init(label: "15h", tempC: 26, code: 1), .init(label: "17h", tempC: 24, code: 2),
-                         .init(label: "19h", tempC: 21, code: 3), .init(label: "21h", tempC: 19, code: 61),
-                         .init(label: "23h", tempC: 18, code: 3)])
-            newsSummary = Self.mockNews()
+            MainActor.assumeIsolated {
+                widgetLibrary.inject(MockWidgets.documents(), widgets: MockWidgets.widgets)
+                NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil)
+                showWidgetStripFromEnvironment()
+            }
             rebuildPages()
             bandView.apply(BandState(left: "Daily RJ", right: "in 3m", urgency: .now))
             lastCards = mock
@@ -154,21 +132,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         updateCalendarUse()
 
-        refreshExternal()
-        externalTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.refreshExternal()
+        MainActor.assumeIsolated {
+            showWidgetStripFromEnvironment()
         }
-        refreshWeather()
-        weatherTimer = Timer.scheduledTimer(withTimeInterval: 1200, repeats: true) { [weak self] _ in
-            self?.refreshWeather()
-        }
+        rebuildPages()
 
         log("FreeDesk up")
     }
 
     /// Copies FreeDesk's own files from the folder of the earlier app name.
-    /// A failure is logged and the app still starts: the weather page then
-    /// uses its default location, as it does with no config file.
+    /// A failure is logged and the app still starts.
     private func migrateSupportFolder() {
         do {
             let outcome = try SupportFolderMigration.run(paths: .standard)
@@ -198,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DockRuntime.shared.start(appConfig: appConfig) { [weak self] tab in self?.settings.show(tab: tab) }
         notchPages = appConfig.active.notch.pages
         calendarInUse = appConfig.active.usesCalendar
+        startWidgets()
         configSubscription = appConfig.$config
             .map { ($0.active.notch.pages, $0.active.usesCalendar) }
             .removeDuplicates { $0 == $1 }
@@ -210,6 +184,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updateCalendarUse()
                 self.rebuildPages()
             }
+    }
+
+    /// Creates the widget library and host. The library follows
+    /// `widgets.custom` and `actions` in the configuration; the notch pages
+    /// follow every widget change.
+    @MainActor private func startWidgets() {
+        widgetLibrary = WidgetLibrary()
+        widgetHost = WidgetHost(library: widgetLibrary)
+        if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] != "1" {
+            widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
+        }
+        widgetHost.attachToDock()
+        widgetSubscription = widgetLibrary.changes
+            .sink { [weak self] id in
+                MainActor.assumeIsolated { self?.widgetChanged(id) }
+            }
+        appConfig.$config
+            .map { ($0.active.widgets.custom, $0.active.actions) }
+            .removeDuplicates { $0 == $1 }
+            .dropFirst()
+            .sink { [weak self] custom, actions in
+                MainActor.assumeIsolated {
+                    guard let self, !self.mockMode, self.carousel != nil else { return }
+                    self.widgetLibrary.configure(widgets: custom, actions: actions)
+                    self.rebuildPages()
+                    NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil)
+                }
+            }
+            .store(in: &widgetConfigSubscriptions)
+    }
+
+    private var widgetConfigSubscriptions = Set<AnyCancellable>()
+
+    /// A widget's file, records or item status changed: update its notch page.
+    @MainActor private func widgetChanged(_ id: String) {
+        guard carousel != nil, notchPages.contains(id) else { return }
+        let hadPage = carousel.pages.contains { $0.name == id }
+        let hasData = widgetLibrary.states[id].map { $0 != .missing } ?? false
+        if hadPage != hasData {
+            rebuildPages()
+            return
+        }
+        notchBinders[id]?.refresh()
+        carousel.needsDisplay = true
+        resizeToCurrentPage()
+    }
+
+    /// `FREEDESK_WIDGET_STRIP=1` shows the Dock widget tiles in a row at the
+    /// bottom of the main display (`WidgetStripWindow`).
+    @MainActor private func showWidgetStripFromEnvironment() {
+        let env = ProcessInfo.processInfo.environment
+        guard env["FREEDESK_WIDGET_STRIP"] == "1" else { return }
+        var entries: [(widgetId: String, appBundleId: String?)] = widgetLibrary.widgets
+            .filter { $0.surfaces.contains(.dock) }.map { ($0.id, nil) }
+        entries += WidgetStripWindow.appEntries(env["FREEDESK_WIDGET_STRIP_APPS"])
+        let strip = WidgetStripWindow(host: widgetHost, library: widgetLibrary, entries: entries)
+        strip.orderFrontRegardless()
+        widgetStrip = strip
     }
 
     /// `FREEDESK_OPEN_SETTINGS=1` (or a tab name such as `dock`) opens Settings
@@ -304,14 +336,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for name in notchPages {
             switch name {
             case "meetings": pages.append(.meetings(lastCards))
-            case "news":
-                if let n = newsSummary {
-                    pages.append(.news(n, votes: NewsSource.effectiveVotes(n, overlay: newsVotes),
-                                       opened: NewsSource.effectiveOpens(n, opens: newsOpens)))
-                }
-            case "weather": if let w = weatherSummary { pages.append(.weather(w)) }
-            case "finance": if let f = financeSummary { pages.append(.finance(f)) }
-            default: break
+            default:
+                // A widget page: shown once its file exists (a missing file
+                // leaves the page out; an unusable file shows its error).
+                let state = MainActor.assumeIsolated { widgetLibrary.states[name] }
+                guard let state, state != .missing else { break }
+                pages.append(.widget(notchBinder(name)))
             }
         }
         // The panel needs at least one page. Only selected pages are shown:
@@ -326,77 +356,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resizeToCurrentPage()   // a page can change height between refreshes
     }
 
-    private func refreshExternal() {
-        guard !mockMode else { return }
-        financeSummary = finance.load()
-        newsSummary = newsSource.load()
-        rebuildPages()
-    }
-
-    /// Toggle semantics: voting the same way twice clears the vote. The outbox
-    /// records every click, including the clearing one.
-    ///
-    /// A fresh downvote opens the reason strip on that row — and only a fresh
-    /// one: clearing a downvote, or upvoting, never asks why.
-    private func voteNews(_ id: String, _ direction: Int) {
-        guard let s = newsSummary else { return }
-        endReasonMode(save: false)
-        let current = NewsSource.effectiveVotes(s, overlay: newsVotes)[id]?.vote ?? 0
-        let next = current == direction ? 0 : direction
-        newsVotes[id] = NewsSource.vote(itemId: id, vote: next)
-        rebuildPages()
-        if next == -1 { carousel.reasonRowID = id }
-    }
-
-    /// A reason chip was picked. Every key but `other` is recorded straight away;
-    /// `other` needs the free-text editor first.
-    private func pickReason(_ id: String, _ key: String) {
-        carousel.reasonRowID = nil
-        guard key != VoteReason.other.rawValue else {
-            feedbackEditorOpen = true
-            closeWork?.cancel()
-            feedback.open(itemId: id, below: panel.frame)
-            return
+    /// The binder of a widget notch page, created once per widget id.
+    private func notchBinder(_ id: String) -> WidgetPanelBinder {
+        if let b = notchBinders[id] { return b }
+        return MainActor.assumeIsolated {
+            let b = WidgetPanelBinder(widgetId: id, surface: .notch, library: widgetLibrary)
+            b.onViewReplaced = { [weak self] in self?.carousel.installContent(); self?.resizeToCurrentPage() }
+            b.onOpenedURL = { [weak self] in self?.setExpanded(false) }
+            b.onFreeTextEditing = { [weak self] editing in self?.freeTextEditing(editing) }
+            b.onScrollActivity = { [weak self] active in self?.scrollActivityChanged(active) }
+            b.surfaceFrame = { [weak self] in self?.panel.frame ?? .zero }
+            notchBinders[id] = b
+            return b
         }
-        newsVotes[id] = NewsSource.vote(itemId: id, vote: -1, reason: key)
-        rebuildPages()
     }
 
-    private func saveReasonNote(_ id: String, _ note: String) {
-        newsVotes[id] = NewsSource.vote(itemId: id, vote: -1,
-                                        reason: VoteReason.other.rawValue, note: note)
-        rebuildPages()
-        feedbackClosed()
+    /// While the free-text editor is open the panel must not collapse; when
+    /// it closes, a pointer already outside collapses the panel.
+    private func freeTextEditing(_ editing: Bool) {
+        feedbackEditorOpen = editing
+        if editing { closeWork?.cancel() }
+        else if !container.isMouseInside { scheduleCollapse() }
     }
 
-    /// The editor is gone: the panel is free to collapse on pointer-exit again.
-    private func feedbackClosed() {
-        feedbackEditorOpen = false
-        if !container.isMouseInside { scheduleCollapse() }
-    }
-
-    private func enterReasonMode(_ id: String) {
-        endReasonMode(save: false)
-        carousel.reasonRowID = id
-    }
-
-    /// Leave reason mode without recording anything, and drop the free-text
-    /// editor with it. The vote itself always stands — a reason is optional.
-    private func endReasonMode(save: Bool) {
-        carousel.reasonRowID = nil
-        if feedback.isOpen { feedback.close(save: save) }
-    }
-
-    /// Open a headline and record it, so the ranker learns what actually got
-    /// read. Only a successful open counts.
-    private func openNews(_ id: String, _ url: URL) {
-        endReasonMode(save: false)
-        if NSWorkspace.shared.open(url) {
-            NewsSource.recordOpen(itemId: id, url: url)
-            newsOpens.insert(id)
-            rebuildPages()
-        }
-        setExpanded(false)
+    /// Leaves reason mode on every widget page without recording anything.
+    private func endReasonMode() {
+        MainActor.assumeIsolated { for b in notchBinders.values { b.endReasonMode() } }
     }
 
     /// Hold the pointer-exit collapse while a scroll gesture or its momentum is
@@ -409,78 +394,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             collapsePending = false
             scheduleCollapse()
         }
-    }
-
-    private func refreshWeather() {
-        guard !mockMode else { return }
-        weather.fetch { [weak self] summary in
-            guard let self, let summary else { return }
-            self.weatherSummary = summary
-            self.rebuildPages()
-        }
-    }
-
-    // MARK: mock news
-
-    /// A plausible ranked set for `FREEDESK_MOCK=1`: varied sources and ages, one
-    /// title long enough to wrap, a couple already voted (one with a reason key,
-    /// one with free text), and a couple already read.
-    ///
-    /// SYNTHETIC ONLY (public repo). The `reason`/`voteNote`/`brief` strings must
-    /// stay generic — never encode a real interest, habit, or datable event.
-    private static func mockNews() -> NewsSummary {
-        func at(_ hoursAgo: Double) -> String { ISODate.string(Date().addingTimeInterval(-hoursAgo * 3600)) }
-        typealias I = NewsSummary.Item
-        let items: [I] = [
-            I(id: "n1", title: "Swift 6.2 ships typed throws for the standard library",
-              source: "Swift Forums", url: "https://forums.swift.org/", publishedAt: at(2.1),
-              score: 0.94, reason: "matches a language you follow", event: "swift-6.2", vote: 1),
-            I(id: "n2", title: "Apple opens the notch area to third-party widgets in the next macOS point release, with a new entitlement",
-              source: "Ars Technica", url: "https://arstechnica.com/", publishedAt: at(4.6),
-              score: 0.91, reason: "directly relevant to this project", event: "macos-widgets", vote: 0),
-            I(id: "n3", title: "Postgres 18 beta lands asynchronous I/O",
-              source: "LWN", url: "https://lwn.net/", publishedAt: at(7.0),
-              score: 0.88, reason: "a database you use", event: nil, vote: 0, opened: true),
-            I(id: "n4", title: "Rust 1.90 stabilises async closures",
-              source: "Hacker News", url: "https://news.ycombinator.com/", publishedAt: at(9.5),
-              score: 0.86, reason: "a language you follow", event: "rust-1.90", vote: -1,
-              voteReason: "dup"),
-            // Downvoted before reasons existed — no key, so the row offers `why?`.
-            I(id: "n5", title: "A field guide to debugging CoreGraphics window levels",
-              source: "Hacker News", url: "https://news.ycombinator.com/", publishedAt: at(13.0),
-              score: 0.83, reason: "same private API this widget uses", event: nil, vote: -1),
-            I(id: "n6", title: "Central bank holds rates, signals one cut before year end",
-              source: "Reuters", url: "https://www.reuters.com/", publishedAt: at(18.0),
-              score: 0.79, reason: "macro news you track", event: "rates", vote: -1,
-              voteReason: "other", voteNote: "not what I wanted"),
-            I(id: "n7", title: "Wayland finally gets colour management",
-              source: "Phoronix", url: "https://www.phoronix.com/", publishedAt: at(23.0),
-              score: 0.74, reason: "a topic you follow", event: nil, vote: 0, opened: true),
-            I(id: "n8", title: "GitHub Actions adds native ARM runners for open-source repos",
-              source: "GitHub", url: "https://github.blog/", publishedAt: at(30.0),
-              score: 0.71, reason: "relevant to CI", event: "ci", vote: 0),
-            I(id: "n9", title: "The Verge reviews the new mini PCs for home servers",
-              source: "The Verge", url: "https://www.theverge.com/", publishedAt: at(38.0),
-              score: 0.68, reason: "hardware you follow", event: nil, vote: 0),
-            I(id: "n10", title: "SQLite adds a JSONB storage format",
-              source: "Hacker News", url: "https://news.ycombinator.com/", publishedAt: at(46.0),
-              score: 0.64, reason: "a database you use", event: nil, vote: 0),
-            I(id: "n11", title: "Study finds sleep regularity beats duration for cardiovascular risk",
-              source: "Nature", url: "https://www.nature.com/", publishedAt: at(55.0),
-              score: 0.60, reason: "a health topic", event: nil, vote: 0),
-            I(id: "n12", title: "Vercel drops per-seat pricing for hobby projects",
-              source: "TechCrunch", url: "https://techcrunch.com/", publishedAt: at(69.0),
-              score: 0.57, reason: "a platform you use", event: nil, vote: 0),
-            I(id: "n13", title: "A minimal terminal multiplexer in 900 lines of C",
-              source: "Hacker News", url: "https://news.ycombinator.com/", publishedAt: at(80.0),
-              score: 0.53, reason: "weekend-read shape", event: nil, vote: 0),
-        ]
-        return NewsSummary(
-            asOf: ISODate.string(Date().addingTimeInterval(-1800)),
-            brief: "Quiet morning overall. The one thing worth your time is Apple's widget entitlement, "
-                 + "which would replace the private-API trick this widget relies on. "
-                 + "nothing else stood out.",
-            count: items.count, items: items)
     }
 
     // MARK: ≤5-minute flash
@@ -560,9 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pageHeight(_ page: PageContent) -> CGFloat {
         switch page {
         case .meetings(let cards): return CarouselPanelView.panelHeight(meetingCards: cards.count)
-        case .news(let n, _, _): return CarouselPanelView.newsHeight(n, width: expandedWidth)
-        case .weather: return CarouselPanelView.weatherHeight
-        case .finance(let f): return CarouselPanelView.financeHeight(f)
+        case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: expandedWidth)
         case .simple: return CarouselPanelView.panelHeight(meetingCards: 1)
         }
     }
@@ -602,8 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setExpanded(_ expanded: Bool, force: Bool = false) {
         guard expanded != isExpanded || force else { return }
-        if !expanded { endReasonMode(save: false) }
-        if expanded { refreshExternal() }       // pick up the latest summaries on open
+        if !expanded { endReasonMode() }
         isExpanded = expanded
         bandView.cornerRadius = expanded ? 0 : 11
 
