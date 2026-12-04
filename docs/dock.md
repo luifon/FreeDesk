@@ -154,11 +154,14 @@ wider, it scrolls sideways: a two-finger swipe in any direction or a mouse
 wheel moves it. A fade on an edge shows that items are hidden past it. The
 Dock posts `DockWidgetSlots.dockDidScroll` so panels can follow their tile.
 
-At rest the Dock never shows an item cut at an edge. When the scrolling
-stops (a trackpad gesture and its momentum end, or 0.25 seconds after the
-last mouse-wheel step) and after every change of the row, the scroll
-position moves to the nearest item boundary: the start of the row, its end,
-or 7 points before an item. An item that still crosses an edge is hidden
+At rest the Dock never shows an item cut at an edge. When no scroll event
+came for 0.25 seconds (never while fingers are on the trackpad) and after
+every change of the row, the scroll position moves to a rest position: the
+start of the row, its end, or 7 points before an item. After a scroll it
+moves on to the next rest position in the direction of travel, never back,
+so each wheel step or swipe that moves the row reaches at least the next
+item boundary and repeated single steps reach the last item. After a change
+of the row without a scroll it goes to the nearest rest position. An item that still crosses an edge is hidden
 until the next scroll; the fade stays on that edge
 (`DockScroll.restingOffset`, `DockScroll.cutItems`).
 

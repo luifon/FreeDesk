@@ -17,10 +17,12 @@ struct DockRowElement {
 /// a vertical swipe or a mouse wheel all move it (`DockScroll`). A fade
 /// shows on each edge past which items are hidden.
 ///
-/// At rest the Dock never shows an item cut at an edge: when the scrolling
-/// stops (and after every relayout) the offset snaps to the nearest item
-/// boundary (`DockScroll.restingOffset`) and an item that still crosses an
-/// edge is hidden until the next scroll (`DockScroll.cutItems`).
+/// At rest the Dock never shows an item cut at an edge. When no scroll
+/// event came for `restDelay` (fingers lifted, momentum ended), and after
+/// every relayout, the offset moves to the next item boundary in the
+/// direction of travel since the last rest (`DockScroll.restingOffset`),
+/// and an item that still crosses an edge is hidden until the next scroll
+/// (`DockScroll.cutItems`).
 final class DockBarView: NSView {
     let scrollView = DockScrollView()
     private let row = DockRowDocumentView()
@@ -33,10 +35,15 @@ final class DockBarView: NSView {
     var onPointerEnter: (() -> Void)?
     var onPointerExit: (() -> Void)?
     private var hoverArea: NSTrackingArea?
-    /// Fires when no scroll event came for `restDelay` (mouse wheels send no
-    /// end phase).
+    /// Fires when no scroll event came for `restDelay`.
     private var restTimer: Timer?
     private static let restDelay: TimeInterval = 0.25
+    /// The offset of the last rest; the direction of travel is measured
+    /// from it.
+    private var restOffset: CGFloat = 0
+    /// Scroll events came since the last rest; a relayout then does not
+    /// move the row.
+    private var isScrolling = false
     /// Items hidden because they cross an edge at rest.
     private var cutViews: [NSView] = []
 
@@ -143,6 +150,7 @@ final class DockBarView: NSView {
         let target = DockScroll.reveal(itemMinX: view.frame.minX, itemMaxX: view.frame.maxX, current: scrollOffset,
                                        viewWidth: scrollView.contentView.bounds.width, contentWidth: row.frame.width)
         if target != scrollOffset { scrollTo(target) }
+        restOffset = scrollOffset
         hideCutItems()
     }
 
@@ -152,34 +160,36 @@ final class DockBarView: NSView {
     }
 
     /// A scroll event arrived: show every item while the row moves, and
-    /// settle when the gesture (with its momentum) ends or, for a mouse
-    /// wheel, when no event came for `restDelay`.
+    /// settle when no scroll event came for `restDelay`. While fingers are
+    /// on the trackpad (`.mayBegin`, `.began`, `.changed`, `.stationary`)
+    /// no rest is scheduled; the lift (`.ended`), every momentum event and
+    /// every mouse-wheel step schedule it again.
     private func scrollEvent(_ event: NSEvent) {
         showCutItems()
+        isScrolling = true
         restTimer?.invalidate()
         restTimer = nil
-        let gestureEnded = event.momentumPhase == .ended || event.momentumPhase == .cancelled
-            || (event.momentumPhase == [] && (event.phase == .ended || event.phase == .cancelled))
-        if gestureEnded { settle(animated: true); return }
-        // Fingers on the trackpad (`.began`, `.changed`, `.stationary`) or a
-        // momentum in progress: the end phase settles. A mouse wheel has no
-        // phase: settle after the pause.
-        if event.phase == [] && event.momentumPhase == [] {
-            restTimer = Timer.scheduledTimer(withTimeInterval: Self.restDelay, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.settle(animated: true) }
-            }
+        let fingersDown: NSEvent.Phase = [.mayBegin, .began, .changed, .stationary]
+        if event.momentumPhase == [] && !event.phase.intersection(fingersDown).isEmpty { return }
+        restTimer = Timer.scheduledTimer(withTimeInterval: Self.restDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settle(animated: true) }
         }
     }
 
-    /// Snaps the offset to the nearest item boundary and hides an item that
-    /// still crosses an edge.
+    /// Moves the offset to the rest position (`DockScroll.restingOffset`)
+    /// and hides an item that still crosses an edge. A relayout during a
+    /// scroll does not settle; the rest timer does.
     private func settle(animated: Bool) {
+        if !animated && isScrolling { return }
         restTimer?.invalidate()
         restTimer = nil
+        isScrolling = false
         let viewWidth = scrollView.contentView.bounds.width
         guard viewWidth > 0 else { return }
-        let target = DockScroll.restingOffset(current: scrollOffset, itemMinXs: itemViews.map(\.frame.minX),
+        let target = DockScroll.restingOffset(current: scrollOffset, previous: restOffset,
+                                              itemMinXs: itemViews.map(\.frame.minX),
                                               contentWidth: row.frame.width, viewWidth: viewWidth)
+        restOffset = target
         if abs(target - scrollOffset) > 0.5 {
             if animated {
                 NSAnimationContext.runAnimationGroup({ context in

@@ -97,20 +97,37 @@ public enum DockScroll {
         return (offset > 2, offset < contentWidth - viewWidth - 2)
     }
 
-    /// The offset at rest: the nearest position where the left edge of the
-    /// visible area is at the start of the row, at its end, or one
-    /// `horizontalPadding` before the left edge of an item. `itemMinXs` are
-    /// the items' left edges inside the row (separators excluded).
-    public static func restingOffset(current: CGFloat, itemMinXs: [CGFloat], contentWidth: CGFloat,
-                                     viewWidth: CGFloat) -> CGFloat {
+    /// The offset at rest. The rest positions are the start of the row, its
+    /// end, and one `horizontalPadding` before the left edge of each item
+    /// (`itemMinXs`: the items' left edges inside the row, separators
+    /// excluded).
+    ///
+    /// `previous` is the offset of the last rest. After a scroll toward the
+    /// end (`current > previous`) the offset moves on to the first rest
+    /// position at or after `current`; after a scroll toward the start, to
+    /// the last one at or before it. So every scroll step that moves the row
+    /// reaches at least the next rest position, and the row's end is one of
+    /// them: repeated small steps reach every item. Without movement (a
+    /// relayout) the offset goes to the nearest rest position.
+    public static func restingOffset(current: CGFloat, previous: CGFloat, itemMinXs: [CGFloat],
+                                     contentWidth: CGFloat, viewWidth: CGFloat) -> CGFloat {
         let maxOffset = max(0, contentWidth - viewWidth)
         guard maxOffset > 0 else { return 0 }
         var candidates: [CGFloat] = [0, maxOffset]
+        // The first item's position (1 point: the border) is the row start.
         for x in itemMinXs {
             let c = x - DockMetrics.horizontalPadding
-            if c > 0, c < maxOffset { candidates.append(c) }
+            if c > DockMetrics.borderWidth + 0.5, c < maxOffset { candidates.append(c) }
         }
+        candidates.sort()
         let clamped = min(maxOffset, max(0, current))
+        let tolerance: CGFloat = 0.5
+        if clamped > previous + tolerance {
+            return candidates.first { $0 >= clamped - tolerance } ?? maxOffset
+        }
+        if clamped < previous - tolerance {
+            return candidates.last { $0 <= clamped + tolerance } ?? 0
+        }
         return candidates.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
     }
 

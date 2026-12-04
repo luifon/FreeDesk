@@ -350,18 +350,92 @@ struct DockLayoutTests {
         #expect(DockScroll.fadedEdges(offset: 0, contentWidth: 900, viewWidth: 900) == (false, false))
     }
 
-    @Test("At rest the offset snaps to the row ends or to just before an item")
-    func restingOffset() {
-        // Items start at 8, 59, 110, ...; the snap positions are 1, 52, 103, ...
+    @Test("Without movement the rest offset is the nearest row end or position before an item")
+    func restingOffsetNearest() {
+        // Items start at 8, 59, 110, ...; the rest positions are 0 (the
+        // first item's position is the row start), 52, 103, ... and the end.
         let xs: [CGFloat] = (0..<30).map { 8 + CGFloat($0) * 51 }
-        #expect(DockScroll.restingOffset(current: 0, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 0)
-        #expect(DockScroll.restingOffset(current: 30, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 52)
-        #expect(DockScroll.restingOffset(current: 20, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 1)
-        // The right end of the row is a snap position too.
-        #expect(DockScroll.restingOffset(current: 75, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 78)
-        #expect(DockScroll.restingOffset(current: 500, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 78)
+        func rest(_ x: CGFloat, width: CGFloat = 1574) -> CGFloat {
+            DockScroll.restingOffset(current: x, previous: x, itemMinXs: xs, contentWidth: width, viewWidth: 1496)
+        }
+        #expect(rest(0) == 0)
+        #expect(rest(30) == 52)
+        #expect(rest(20) == 0)
+        #expect(rest(75) == 78)
+        #expect(rest(500) == 78)
         // A row that fits rests at 0.
-        #expect(DockScroll.restingOffset(current: 12, itemMinXs: xs, contentWidth: 900, viewWidth: 1496) == 0)
+        #expect(rest(12, width: 900) == 0)
+    }
+
+    @Test("After a scroll the rest offset is the next position in the direction of travel")
+    func restingOffsetDirection() {
+        let xs: [CGFloat] = (0..<30).map { 8 + CGFloat($0) * 51 }
+        func rest(_ x: CGFloat, from previous: CGFloat) -> CGFloat {
+            DockScroll.restingOffset(current: x, previous: previous, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496)
+        }
+        // Toward the end: never back toward the start.
+        #expect(rest(12, from: 0) == 52)
+        #expect(rest(2, from: 0) == 52)
+        #expect(rest(64, from: 52) == 78)
+        // Toward the start: never back toward the end.
+        #expect(rest(66, from: 78) == 52)
+        #expect(rest(50, from: 52) == 0)
+        // A step that ends on a rest position stays there.
+        #expect(rest(52, from: 0) == 52)
+    }
+
+    /// Scrolls with repeated single wheel steps (one line, 12 points), each
+    /// followed by a rest, and returns the rest offsets.
+    private func wheelSteps(itemMinXs: [CGFloat], contentWidth: CGFloat, viewWidth: CGFloat,
+                            from start: CGFloat, lines: CGFloat, count: Int) -> [CGFloat] {
+        var offset = start
+        var rests: [CGFloat] = []
+        for _ in 0..<count {
+            let moved = DockScroll.offset(current: offset, contentWidth: contentWidth, viewWidth: viewWidth,
+                                          deltaX: 0, deltaY: lines, precise: false)
+            offset = DockScroll.restingOffset(current: moved, previous: offset, itemMinXs: itemMinXs,
+                                              contentWidth: contentWidth, viewWidth: viewWidth)
+            rests.append(offset)
+        }
+        return rests
+    }
+
+    @Test("Single wheel steps reach the last item of a row 40 points wider than the Dock, and come back")
+    func singleWheelStepsSmallOverflow() {
+        // The Work row of 2026-12-04: 40 points of overflow; the first rest
+        // position after the start is the row's end.
+        let items: [(minX: CGFloat, maxX: CGFloat)] = [(8, 54), (59, 105), (110, 156), (1400, 1460), (1465, 1527)]
+        let width: CGFloat = 1534, view: CGFloat = 1494
+        let forward = wheelSteps(itemMinXs: items.map(\.minX), contentWidth: width, viewWidth: view, from: 0, lines: -1, count: 1)
+        #expect(forward == [40])
+        #expect(DockScroll.cutItems(items, offset: 40, viewWidth: view).last == false)
+        let back = wheelSteps(itemMinXs: items.map(\.minX), contentWidth: width, viewWidth: view, from: 40, lines: 1, count: 1)
+        #expect(back == [0])
+        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: view).first == false)
+    }
+
+    @Test("Single wheel steps pass every rest position of a long row, to both ends")
+    func singleWheelStepsLongRow() {
+        let xs: [CGFloat] = (0..<40).map { 8 + CGFloat($0) * 51 }
+        let items = xs.map { (minX: $0, maxX: $0 + 46) }
+        let width: CGFloat = 8 + 40 * 51 + 2, view: CGFloat = 1494
+        let maxOffset = width - view
+        let forward = wheelSteps(itemMinXs: xs, contentWidth: width, viewWidth: view, from: 0, lines: -1, count: 40)
+        #expect(zip(forward, forward.dropFirst()).allSatisfy { $0 <= $1 })
+        #expect(forward.last == maxOffset)
+        #expect(DockScroll.cutItems(items, offset: maxOffset, viewWidth: view).last == false)
+        let back = wheelSteps(itemMinXs: xs, contentWidth: width, viewWidth: view, from: maxOffset, lines: 1, count: 40)
+        #expect(zip(back, back.dropFirst()).allSatisfy { $0 >= $1 })
+        #expect(back.last == 0)
+    }
+
+    @Test("One short trackpad swipe toward the end moves on to the next rest position")
+    func shortSwipe() {
+        let xs: [CGFloat] = [8, 59, 110, 1400, 1465]
+        // A 15-point swipe across a 40-point overflow: before, the nearest
+        // position (0) took the row back.
+        let moved = DockScroll.offset(current: 0, contentWidth: 1534, viewWidth: 1494, deltaX: -15, deltaY: 0, precise: true)
+        #expect(DockScroll.restingOffset(current: moved, previous: 0, itemMinXs: xs, contentWidth: 1534, viewWidth: 1494) == 40)
     }
 
     @Test("At rest an item that crosses an edge of the visible area is hidden")
