@@ -391,8 +391,10 @@ final class FocusAlerts: NSObject, UNUserNotificationCenterDelegate {
 }
 
 /// The Dock tile: the phase name in the phase color and the remaining time,
-/// as in the approved mock. The width fits the longest phase name, so the
-/// Dock row does not move when the phase changes.
+/// as in the approved mock. The width is the wider of the current phase's
+/// name and its time, with the padding on each side. The time is measured
+/// with every digit as 0 at the phase's full length, so the width does not
+/// change while the time counts down; it changes only with the phase.
 @MainActor
 final class FocusTileFace: TileFace {
     private unowned let widget: FocusWidget
@@ -401,12 +403,16 @@ final class FocusTileFace: TileFace {
 
     static let labelFont = WidgetTileView.labelFont
     static let valueFont = WidgetTileView.valueFont
-    static let width: CGFloat = {
-        let label = FocusPhase.allCases.map { PanelDrawing.width($0.name.uppercased(), labelFont) * 1.08 }.max() ?? 0
-        return ceil(max(label, PanelDrawing.width("000:00", valueFont))) + 16
-    }()
+    /// Space from the tile's edge to its text, as in the other tiles.
+    static let padding: CGFloat = 8
+    static let labelKern: CGFloat = 0.7
 
-    var tileWidth: CGFloat { Self.width }
+    var tileWidth: CGFloat {
+        let phase = widget.state.phase
+        let label = PanelDrawing.width(phase.name.uppercased(), Self.labelFont, kern: Self.labelKern)
+        let time = PanelDrawing.width(PanelDrawing.digitTemplate(FocusText.clock(widget.cycle.length(phase))), Self.valueFont)
+        return ceil(max(label, time)) + 2 * Self.padding
+    }
 
     var toolTip: String? {
         "\(widget.state.phase.name) · \(widget.statusText) · \(FocusText.doneToday(widget.state.done))"
@@ -425,9 +431,9 @@ final class FocusTileFace: TileFace {
         (widget.flashOn ? FocusWidget.flashColor : open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
 
-        PanelDrawing.text(phase.name.uppercased(), NSPoint(x: 8, y: bounds.midY + 2), Self.labelFont,
-                          FocusWidget.labelColor, kern: 0.7)
-        PanelDrawing.text(widget.clockText, NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
+        PanelDrawing.text(phase.name.uppercased(), NSPoint(x: Self.padding, y: bounds.midY + 2), Self.labelFont,
+                          FocusWidget.labelColor, kern: Self.labelKern)
+        PanelDrawing.text(widget.clockText, NSPoint(x: Self.padding, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
     }
 }
 

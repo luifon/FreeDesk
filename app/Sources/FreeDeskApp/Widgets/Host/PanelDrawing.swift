@@ -13,6 +13,18 @@ enum PanelDrawing {
         (s as NSString).size(withAttributes: [.font: font]).width
     }
 
+    /// The width of `s` drawn with letter spacing `kern` (as `text` draws it).
+    static func width(_ s: String, _ font: NSFont, kern: CGFloat) -> CGFloat {
+        NSAttributedString(string: s, attributes: [.font: font, .kern: kern]).size().width
+    }
+
+    /// `s` with every digit replaced by 0. Tile widths use it, so a width
+    /// does not change while a time's digits change (the tile fonts have
+    /// digits of one width; this also holds for a font without that).
+    static func digitTemplate(_ s: String) -> String {
+        String(s.map { $0.isNumber ? "0" : $0 })
+    }
+
     static func centerText(_ s: String, cx: CGFloat, y: CGFloat, _ font: NSFont, _ color: NSColor) {
         let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color])
         a.draw(at: NSPoint(x: cx - a.size().width / 2, y: y))

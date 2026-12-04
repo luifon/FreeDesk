@@ -37,7 +37,6 @@ enum SystemClock {
 @MainActor
 final class ClocksWidget: BuiltInWidgetProvider {
     let id = BuiltInWidget.clocks.rawValue
-    static let tileWidth: CGFloat = 104
     static let panelWidth: CGFloat = 340
     /// The mock's panel height; more cities make the panel taller, up to
     /// the space above the Dock, and the list scrolls beyond that.
@@ -115,11 +114,30 @@ final class ClocksTileFace: TileFace {
 
     init(widget: ClocksWidget) { self.widget = widget }
 
-    var tileWidth: CGFloat { ClocksWidget.tileWidth }
     var toolTip: String? { widget.display.toolTip }
 
     static let labelFont = WidgetTileView.labelFont
     static let timeFont = WidgetTileView.valueFont
+    /// Space from the tile's edge to its text, as in the other tiles.
+    static let padding: CGFloat = 8
+    /// Space between the label column and the time column.
+    static let columnGap: CGFloat = 6
+    static let labelKern: CGFloat = 0.7
+
+    /// The label column, the gap and the time column, with the padding on
+    /// each side. The time column is measured with every digit as 0, so the
+    /// width does not change while the time changes.
+    var tileWidth: CGFloat {
+        let clocks = widget.display.tile
+        guard !clocks.isEmpty else {
+            let text = max(PanelDrawing.width("CLOCKS", Self.labelFont, kern: Self.labelKern),
+                           PanelDrawing.width("no cities", Self.timeFont))
+            return ceil(text) + 2 * Self.padding
+        }
+        let labels = clocks.map { PanelDrawing.width($0.label, Self.labelFont, kern: Self.labelKern) }.max() ?? 0
+        let times = clocks.map { PanelDrawing.width(PanelDrawing.digitTemplate($0.time), Self.timeFont) }.max() ?? 0
+        return ceil(labels + Self.columnGap + times) + 2 * Self.padding
+    }
 
     func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
@@ -140,13 +158,13 @@ final class ClocksTileFace: TileFace {
         for clock in clocks {
             let time = NSAttributedString(string: clock.time, attributes: [.font: Self.timeFont, .foregroundColor: Theme.ink])
             let ts = time.size()
-            let timeX = bounds.maxX - 8 - ts.width
+            let timeX = bounds.maxX - Self.padding - ts.width
             time.draw(at: NSPoint(x: timeX, y: baseY + (lineH - ts.height) / 2))
-            let label = PanelDrawing.truncate(clock.label, timeX - 6 - 8, Self.labelFont)
-            let la = NSAttributedString(string: label, attributes: [.font: Self.labelFont, .foregroundColor: Theme.faint, .kern: 0.7])
+            let label = PanelDrawing.truncate(clock.label, timeX - Self.columnGap - Self.padding, Self.labelFont)
+            let la = NSAttributedString(string: label, attributes: [.font: Self.labelFont, .foregroundColor: Theme.faint, .kern: Self.labelKern])
             // Labels share the time's baseline.
             let baselineShift = Self.timeFont.descender - Self.labelFont.descender
-            la.draw(at: NSPoint(x: 8, y: baseY + (lineH - ts.height) / 2 - baselineShift))
+            la.draw(at: NSPoint(x: Self.padding, y: baseY + (lineH - ts.height) / 2 - baselineShift))
             baseY -= lineH
         }
     }
