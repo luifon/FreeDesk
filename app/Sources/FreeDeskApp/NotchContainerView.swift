@@ -29,4 +29,12 @@ final class NotchContainerView: NSView {
 
     override func mouseEntered(with event: NSEvent) { isMouseInside = true; onHoverChange?(true) }
     override func mouseExited(with event: NSEvent) { isMouseInside = false; onHoverChange?(false) }
+
+    /// Reports an exit that AppKit did not send: the window shrank (a shorter
+    /// page) and the pointer, which did not move, is now outside it.
+    func syncHoverWithPointer() {
+        guard isMouseInside, !isPointerInside else { return }
+        isMouseInside = false
+        onHoverChange?(false)
+    }
 }
