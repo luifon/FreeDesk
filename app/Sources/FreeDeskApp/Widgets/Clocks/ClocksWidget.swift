@@ -2,34 +2,50 @@ import AppKit
 import Combine
 import FreeDeskCore
 
+/// The Mac's clock for every surface that shows a time or an offset: the
+/// clocks tile and panel and Settings › Widgets › Clocks. It reads the time
+/// and the time zone again at each minute boundary and at once after a
+/// system clock change, a system time zone change and wake from sleep.
+@MainActor
+enum SystemClock {
+    static let shared = LocalClock(triggers: [
+        .init(NotificationCenter.default, .NSSystemClockDidChange),
+        .init(NotificationCenter.default, .NSSystemTimeZoneDidChange),
+        .init(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+    ])
+}
+
 /// The city clocks widget (W12): a 104-point Dock tile with the first two
 /// cities (short label and time) and a 340-point panel that lists the local
 /// time first and then every city with its offset from local time, as in
 /// the approved mock. Cities, short labels and time zones are
 /// `widgets.clocks` in `config.json`, edited in Settings › Widgets. The
-/// calculations are in `FreeDeskCore` (`CityClocks`, `ClocksDisplay`).
+/// calculations are in `FreeDeskCore` (`CityClocks`, `ClocksDisplay`,
+/// `ClocksPanelLayout`, `LocalClock`).
 ///
-/// The times change at each minute boundary, and at once when the system
-/// clock or time zone changes or the Mac wakes from sleep.
+/// The time and the local zone come from `SystemClock.shared`, the same
+/// clock that Settings uses, so the panel and Settings show the same
+/// offsets.
 ///
-/// With `FREEDESK_MOCK=1`, `FREEDESK_MOCK_CLOCKS_NOW=<ISO 8601 date>` stops
-/// the clocks at that moment (for screenshots of a day difference or a
-/// daylight saving change).
+/// With `FREEDESK_MOCK=1`:
+/// - `FREEDESK_MOCK_CLOCKS_NOW=<ISO 8601 date>` stops the clocks at that
+///   moment (for screenshots of a day difference or a daylight saving
+///   change);
+/// - `FREEDESK_MOCK_CLOCKS_CITIES=<n>` shows `n` synthetic cities (time
+///   zones from the macOS list) in place of the configured ones, to check
+///   that a long list scrolls.
 @MainActor
 final class ClocksWidget: BuiltInWidgetProvider {
     let id = BuiltInWidget.clocks.rawValue
     static let tileWidth: CGFloat = 104
     static let panelWidth: CGFloat = 340
-    /// The mock's panel height; more cities make the panel taller.
+    /// The mock's panel height; more cities make the panel taller, up to
+    /// the space above the Dock, and the list scrolls beyond that.
     static let minPanelHeight: CGFloat = 240
 
     private var clocks: [CityClock] = []
-    private var fixedNow: Date?
-    // Read in `deinit`, which is not isolated to the main actor. The host
-    // keeps each widget for the life of the app, so `deinit` runs on the
-    // main thread in practice.
-    private nonisolated(unsafe) var timer: Timer?
-    private nonisolated(unsafe) var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var clock: LocalClock = SystemClock.shared
+    private var subscription: AnyCancellable?
     private(set) var display: ClocksDisplay
 
     private let tileSubject = PassthroughSubject<Void, Never>()
@@ -42,60 +58,52 @@ final class ClocksWidget: BuiltInWidgetProvider {
 
     init() {
         display = ClocksDisplay.make([], local: .current, now: Date())
-        let changed: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.systemTimeChanged() }
-        }
-        let local = NotificationCenter.default
-        let workspace = NSWorkspace.shared.notificationCenter
-        observers = [
-            (local, local.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main, using: changed)),
-            (local, local.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main, using: changed)),
-            (workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: changed)),
-        ]
-    }
-
-    deinit {
-        timer?.invalidate()
-        for (center, token) in observers { center.removeObserver(token) }
+        use(SystemClock.shared)
     }
 
     func configure(_ config: FreeDeskConfig, mock: Bool) {
         clocks = config.widgets.clocks
-        fixedNow = nil
-        if mock, let raw = ProcessInfo.processInfo.environment["FREEDESK_MOCK_CLOCKS_NOW"] {
-            fixedNow = ISO8601DateFormatter().date(from: raw)
-            if fixedNow == nil { freedeskLog("clocks: FREEDESK_MOCK_CLOCKS_NOW \"\(raw)\" is not an ISO 8601 date") }
+        let env = ProcessInfo.processInfo.environment
+        var next = SystemClock.shared
+        if mock, let raw = env["FREEDESK_MOCK_CLOCKS_NOW"] {
+            if let fixed = ISO8601DateFormatter().date(from: raw) {
+                next = LocalClock(now: { fixed }, usesTimer: false)
+            } else {
+                freedeskLog("clocks: FREEDESK_MOCK_CLOCKS_NOW \"\(raw)\" is not an ISO 8601 date")
+            }
         }
-        tick()
+        if mock, let raw = env["FREEDESK_MOCK_CLOCKS_CITIES"], let n = Int(raw), n > 0 {
+            clocks = Self.syntheticCities(n)
+        }
+        if next !== clock { use(next) }
+        recompute()
     }
 
     func makePanel() -> WidgetPanelSource { ClocksPanelSource(widget: self) }
 
-    private func systemTimeChanged() {
-        // TimeZone.current keeps the zone it read first until this reset.
-        NSTimeZone.resetSystemTimeZone()
-        tick()
+    private func use(_ c: LocalClock) {
+        clock = c
+        subscription = c.$reading.dropFirst().sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.recompute() }
+        }
     }
 
-    /// Recomputes the display and schedules the next update at the next
-    /// minute boundary (not with a fixed mock time).
-    private func tick() {
-        timer?.invalidate()
-        timer = nil
-        let now = fixedNow ?? Date()
-        let next = ClocksDisplay.make(clocks, local: .current, now: now)
-        if next != display {
-            display = next
-            tileSubject.send()
-            displayChanged.send()
+    private func recompute() {
+        let r = clock.reading
+        let next = ClocksDisplay.make(clocks, local: r.zone, now: r.now)
+        guard next != display else { return }
+        display = next
+        tileSubject.send()
+        displayChanged.send()
+    }
+
+    /// `n` cities from the macOS time zone list (synthetic data for a
+    /// screenshot of a long list).
+    static func syntheticCities(_ n: Int) -> [CityClock] {
+        TimeZone.knownTimeZoneIdentifiers.filter { $0.contains("/") }.sorted().prefix(n).map { id in
+            let name = CityClocks.placeName(id)
+            return CityClock(city: name, short: String(name.prefix(3)), timeZone: id)
         }
-        guard fixedNow == nil else { return }
-        let t = Timer(fire: CityClocks.nextMinute(after: now), interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        t.tolerance = 0.2
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
     }
 }
 
@@ -144,6 +152,7 @@ final class ClocksTileFace: TileFace {
     }
 }
 
+
 /// The panel's content for one opening.
 @MainActor
 final class ClocksPanelSource: WidgetPanelSource {
@@ -151,6 +160,8 @@ final class ClocksPanelSource: WidgetPanelSource {
     let view: NSView & WidgetPanelContent
     var title: String { "Clocks" }
     var headerRight: String? { nil }
+    /// The height for every row; the host limits it to the space above the
+    /// Dock, and the list scrolls inside.
     var fixedSize: NSSize? {
         let bodyW = ClocksWidget.panelWidth - PanelChromeView.padX * 2
         let wanted = PanelDrawing.dockHeaderHeight + PanelChromeView.padTop
@@ -168,37 +179,88 @@ final class ClocksPanelSource: WidgetPanelSource {
         view = ClocksPanelView(widget: widget)
     }
 
-    func refresh() { view.needsDisplay = true }
+    func refresh() { (view as? ClocksPanelView)?.reload() }
     func endReasonMode() {}
 }
 
-/// The panel rows (the mock's `.li` rows): the place and, below it, its
-/// offset from local time (with the day difference and a daylight saving
-/// change in the next 14 days) at the left; the time in large type at the
-/// right; a line between rows; the note about Settings at the end.
+/// The panel body: a vertical scroll view around the rows, so every city
+/// can be reached when the list is taller than the panel.
 final class ClocksPanelView: NSView, WidgetPanelContent {
     private unowned let widget: ClocksWidget
     private var subscription: AnyCancellable?
+    private let scrollView = NSScrollView()
+    private let rows: ClocksRowsView
+
+    init(widget: ClocksWidget) {
+        self.widget = widget
+        rows = ClocksRowsView(widget: widget)
+        super.init(frame: .zero)
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.verticalScrollElasticity = .allowed
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.documentView = rows
+        scrollView.autoresizingMask = [.width, .height]
+        scrollView.frame = bounds
+        addSubview(scrollView)
+        subscription = widget.displayChanged.sink { [weak self] in self?.reload() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func preferredHeight(width: CGFloat) -> CGFloat {
+        rows.layout(width: width).contentHeight
+    }
+
+    func reload() {
+        layoutRows()
+        rows.needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        layoutRows()
+    }
+
+    private func layoutRows() {
+        let w = scrollView.contentSize.width
+        let h = max(rows.layout(width: w).contentHeight, scrollView.contentSize.height)
+        rows.frame = NSRect(x: 0, y: 0, width: w, height: h)
+    }
+}
+
+/// The drawn rows (the mock's `.li` rows): the place and, below it, its
+/// offset from local time (with the day difference and a daylight saving
+/// change in the next 14 days) at the left; the time in large type at the
+/// right; a line between rows; the note about Settings at the end.
+final class ClocksRowsView: NSView {
+    private unowned let widget: ClocksWidget
 
     static let titleFont = Theme.mono(12)
     static let detailFont = Theme.mono(10)
     static let timeFont = Theme.mono(16)
     static let noteFont = Theme.mono(10)
-    static let rowPad: CGFloat = 6
     static let lineGap: CGFloat = 2
     static let note = "Cities are set in Settings › Widgets."
+    static let metrics = ClocksPanelLayout.Metrics(
+        titleHeight: ceil(titleFont.boundingRectForFont.height),
+        detailLineHeight: ceil(detailFont.boundingRectForFont.height) + lineGap,
+        timeHeight: ceil(timeFont.boundingRectForFont.height),
+        rowPad: 6, noteGap: 8, noteHeight: ceil(noteFont.boundingRectForFont.height))
 
     init(widget: ClocksWidget) {
         self.widget = widget
         super.init(frame: .zero)
-        subscription = widget.displayChanged.sink { [weak self] in self?.needsDisplay = true }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
 
-    private var rows: [ClocksDisplay.Row] { widget.display.rows }
+    private var display: ClocksDisplay { widget.display }
 
     private func textWidth(_ width: CGFloat) -> CGFloat {
         width - ceil(PanelDrawing.width("00:00", Self.timeFont)) - 12
@@ -208,25 +270,20 @@ final class ClocksPanelView: NSView, WidgetPanelContent {
         PanelDrawing.wrapped(row.detail, width: textWidth(width), font: Self.detailFont, maxLines: 2)
     }
 
-    private func rowHeight(_ row: ClocksDisplay.Row, width: CGFloat) -> CGFloat {
-        let title = ceil(Self.titleFont.boundingRectForFont.height)
-        let detail = CGFloat(detailLines(row, width: width).count) * (ceil(Self.detailFont.boundingRectForFont.height) + Self.lineGap)
-        return Self.rowPad * 2 + max(title + detail, ceil(Self.timeFont.boundingRectForFont.height))
-    }
-
-    func preferredHeight(width: CGFloat) -> CGFloat {
-        let rowsH = rows.reduce(0) { $0 + rowHeight($1, width: width) }
-        return rowsH + 8 + ceil(Self.noteFont.boundingRectForFont.height)
+    func layout(width: CGFloat) -> ClocksPanelLayout {
+        ClocksPanelLayout.make(detailLines: display.rows.map { detailLines($0, width: width).count },
+                               metrics: Self.metrics)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width
         let textW = textWidth(w)
-        let titleH = ceil(Self.titleFont.boundingRectForFont.height)
-        let detailH = ceil(Self.detailFont.boundingRectForFont.height) + Self.lineGap
-        var y: CGFloat = 0
-        for (i, row) in rows.enumerated() {
-            let h = rowHeight(row, width: w)
+        let m = Self.metrics
+        let rows = display.rows
+        let layout = layout(width: w)
+        for i in layout.rows(from: dirtyRect.minY, to: dirtyRect.maxY) where i < rows.count {
+            let row = rows[i]
+            let (y, h) = (layout.rows[i].y, layout.rows[i].height)
             if i > 0 {
                 Theme.border2.setFill()
                 NSRect(x: 0, y: y, width: w, height: 1).fill()
@@ -237,17 +294,16 @@ final class ClocksPanelView: NSView, WidgetPanelContent {
             time.draw(at: NSPoint(x: w - ts.width, y: y + (h - ts.height) / 2))
 
             let lines = detailLines(row, width: w)
-            let top = y + (h - titleH - CGFloat(lines.count) * detailH) / 2
+            let top = y + (h - m.titleHeight - CGFloat(lines.count) * m.detailLineHeight) / 2
             PanelDrawing.text(PanelDrawing.truncate(row.title, textW, Self.titleFont), NSPoint(x: 0, y: top),
                               Self.titleFont, Theme.ink)
-            var ly = top + titleH + Self.lineGap
+            var ly = top + m.titleHeight + Self.lineGap
             for line in lines {
                 PanelDrawing.text(line, NSPoint(x: 0, y: ly), Self.detailFont, row.isInvalid ? Theme.down : Theme.faint)
-                ly += detailH
+                ly += m.detailLineHeight
             }
-            y += h
         }
-        y += 8
-        PanelDrawing.text(PanelDrawing.truncate(Self.note, w, Self.noteFont), NSPoint(x: 0, y: y), Self.noteFont, Theme.faint)
+        PanelDrawing.text(PanelDrawing.truncate(Self.note, w, Self.noteFont), NSPoint(x: 0, y: layout.noteY),
+                          Self.noteFont, Theme.faint)
     }
 }

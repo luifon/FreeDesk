@@ -119,6 +119,16 @@ public enum CityClocks {
         }
     }
 
+    /// A UTC offset as text: `UTC`, `UTC−3`, `UTC+12`, `UTC+5:30`. The
+    /// minus sign is U+2212.
+    public static func utcOffsetText(_ seconds: Int) -> String {
+        if seconds == 0 { return "UTC" }
+        let sign = seconds > 0 ? "+" : "\u{2212}"
+        let total = abs(seconds) / 60
+        let (h, m) = (total / 60, total % 60)
+        return m == 0 ? "UTC\(sign)\(h)" : String(format: "UTC%@%d:%02d", sign, h, m)
+    }
+
     /// The words for a day difference: `yesterday`, `tomorrow`, `+2 days`.
     public static func dayText(_ difference: Int) -> String? {
         switch difference {
@@ -213,12 +223,15 @@ public struct ClocksDisplay: Equatable, Sendable {
                              toolTip: tip.isEmpty ? "No cities. Add them in Settings › Widgets." : tip.joined(separator: "\n"))
     }
 
-    /// `Sun 1 Nov 03:00` in the local time zone.
+    /// `Sun 1 Nov 03:00 UTC−3`: the moment in the local time zone, with the
+    /// local UTC offset that applies from that moment. The offset makes a
+    /// wall time unambiguous when the local clock goes back at the same
+    /// moment (02:00 happens twice; the offset tells which one).
     static func changeDateText(_ date: Date, local: TimeZone) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_GB")
         f.timeZone = local
         f.dateFormat = "EEE d MMM HH:mm"
-        return f.string(from: date)
+        return "\(f.string(from: date)) \(CityClocks.utcOffsetText(local.secondsFromGMT(for: date)))"
     }
 }

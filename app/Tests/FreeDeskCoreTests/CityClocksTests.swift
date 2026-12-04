@@ -140,8 +140,8 @@ final class CityClocksTests: XCTestCase {
         XCTAssertEqual(d.rows.map(\.time), ["09:00", "08:00", "05:00"])
         XCTAssertEqual(d.rows[0].detail, "your time")
         XCTAssertTrue(d.rows[0].isLocal)
-        XCTAssertEqual(d.rows[1].detail, "\u{2212}1 h · \u{2212}2 h from Sun 1 Nov 03:00")
-        XCTAssertEqual(d.rows[2].detail, "\u{2212}4 h · \u{2212}5 h from Sun 1 Nov 06:00")
+        XCTAssertEqual(d.rows[1].detail, "\u{2212}1 h · \u{2212}2 h from Sun 1 Nov 03:00 UTC\u{2212}3")
+        XCTAssertEqual(d.rows[2].detail, "\u{2212}4 h · \u{2212}5 h from Sun 1 Nov 06:00 UTC\u{2212}3")
         XCTAssertEqual(d.toolTip, "New York 08:00, \(d.rows[1].detail)\nCalifornia 05:00, \(d.rows[2].detail)")
     }
 
@@ -177,5 +177,75 @@ final class CityClocksTests: XCTestCase {
         XCTAssertTrue(empty.tile.isEmpty)
         XCTAssertEqual(empty.rows.count, 1)
         XCTAssertEqual(empty.toolTip, "No cities. Add them in Settings › Widgets.")
+    }
+
+    // MARK: Southern hemisphere (review finding 4)
+    // New Zealand 2026: NZDT (UTC+13) ends Sun 5 Apr 03:00 local
+    // (2026-04-04 14:00 UTC), clocks go back to 02:00 NZST (UTC+12); NZST
+    // ends Sun 27 Sep 02:00 local (2026-09-26 14:00 UTC). Lord Howe moves
+    // by 30 minutes: UTC+11 to UTC+10:30 on 2026-04-04 15:00 UTC.
+
+    private let auckland = TimeZone(identifier: "Pacific/Auckland")!
+
+    func testAucklandFallBackChangesTheOffsetAndKeepsTheNextDay() {
+        XCTAssertEqual(CityClocks.offset(auckland, from: saoPaulo, at: utc("2026-04-04T13:59:59Z")), 16 * 3600)
+        XCTAssertEqual(CityClocks.offset(auckland, from: saoPaulo, at: utc("2026-04-04T14:00:00Z")), 15 * 3600)
+        XCTAssertEqual(CityClocks.timeText(utc("2026-04-04T13:59:00Z"), in: auckland), "02:59")
+        XCTAssertEqual(CityClocks.timeText(utc("2026-04-04T14:00:00Z"), in: auckland), "02:00")
+        XCTAssertEqual(CityClocks.dayDifference(auckland, from: saoPaulo, at: utc("2026-04-04T14:00:00Z")), 1)
+        XCTAssertEqual(CityClocks.nextOffsetChange(auckland, from: saoPaulo, after: utc("2026-03-20T00:00:00Z")),
+                       OffsetChange(date: utc("2026-04-04T14:00:00Z"), offsetSeconds: 15 * 3600))
+    }
+
+    func testAucklandDayRelationAtTheSameUTCTimeBeforeAndAfterTheFallBack() {
+        // 11:30 UTC: before the change Auckland is at 00:30 of the next
+        // day; after it, at 23:30 of the same day as Sao Paulo.
+        let before = utc("2026-04-03T11:30:00Z")
+        XCTAssertEqual(CityClocks.timeText(before, in: auckland), "00:30")
+        XCTAssertEqual(CityClocks.dayDifference(auckland, from: saoPaulo, at: before), 1)
+        let after = utc("2026-04-05T11:30:00Z")
+        XCTAssertEqual(CityClocks.timeText(after, in: auckland), "23:30")
+        XCTAssertEqual(CityClocks.dayDifference(auckland, from: saoPaulo, at: after), 0)
+    }
+
+    func testAucklandSpringForward() {
+        XCTAssertEqual(CityClocks.offset(auckland, from: saoPaulo, at: utc("2026-09-26T13:59:59Z")), 15 * 3600)
+        XCTAssertEqual(CityClocks.offset(auckland, from: saoPaulo, at: utc("2026-09-26T14:00:00Z")), 16 * 3600)
+        XCTAssertEqual(CityClocks.timeText(utc("2026-09-26T14:00:00Z"), in: auckland), "03:00")
+        XCTAssertEqual(CityClocks.nextOffsetChange(auckland, from: saoPaulo, after: utc("2026-09-01T00:00:00Z")),
+                       OffsetChange(date: utc("2026-09-26T14:00:00Z"), offsetSeconds: 16 * 3600))
+        // Seen from Auckland, the sign is the other way round.
+        XCTAssertEqual(CityClocks.offset(saoPaulo, from: auckland, at: utc("2026-09-26T14:00:00Z")), -16 * 3600)
+        XCTAssertEqual(CityClocks.dayDifference(saoPaulo, from: auckland, at: utc("2026-04-03T11:30:00Z")), -1)
+    }
+
+    func testLordHoweHalfHourFallBack() {
+        let lordHowe = TimeZone(identifier: "Australia/Lord_Howe")!
+        XCTAssertEqual(CityClocks.offset(lordHowe, from: saoPaulo, at: utc("2026-04-04T14:59:59Z")), 14 * 3600)
+        XCTAssertEqual(CityClocks.offset(lordHowe, from: saoPaulo, at: utc("2026-04-04T15:00:00Z")), 13 * 3600 + 1800)
+        XCTAssertEqual(CityClocks.offsetText(13 * 3600 + 1800), "+13 h 30 min")
+        XCTAssertEqual(CityClocks.dayDifference(lordHowe, from: saoPaulo, at: utc("2026-04-04T15:00:00Z")), 1)
+    }
+
+    // MARK: Unambiguous change notice (review finding 3)
+
+    func testChangeNoticeDuringALocalFallBackNamesTheNewUTCOffset() {
+        // The Mac is in Auckland at 02:30 NZDT, half an hour before the
+        // clocks go back to 02:00. "02:00" alone would read as half an hour
+        // ago; the UTC offset names the second 02:00.
+        let tokyo = CityClock(city: "Tokyo", short: "TYO", timeZone: "Asia/Tokyo")
+        let d = ClocksDisplay.make([tokyo], local: auckland, now: utc("2026-04-04T13:30:00Z"))
+        XCTAssertEqual(d.rows[0].title, "Here (Auckland)")
+        XCTAssertEqual(d.rows[0].time, "02:30")
+        XCTAssertEqual(d.rows[1].time, "22:30")
+        XCTAssertEqual(d.rows[1].detail, "\u{2212}4 h · yesterday · \u{2212}3 h from Sun 5 Apr 02:00 UTC+12")
+    }
+
+    func testUTCOffsetText() {
+        XCTAssertEqual(CityClocks.utcOffsetText(0), "UTC")
+        XCTAssertEqual(CityClocks.utcOffsetText(-3 * 3600), "UTC\u{2212}3")
+        XCTAssertEqual(CityClocks.utcOffsetText(12 * 3600), "UTC+12")
+        XCTAssertEqual(CityClocks.utcOffsetText(5 * 3600 + 1800), "UTC+5:30")
+        XCTAssertEqual(CityClocks.utcOffsetText(-(3 * 3600 + 1800)), "UTC\u{2212}3:30")
     }
 }

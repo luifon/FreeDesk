@@ -3,6 +3,9 @@ import FreeDeskCore
 
 struct WidgetsTab: View {
     @ObservedObject var model: SettingsModel
+    /// The Mac's time and time zone: the offsets next to each city change
+    /// with it (minute boundary, time zone change, wake), as in the panel.
+    @ObservedObject var clock: LocalClock = SystemClock.shared
     private var w: Binding<WidgetSettings> { $model.draft.widgets }
 
     var body: some View {
@@ -147,7 +150,8 @@ struct WidgetsTab: View {
 
     private func offset(_ zone: String) -> String {
         guard let tz = TimeZone(identifier: zone) else { return "" }
-        return CityClocks.offsetText(CityClocks.offset(tz, from: .current, at: Date()))
+        let r = clock.reading
+        return CityClocks.offsetText(CityClocks.offset(tz, from: r.zone, at: r.now))
     }
 }
 
