@@ -1,0 +1,161 @@
+import SwiftUI
+import FreeDeskCore
+
+struct QuickActionsTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TabTitle(text: "Quick actions")
+            Note(text: "Buttons in the quick-actions widget, in this order. Each runs a built-in action, a program with arguments, a shell command line (run with /bin/sh -c), or a shortcut from the Shortcuts app.")
+            ForEach(model.draft.quickActions.indices, id: \.self) { i in
+                QuickActionRow(model: model, index: i)
+            }
+            Button("Add button") {
+                model.draft.quickActions.append(QuickAction(label: "New button", icon: "bolt", action: .builtIn(BuiltInQuickAction.micMute.rawValue)))
+            }
+            .buttonStyle(FDButtonStyle())
+        }
+    }
+}
+
+private struct QuickActionRow: View {
+    @ObservedObject var model: SettingsModel
+    let index: Int
+
+    private var q: Binding<QuickAction> {
+        $model.draft.quickActions.element(index, fallback: QuickAction(label: "", icon: "", action: .builtIn("")))
+    }
+    private var base: JSONPath { JSONPath("quickActions").appending(index) }
+
+    private static let kindNames: [(QuickAction.Action.Kind, String)] = [
+        (.builtIn, "built-in"), (.command, "program"), (.shell, "shell command"), (.shortcut, "Shortcuts shortcut"),
+    ]
+
+    var body: some View {
+        Card {
+            HStack(spacing: 6) {
+                Image(systemName: NSImage(systemSymbolName: q.wrappedValue.icon, accessibilityDescription: nil) != nil
+                      ? q.wrappedValue.icon : "questionmark.square.dashed")
+                    .frame(width: 18)
+                    .foregroundStyle(SettingsStyle.amber)
+                    .help("SF Symbols name: \(q.wrappedValue.icon)")
+                FDTextField("mic", text: q.icon, width: 110, invalid: !model.issues(base.appending("icon")).isEmpty)
+                FDTextField("Label", text: q.label, width: 170, invalid: !model.issues(base.appending("label")).isEmpty)
+                FDPicker(options: Self.kindNames, selection: kind, width: 160)
+                Spacer()
+                IconButton(symbol: "arrow.up", help: "Move up") { model.draft.quickActions.swapAt(index, index - 1) }
+                    .disabled(index == 0)
+                IconButton(symbol: "arrow.down", help: "Move down") { model.draft.quickActions.swapAt(index, index + 1) }
+                    .disabled(index == model.draft.quickActions.count - 1)
+                IconButton(symbol: "trash", help: "Remove this button", destructive: true) {
+                    model.draft.quickActions.remove(at: index)
+                }
+            }
+            valueEditor
+            ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
+        }
+    }
+
+    @ViewBuilder private var valueEditor: some View {
+        switch q.wrappedValue.action {
+        case .builtIn:
+            FieldRow(label: "Action") {
+                FDPicker(options: BuiltInQuickAction.allCases.map { ($0.rawValue, $0.rawValue) },
+                         selection: Binding(get: { if case .builtIn(let id) = q.wrappedValue.action { id } else { "" } },
+                                            set: { q.wrappedValue.action = .builtIn($0) }), width: 200)
+            }
+        case .command:
+            FieldRow(label: "Program and arguments") {
+                CommandField(command: Binding(get: { if case .command(let c) = q.wrappedValue.action { c } else { [] } },
+                                              set: { q.wrappedValue.action = .command($0) }))
+            }
+        case .shell:
+            FieldRow(label: "Shell command line") {
+                FDTextField("echo done", text: Binding(get: { if case .shell(let s) = q.wrappedValue.action { s } else { "" } },
+                                                       set: { q.wrappedValue.action = .shell($0) }))
+            }
+        case .shortcut:
+            FieldRow(label: "Shortcut name") {
+                FDTextField("Name in the Shortcuts app", text: Binding(
+                    get: { if case .shortcut(let s) = q.wrappedValue.action { s } else { "" } },
+                    set: { q.wrappedValue.action = .shortcut($0) }))
+            }
+        }
+    }
+
+    private var kind: Binding<QuickAction.Action.Kind> {
+        Binding(get: { q.wrappedValue.action.kind }, set: { newKind in
+            guard newKind != q.wrappedValue.action.kind else { return }
+            switch newKind {
+            case .builtIn: q.wrappedValue.action = .builtIn(BuiltInQuickAction.micMute.rawValue)
+            case .command: q.wrappedValue.action = .command([])
+            case .shell: q.wrappedValue.action = .shell("")
+            case .shortcut: q.wrappedValue.action = .shortcut("")
+            }
+        })
+    }
+}
+
+struct DictationTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TabTitle(text: "Dictation")
+            FieldRow(label: "Portuguese", issues: model.issues("dictation.pt")) {
+                HotkeyField(text: $model.draft.dictation.pt, invalid: model.hasIssue("dictation.pt"))
+            }
+            FieldRow(label: "English", issues: model.issues("dictation.en")) {
+                HotkeyField(text: $model.draft.dictation.en, invalid: model.hasIssue("dictation.en"))
+            }
+            FieldRow(label: "Command", issues: model.issues(under: JSONPath("dictation.command"))) {
+                CommandField(command: $model.draft.dictation.command, placeholder: "empty: dictation is off")
+            }
+            Note(text: "FreeDesk runs \"<command> start\", then \"<command> stop <lang>\" and pastes its output into the focused field. The key that started the recording sets the language; either key stops it. The notch bar shows the recording state.")
+            Note(text: "Option-only hotkeys stop working while another app holds macOS Secure Input (a password field, some terminals); the dictation buttons in the controls widget still work then. If Record does not see a key, another program holds that hotkey; type the hotkey instead.")
+        }
+    }
+}
+
+struct LayoutTab: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var app: AppConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TabTitle(text: "Window layout")
+            Note(text: "On every switch, windows go back to where they were when you left the workspace. The saved layout is used after a restart, a display change, or for a new window.")
+            ForEach(model.draft.workspaces.indices, id: \.self) { i in
+                let w = model.draft.workspaces[i]
+                Card {
+                    HStack {
+                        Text(w.name).font(SettingsStyle.mono(11.5, .semibold))
+                        Text("id: \(w.id)").font(SettingsStyle.mono(10)).foregroundStyle(SettingsStyle.faint)
+                        Spacer()
+                    }
+                    if let layout = app.layouts.active.layout(for: w.id) {
+                        let displays = Set(layout.windows.map(\.display)).count
+                        Text("Saved \(Self.date(layout.savedAt)): \(layout.windows.count) windows on \(displays) display\(displays == 1 ? "" : "s")")
+                            .foregroundStyle(SettingsStyle.muted)
+                        HStack {
+                            Button("Delete saved layout") { model.deleteLayout(workspace: w.id) }
+                                .buttonStyle(FDButtonStyle(destructive: true))
+                        }
+                    } else {
+                        Text("No saved layout").foregroundStyle(SettingsStyle.muted)
+                    }
+                }
+            }
+            Note(text: "Save layout is not available yet in this build: it needs the window registry of workspace switching. Saved layouts are kept in layouts.json (right pane) and can be deleted here.")
+            ForEach(app.layouts.fileIssues, id: \.self) { FieldMessage(text: "layouts.json: \($0)") }
+        }
+    }
+
+    static func date(_ iso: String) -> String {
+        guard let d = ISO8601DateFormatter().date(from: iso) else { return iso }
+        let f = DateFormatter()
+        f.dateFormat = "d MMM yyyy HH:mm"
+        return f.string(from: d)
+    }
+}

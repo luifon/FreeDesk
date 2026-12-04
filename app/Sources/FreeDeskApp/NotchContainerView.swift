@@ -5,6 +5,9 @@ import AppKit
 /// down into the panel still counts as "inside" and it stays open.
 final class NotchContainerView: NSView {
     var onHoverChange: ((Bool) -> Void)?
+    /// A right click anywhere on the notch (the subviews have no menu of
+    /// their own, so the click reaches this view).
+    var onRightClick: ((NSEvent) -> Void)?
     /// Last known pointer state, so a collapse deferred for some other reason can
     /// be re-armed only when the pointer really is outside.
     private(set) var isMouseInside = false
@@ -21,6 +24,8 @@ final class NotchContainerView: NSView {
         addTrackingArea(t)
         tracking = t
     }
+
+    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
 
     override func mouseEntered(with event: NSEvent) { isMouseInside = true; onHoverChange?(true) }
     override func mouseExited(with event: NSEvent) { isMouseInside = false; onHoverChange?(false) }

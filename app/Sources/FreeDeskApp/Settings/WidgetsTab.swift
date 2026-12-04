@@ -1,0 +1,210 @@
+import SwiftUI
+import FreeDeskCore
+
+struct WidgetsTab: View {
+    @ObservedObject var model: SettingsModel
+    private var w: Binding<WidgetSettings> { $model.draft.widgets }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TabTitle(text: "Widgets")
+
+            SectionTitle(text: "Notch pages")
+            FieldRow(label: "Pages, in order", issues: model.issues(under: JSONPath("notch.pages"))) {
+                WrapLayout(spacing: 4) {
+                    ForEach(model.draft.notch.pages, id: \.self) { page in
+                        Chip(label: page, isOn: true) { model.draft.notch.pages.removeAll { $0 == page } }
+                            .help("Click to remove; right-click to move")
+                            .contextMenu {
+                                Button("Move earlier") { movePage(page, by: -1) }
+                                Button("Move later") { movePage(page, by: 1) }
+                            }
+                    }
+                    ForEach(NotchSettings.knownPages.filter { !model.draft.notch.pages.contains($0) }, id: \.self) { page in
+                        Chip(label: page, isOn: false) { model.draft.notch.pages.append(page) }.help("Click to add")
+                    }
+                }
+            }
+            Note(text: "A page without data (no news file, for example) is not shown.")
+
+            SectionTitle(text: "System status")
+            FieldRow(label: "CPU amber / red ≥", issues: model.issues(under: JSONPath("widgets.system.cpu"))) {
+                pair(w.system.cpu, unit: "%", invalid: model.hasIssue("widgets.system.cpu"))
+            }
+            FieldRow(label: "Memory") {
+                Text("macOS memory pressure (normal / warning / critical)").foregroundStyle(SettingsStyle.muted)
+            }
+            FieldRow(label: "Free storage amber / red <", issues: model.issues(under: JSONPath("widgets.system.storageFreeGB"))) {
+                pair(w.system.storageFreeGB, unit: "GB", invalid: model.hasIssue("widgets.system.storageFreeGB"))
+            }
+
+            SectionTitle(text: "Clocks")
+            ForEach(w.wrappedValue.clocks.indices, id: \.self) { i in
+                let clock = w.clocks.element(i, fallback: CityClock(city: "", short: "", timeZone: ""))
+                let base = JSONPath("widgets.clocks").appending(i)
+                let issues = model.issues(under: base)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        FDTextField("City", text: clock.city, width: 160, invalid: !model.issues(base.appending("city")).isEmpty)
+                        FDTextField("NY", text: clock.short, width: 56, invalid: !model.issues(base.appending("short")).isEmpty)
+                        FDTextField("America/New_York", text: clock.timeZone, width: 200,
+                                    invalid: !model.issues(base.appending("timeZone")).isEmpty)
+                        Text(offset(clock.wrappedValue.timeZone)).foregroundStyle(SettingsStyle.muted)
+                        IconButton(symbol: "minus", help: "Remove this city", destructive: true) { w.wrappedValue.clocks.remove(at: i) }
+                    }
+                    ForEach(issues, id: \.self) { FieldMessage(text: $0.message) }
+                }
+            }
+            Button("Add city") { w.wrappedValue.clocks.append(CityClock(city: "", short: "", timeZone: "")) }
+                .buttonStyle(FDButtonStyle())
+
+            SectionTitle(text: "Calendar")
+            FieldRow(label: "Colors file", issues: model.issues("widgets.calendar.colorsFile")) {
+                HStack(spacing: 6) {
+                    FDTextField("each calendar's own color", text: Binding(
+                        get: { w.wrappedValue.calendar.colorsFile ?? "" },
+                        set: { w.wrappedValue.calendar.colorsFile = $0.isEmpty ? nil : $0 }))
+                    Button("Choose…") { if let p = SystemCatalog.chooseFile() { w.wrappedValue.calendar.colorsFile = p } }
+                        .buttonStyle(FDButtonStyle())
+                }
+            }
+            Note(text: "A JSON object that maps calendar titles to colors, for example { \"Work\": \"#4d9fff\" }. Calendars that it does not name use their own color.")
+
+            SectionTitle(text: "Screenshots")
+            FieldRow(label: "Folder", issues: model.issues("widgets.screenshots.folder")) {
+                HStack(spacing: 6) {
+                    FDTextField("~/Pictures/Screenshots", text: w.screenshots.folder, width: 300,
+                                invalid: model.hasIssue("widgets.screenshots.folder"))
+                    Button("Choose…") { if let p = SystemCatalog.chooseFolder() { w.wrappedValue.screenshots.folder = p } }
+                        .buttonStyle(FDButtonStyle())
+                }
+            }
+            FieldRow(label: "Clipboard") { FDCheckbox(label: "Copy each one to the clipboard", isOn: w.screenshots.copyToClipboard) }
+            FieldRow(label: "Show the last", issues: model.issues("widgets.screenshots.keep")) {
+                IntField(value: w.screenshots.keep, invalid: model.hasIssue("widgets.screenshots.keep"))
+                Text("screenshots").foregroundStyle(SettingsStyle.muted)
+            }
+
+            SectionTitle(text: "Quick note")
+            FieldRow(label: "Quick note") { FDCheckbox(label: "Show the quick-note widget", isOn: w.quickNote.enabled) }
+
+            SectionTitle(text: "Focus timer")
+            FieldRow(label: "Focus / short / long", issues: model.issues(under: JSONPath("widgets.focus"))) {
+                IntField(value: w.focus.focus, invalid: model.hasIssue("widgets.focus.focus"))
+                IntField(value: w.focus.short, invalid: model.hasIssue("widgets.focus.short"))
+                IntField(value: w.focus.long, invalid: model.hasIssue("widgets.focus.long"))
+                Text("minutes").foregroundStyle(SettingsStyle.muted)
+            }
+            FieldRow(label: "Long break after every") {
+                IntField(value: w.focus.longEvery, invalid: model.hasIssue("widgets.focus.longEvery"))
+                Text("focus phases").foregroundStyle(SettingsStyle.muted)
+            }
+
+            SectionTitle(text: "Your own widgets")
+            Note(text: "Each one reads a file that a local program writes in the FreeDesk widget format, in ~/Library/Application Support/FreeDesk/widgets/.")
+            ForEach(w.wrappedValue.custom.indices, id: \.self) { i in
+                CustomWidgetRow(model: model, index: i)
+            }
+            Button("Add widget") {
+                let ids = Set(w.wrappedValue.custom.map(\.id))
+                var n = w.wrappedValue.custom.count + 1
+                while ids.contains("widget-\(n)") { n += 1 }
+                w.wrappedValue.custom.append(CustomWidget(id: "widget-\(n)", file: "widget-\(n).widget.json"))
+            }
+            .buttonStyle(FDButtonStyle())
+
+            SectionTitle(text: "Widget actions")
+            Note(text: "Commands that a widget item's buttons run. A widget file can only name one of these ids; it cannot supply a command. {itemId} and {itemVersion} are replaced by the item's values.")
+            ForEach(Array(model.draft.actions.enumerated()), id: \.offset) { i, _ in
+                ActionRow(model: model, index: i)
+            }
+            ForEach(model.issues("actions"), id: \.self) { FieldMessage(text: $0.message) }
+            Button("Add action") {
+                let ids = Set(model.draft.actions.map(\.id))
+                var n = model.draft.actions.count + 1
+                while ids.contains("action-\(n)") { n += 1 }
+                model.draft.actions.append(ConfiguredAction(id: "action-\(n)", command: []))
+            }
+            .buttonStyle(FDButtonStyle())
+        }
+    }
+
+    private func movePage(_ page: String, by delta: Int) {
+        var pages = model.draft.notch.pages
+        guard let i = pages.firstIndex(of: page) else { return }
+        pages.remove(at: i)
+        pages.insert(page, at: max(0, min(pages.count, i + delta)))
+        model.draft.notch.pages = pages
+    }
+
+    private func pair(_ value: Binding<ThresholdPair>, unit: String, invalid: Bool) -> some View {
+        HStack(spacing: 6) {
+            IntField(value: value.amber, invalid: invalid)
+            IntField(value: value.red, invalid: invalid)
+            Text(unit).foregroundStyle(SettingsStyle.muted)
+        }
+    }
+
+    private func offset(_ zone: String) -> String {
+        guard let tz = TimeZone(identifier: zone) else { return "" }
+        let diff = tz.secondsFromGMT() - TimeZone.current.secondsFromGMT()
+        let hours = Double(diff) / 3600
+        if hours == 0 { return "same time" }
+        let text = hours == hours.rounded() ? String(Int(abs(hours))) : String(format: "%.1f", abs(hours))
+        return "\(hours > 0 ? "+" : "−")\(text) h"
+    }
+}
+
+private struct CustomWidgetRow: View {
+    @ObservedObject var model: SettingsModel
+    let index: Int
+
+    private var c: Binding<CustomWidget> {
+        $model.draft.widgets.custom.element(index, fallback: CustomWidget(id: "", file: ""))
+    }
+    private var base: JSONPath { JSONPath("widgets.custom").appending(index) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                FDTextField("id", text: c.id, width: 120, invalid: !model.issues(base.appending("id")).isEmpty)
+                FDTextField("file.widget.json", text: c.file, width: 190, invalid: !model.issues(base.appending("file")).isEmpty)
+                ForEach(CustomWidget.Surface.allCases, id: \.self) { s in
+                    Chip(label: s.rawValue, isOn: c.wrappedValue.surfaces.contains(s)) {
+                        if let i = c.wrappedValue.surfaces.firstIndex(of: s) { c.wrappedValue.surfaces.remove(at: i) }
+                        else { c.wrappedValue.surfaces.append(s) }
+                    }
+                }
+                FDCheckbox(label: "hide dismissed until changed", isOn: c.dismissUntilChanged)
+                IconButton(symbol: "minus", help: "Remove this widget", destructive: true) {
+                    let id = c.wrappedValue.id
+                    model.draft.widgets.custom.remove(at: index)
+                    for w in model.draft.workspaces.indices { model.draft.workspaces[w].widgets.removeAll { $0 == id } }
+                    model.draft.dock.appWidgets.removeAll { $0.widget == id }
+                }
+            }
+            ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
+        }
+    }
+}
+
+private struct ActionRow: View {
+    @ObservedObject var model: SettingsModel
+    let index: Int
+
+    private var a: Binding<ConfiguredAction> {
+        $model.draft.actions.element(index, fallback: ConfiguredAction(id: "", command: []))
+    }
+    private var base: JSONPath { JSONPath([.key("actions"), .key(a.wrappedValue.id)]) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                FDTextField("tasks.done", text: a.id, width: 150)
+                CommandField(command: a.command, placeholder: "program {itemId}", invalid: !model.issues(under: base).isEmpty)
+                IconButton(symbol: "minus", help: "Remove this action", destructive: true) { model.draft.actions.remove(at: index) }
+            }
+            ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
+        }
+    }
+}

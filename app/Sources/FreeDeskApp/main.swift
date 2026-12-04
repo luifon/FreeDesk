@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import FreeDeskCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -38,6 +39,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let barExtra: CGFloat = 2            // bottom edge hangs below the notch
     private var bandHeight: CGFloat { geo.topInset + barExtra }
 
+    /// Owner of config.json and layouts.json; the Settings window edits it.
+    private var appConfig: AppConfig!
+    private var settings: SettingsWindowController!
+    private var configSubscription: AnyCancellable?
+    /// Notch pages from the configuration, in order.
+    private var notchPages: [String] = NotchSettings.knownPages
+
     private var openWork: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
     private var scrollActive = false        // a list gesture is running
@@ -45,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         migrateSupportFolder()
+        startConfiguration()
         guard let g = NotchGeometry.current() else {
             log("no notched display found"); NSApp.terminate(nil); return
         }
@@ -63,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         container.addSubview(bandView)
         container.addSubview(carousel)
         container.onHoverChange = { [weak self] hovering in self?.hoverChanged(hovering) }
+        container.onRightClick = { [weak self] event in self?.showNotchMenu(event) }
         carousel.onCardClick = { [weak self] id in self?.acknowledge(id) }
         carousel.onNewsVote = { [weak self] id, direction in self?.voteNews(id, direction) }
         carousel.onNewsReason = { [weak self] id, key in self?.pickReason(id, key) }
@@ -90,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         space.windows = [panel]
 
         applyCollapsedFrame()
+        openSettingsFromEnvironment()
 
         if ProcessInfo.processInfo.environment["FREEDESK_MOCK"] == "1" {
             mockMode = true
@@ -178,6 +189,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: configuration and Settings
+
+    /// Reads config.json (created with defaults when missing) and watches it.
+    /// Settings and the notch follow every valid change.
+    private func startConfiguration() {
+        // AppKit calls the delegate on the main thread; the configuration
+        // types are main-actor isolated.
+        MainActor.assumeIsolated { startConfigurationOnMain() }
+    }
+
+    @MainActor private func startConfigurationOnMain() {
+        appConfig = AppConfig()
+        appConfig.start()
+        settings = SettingsWindowController(app: appConfig)
+        notchPages = appConfig.active.notch.pages
+        configSubscription = appConfig.$config
+            .map(\.active.notch.pages)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] pages in
+                guard let self else { return }
+                self.notchPages = pages
+                if self.carousel != nil { self.rebuildPages() }
+            }
+    }
+
+    /// `FREEDESK_OPEN_SETTINGS=1` (or a tab name such as `dock`) opens Settings
+    /// at start.
+    private func openSettingsFromEnvironment() {
+        guard let value = ProcessInfo.processInfo.environment["FREEDESK_OPEN_SETTINGS"], !value.isEmpty else { return }
+        let tab = SettingsTab(argument: value)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.settings.show(tab: tab) }
+        }
+    }
+
+    /// Opening FreeDesk again (Finder, Spotlight, `open -a FreeDesk`) while it
+    /// runs opens Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { settings?.show() }
+        return false
+    }
+
+    private func showNotchMenu(_ event: NSEvent) {
+        let menu = NSMenu()
+        let open = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        open.target = self
+        menu.addItem(open)
+        let file = NSMenuItem(title: "Open config.json", action: #selector(openConfigFile), keyEquivalent: "")
+        file.target = self
+        menu.addItem(file)
+        NSMenu.popUpContextMenu(menu, with: event, for: container)
+    }
+
+    @objc private func openSettings() { MainActor.assumeIsolated { settings.show() } }
+
+    @objc private func openConfigFile() {
+        MainActor.assumeIsolated { _ = NSWorkspace.shared.open(appConfig.configURL) }
+    }
+
     private func defaultPages() -> [PageContent] {
         [ .meetings([]) ]
     }
@@ -192,16 +263,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateFlash()
     }
 
-    /// Compose the carousel pages: meetings always first, then whichever
-    /// summaries exist. Preserves the current page index when still valid.
+    /// Compose the carousel pages in the order of `notch.pages` in the
+    /// configuration; a page without data is left out. Preserves the current
+    /// page index when still valid.
     private func rebuildPages() {
-        var pages: [PageContent] = [.meetings(lastCards)]
-        if let n = newsSummary {
-            pages.append(.news(n, votes: NewsSource.effectiveVotes(n, overlay: newsVotes),
-                               opened: NewsSource.effectiveOpens(n, opens: newsOpens)))
+        var pages: [PageContent] = []
+        for name in notchPages {
+            switch name {
+            case "meetings": pages.append(.meetings(lastCards))
+            case "news":
+                if let n = newsSummary {
+                    pages.append(.news(n, votes: NewsSource.effectiveVotes(n, overlay: newsVotes),
+                                       opened: NewsSource.effectiveOpens(n, opens: newsOpens)))
+                }
+            case "weather": if let w = weatherSummary { pages.append(.weather(w)) }
+            case "finance": if let f = financeSummary { pages.append(.finance(f)) }
+            default: break
+            }
         }
-        if let w = weatherSummary { pages.append(.weather(w)) }
-        if let f = financeSummary { pages.append(.finance(f)) }
+        // The panel needs at least one page; meetings has no data condition.
+        if pages.isEmpty { pages = [.meetings(lastCards)] }
         let keep = min(carousel.index, pages.count - 1)
         carousel.pages = pages
         carousel.index = max(0, keep)

@@ -82,10 +82,24 @@ to place its window in a space at a level above the menu bar. boring.notch
 uses the same technique. Because it uses private APIs, this app cannot ship on
 the Mac App Store.
 
+## Configuration
+
+Every setting is in `~/Library/Application Support/FreeDesk/config.json`
+(created with defaults at the first start). The Settings window edits the same
+values: open FreeDesk again while it runs, or right-click the notch bar →
+Settings…. An edit in either one appears in the other at once; a file with a
+problem is not applied, and Settings shows the problem and its line. Format,
+rules and an example: `docs/config.md`, `docs/config.schema.json`,
+`docs/examples/config.example.json`.
+
 ## Package layout
 
-- `app/Sources/FreeDeskCore`: logic without AppKit UI, unit-tested.
-- `app/Sources/FreeDeskApp`: the AppKit app (executable `FreeDesk`).
+- `app/Sources/FreeDeskCore`: logic without AppKit UI, unit-tested: the
+  configuration model, validation and migration (`Config/`), the JSON parser
+  and printer that keep key order and line numbers (`JSON/`), and the file
+  watcher and configuration store (`Files/`).
+- `app/Sources/FreeDeskApp`: the AppKit app (executable `FreeDesk`); the
+  Settings window is in `Settings/`, the app's configuration owner in `Config/`.
 - `app/Tests/FreeDeskCoreTests`: Swift Testing tests for `FreeDeskCore`.
 - `launchd/`: the launchd job template that `tools/install-launchd.sh` fills in.
 
