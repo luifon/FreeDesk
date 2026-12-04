@@ -67,6 +67,7 @@ enum WidgetRegistry {
         BuiltInWidget.spotify.rawValue: { SpotifyWidget() },
         BuiltInWidget.controls.rawValue: { ControlsWidget() },
         BuiltInWidget.workspace.rawValue: { WorkspaceWidget() },
+        BuiltInWidget.quickNote.rawValue: { QuickNoteWidget() },
     ]
 
     /// Built-in widgets that the host makes at start and not only when a

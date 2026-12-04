@@ -96,11 +96,15 @@ public struct DockContent: Equatable, Sendable {
 ///   the plain browser icon) does not hide it. To hide an instance, remove
 ///   its rule.
 /// - Downloads and Trash are never shown (FreeDesk has no such entries).
+/// - A widget id in `disabledWidgets` (`WidgetSettings.disabledWidgets`, a
+///   built-in widget turned off in Settings) gets no tile, also when the
+///   workspace lists it.
 public enum DockModel {
     /// `appName` gives the installed app's name for a bundle id (`nil` when
     /// it is not installed); it names pinned apps that do not run.
     public static func build(workspace: Workspace, settings: DockSettings,
                              processes: [RunningProcess], ownPid: Int32? = nil,
+                             disabledWidgets: Set<String> = [],
                              appName: (String) -> String? = { _ in nil }) -> DockContent {
         let rulesById = Dictionary(settings.instances.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let widgetByBundle = Dictionary(settings.appWidgets.map { ($0.bundleId.lowercased(), $0.widget) },
@@ -189,7 +193,7 @@ public enum DockModel {
             apps: apps,
             folders: workspace.folders.enumerated().map { DockFolderEntry(index: $0.offset, path: $0.element.path, label: $0.element.label) },
             links: workspace.links.enumerated().map { DockLinkEntry(index: $0.offset, url: $0.element.url, label: $0.element.label) },
-            widgets: workspace.widgets)
+            widgets: workspace.widgets.filter { !disabledWidgets.contains($0) })
     }
 
     public static func appKey(_ bundleId: String) -> String { "app:" + bundleId }

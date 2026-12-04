@@ -223,6 +223,13 @@ public struct WidgetSettings: Equatable, Sendable {
         self.focus = focus
         self.custom = custom
     }
+
+    /// Built-in widgets that are turned off with their own setting
+    /// (`quickNote.enabled`). The Dock shows no tile for them, also when a
+    /// workspace's `widgets` list names them.
+    public var disabledWidgets: Set<String> {
+        quickNote.enabled ? [] : [BuiltInWidget.quickNote.rawValue]
+    }
 }
 
 /// Two thresholds: the first turns a value amber, the second red.

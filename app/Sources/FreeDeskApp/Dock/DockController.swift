@@ -121,7 +121,7 @@ final class DockController {
     private func refresh() {
         processes = runningApps.snapshot()
         content = DockModel.build(workspace: workspace, settings: config.dock, processes: processes,
-                                  ownPid: getpid(),
+                                  ownPid: getpid(), disabledWidgets: config.widgets.disabledWidgets,
                                   appName: { SystemCatalog.isInstalled($0) ? SystemCatalog.appName($0) : nil })
         // Minimized windows of another workspace do not show in this
         // workspace's Dock: an app that is not pinned here and has windows
