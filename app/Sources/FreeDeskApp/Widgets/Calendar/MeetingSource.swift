@@ -22,25 +22,18 @@ final class MeetingSource {
 enum MeetingColors {
     static func ns(_ c: HexColor) -> NSColor { CalendarStyle.color(c) }
 
-    static func background(_ u: MeetingUrgency, on surface: MeetingSurface) -> NSColor {
-        ns(MeetingPalette.background(u, on: surface))
+    /// The fill of a state; `bright` is the flash step of a red meeting.
+    static func fill(_ u: MeetingUrgency, on surface: MeetingSurface, bright: Bool = false) -> NSColor {
+        let base = MeetingPalette.background(u, on: surface)
+        return ns(bright ? MeetingPalette.flashed(base) : base)
     }
 
-    static func ink(_ u: MeetingUrgency) -> NSColor { ns(MeetingPalette.ink(u)) }
-
-    /// Secondary text (the people line) on each background, from the
-    /// approved mock.
-    static func secondary(_ u: MeetingUrgency) -> NSColor {
-        switch u {
-        case .calm: return CalendarStyle.faint
-        case .soon: return CalendarStyle.onAmberSecondary
-        case .now: return CalendarStyle.onRedSecondary
-        }
-    }
-
-    /// The calendar-colored text (time, calendar name) on each background.
-    static func calendarText(_ c: HexColor, _ u: MeetingUrgency, on surface: MeetingSurface) -> NSColor {
-        ns(MeetingPalette.calendarText(c, urgency: u, on: surface))
+    /// Title, calendar and people colors, readable on every fill of the
+    /// state (`MeetingPalette.text`).
+    static func text(_ calendar: HexColor, _ u: MeetingUrgency, on surface: MeetingSurface)
+        -> (title: NSColor, calendar: NSColor, people: NSColor) {
+        let t = MeetingPalette.text(calendar: calendar, urgency: u, on: surface)
+        return (ns(t.title), ns(t.calendar), ns(t.people))
     }
 
     /// The recording text: the mock's `#ff5b4f`.

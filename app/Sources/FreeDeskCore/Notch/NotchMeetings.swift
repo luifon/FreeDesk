@@ -35,10 +35,17 @@ extension HexColor {
     /// else the smallest step toward `ink` that has it (so the color keeps
     /// as much of its hue as the contrast allows); else `ink`.
     public func readable(on background: HexColor, toward ink: HexColor, minimum: Double) -> HexColor {
-        if contrast(with: background) >= minimum { return self }
-        for step in 1...20 {
-            let c = mixed(with: ink, Double(step) / 20)
-            if c.contrast(with: background) >= minimum { return c }
+        readable(on: [background], toward: ink, minimum: minimum)
+    }
+
+    /// The same for several backgrounds (the steps of a flash): the result
+    /// has `minimum` contrast with each of them.
+    public func readable(on backgrounds: [HexColor], toward ink: HexColor, minimum: Double) -> HexColor {
+        func ok(_ c: HexColor) -> Bool { backgrounds.allSatisfy { c.contrast(with: $0) >= minimum } }
+        if ok(self) { return self }
+        for step in 1...40 {
+            let c = mixed(with: ink, Double(step) / 40)
+            if ok(c) { return c }
         }
         return ink
     }
@@ -52,8 +59,29 @@ public enum MeetingSurface: Sendable {
     case card
 }
 
-/// The colors of the notch's meeting bar and cards. The values are the
-/// approved mock's (`--urg`, `--red`, the card `#151517`).
+/// The text colors of one meeting on one surface.
+public struct MeetingTextColors: Equatable, Sendable {
+    /// The title.
+    public var title: HexColor
+    /// The time, the countdown and the calendar name: the calendar's color,
+    /// made readable.
+    public var calendar: HexColor
+    /// The invited people.
+    public var people: HexColor
+}
+
+/// The colors of the notch's meeting bar and cards. The fills are the
+/// approved mock's (`--urg`, `--red`, the card `#151517`); a red meeting
+/// flashes between the red fill and the same fill made 1.45 times brighter
+/// (the mock's `filter: brightness(1.45)`).
+///
+/// Every text color has a contrast of at least `minimumTextContrast` with
+/// every fill its state shows (both flash steps for red). On red the text is
+/// dark: white text has only 4.2:1 on the red fill and 2.8:1 on its bright
+/// step, while black has 4.8:1 and 7.6:1. So on red every text, the
+/// calendar text included, is nearly black (a calendar color reaches 4.5:1
+/// on red only when it is almost black); the calendar's hue stays in the
+/// 3-point line, which keeps the calendar's own color in every state.
 public enum MeetingPalette {
     public static let amber = HexColor(red: 0xe6, green: 0xb7, blue: 0x2e)
     public static let red = HexColor(red: 0xd2, green: 0x4b, blue: 0x3b)
@@ -61,11 +89,17 @@ public enum MeetingPalette {
     public static let bar = HexColor(red: 0, green: 0, blue: 0)
     /// Main text on amber, on red and on the dark calm backgrounds.
     public static let onAmber = HexColor(red: 0x1a, green: 0x14, blue: 0x00)
-    public static let onRed = HexColor(red: 0xff, green: 0xff, blue: 0xff)
+    public static let onRed = HexColor(red: 0x0d, green: 0x02, blue: 0x00)
     public static let onDark = HexColor(red: 0xee, green: 0xee, blue: 0xee)
-    /// The minimum contrast of calendar-colored text with its background
-    /// (WCAG 2 level for user-interface text and large text).
-    public static let minimumTextContrast = 3.0
+    /// Secondary text (the people line) before the contrast rule.
+    public static let peopleOnDark = HexColor(red: 0x8c, green: 0x8c, blue: 0x8c)
+    public static let peopleOnAmber = HexColor(red: 0x3a, green: 0x2f, blue: 0x00)
+    public static let peopleOnRed = HexColor(red: 0x3d, green: 0x0e, blue: 0x08)
+    /// The flash step: each part multiplied by this factor.
+    public static let flashBrightness = 1.45
+    /// The minimum contrast of every meeting text with its backgrounds (WCAG
+    /// 2 level AA for normal-size text; the notch text is 10 to 12.5 points).
+    public static let minimumTextContrast = 4.5
 
     public static func background(_ urgency: MeetingUrgency, on surface: MeetingSurface) -> HexColor {
         switch urgency {
@@ -73,6 +107,18 @@ public enum MeetingPalette {
         case .soon: return amber
         case .now: return red
         }
+    }
+
+    /// The bright flash step of `fill`.
+    public static func flashed(_ fill: HexColor) -> HexColor {
+        func part(_ v: UInt8) -> Double { min(1, Double(v) / 255 * flashBrightness) }
+        return HexColor(unitRed: part(fill.red), green: part(fill.green), blue: part(fill.blue))
+    }
+
+    /// Every fill the state shows: red has both flash steps.
+    public static func backgrounds(_ urgency: MeetingUrgency, on surface: MeetingSurface) -> [HexColor] {
+        let base = background(urgency, on: surface)
+        return urgency == .now ? [base, flashed(base)] : [base]
     }
 
     public static func ink(_ urgency: MeetingUrgency) -> HexColor {
@@ -83,12 +129,26 @@ public enum MeetingPalette {
         }
     }
 
-    /// The color of the time text and the calendar name: the calendar's
-    /// color, moved toward the state's main text color only as far as
-    /// needed to reach `minimumTextContrast` on the state's background (a
-    /// yellow calendar on the amber background, for example).
-    public static func calendarText(_ calendar: HexColor, urgency: MeetingUrgency, on surface: MeetingSurface) -> HexColor {
-        calendar.readable(on: background(urgency, on: surface), toward: ink(urgency), minimum: minimumTextContrast)
+    private static func people(_ urgency: MeetingUrgency) -> HexColor {
+        switch urgency {
+        case .calm: return peopleOnDark
+        case .soon: return peopleOnAmber
+        case .now: return peopleOnRed
+        }
+    }
+
+    /// The text colors for a meeting of `calendar` color. The calendar color
+    /// and the people color are moved toward the state's main text color
+    /// only as far as needed to reach `minimumTextContrast` on every fill
+    /// of the state, so the calendar's hue stays where the contrast allows.
+    public static func text(calendar: HexColor, urgency: MeetingUrgency, on surface: MeetingSurface) -> MeetingTextColors {
+        let fills = backgrounds(urgency, on: surface)
+        let ink = ink(urgency)
+        return MeetingTextColors(
+            title: ink.readable(on: fills, toward: ink == onDark ? HexColor(red: 255, green: 255, blue: 255) : bar,
+                                minimum: minimumTextContrast),
+            calendar: calendar.readable(on: fills, toward: ink, minimum: minimumTextContrast),
+            people: people(urgency).readable(on: fills, toward: ink, minimum: minimumTextContrast))
     }
 }
 
@@ -109,9 +169,11 @@ public struct NotchMeetingCard: Equatable, Sendable, Identifiable {
     /// "with Ana Example, Ben Sample +2"; `nil` without invited people.
     public var people: String?
     public var urgency: MeetingUrgency
+    /// The end of the occurrence: an acknowledgement is kept until then.
+    public var end: Date
 
     public init(id: String, title: String, calendarName: String, color: HexColor, span: String, countdown: String,
-                people: String?, urgency: MeetingUrgency) {
+                people: String?, urgency: MeetingUrgency, end: Date = .distantFuture) {
         self.id = id
         self.title = title
         self.calendarName = calendarName
@@ -120,12 +182,14 @@ public struct NotchMeetingCard: Equatable, Sendable, Identifiable {
         self.countdown = countdown
         self.people = people
         self.urgency = urgency
+        self.end = end
     }
 
     /// "10:00 – 10:30 · in 12m".
     public var timeLine: String { "\(span) · \(countdown)" }
 
-    /// A red card flashes (5 minutes or less before the start, or live).
+    /// A red card flashes (5 minutes or less before the start, or live)
+    /// until it is acknowledged (`MeetingAcknowledgements`).
     public var flashes: Bool { urgency == .now }
 }
 
@@ -151,7 +215,7 @@ public enum NotchMeetings {
                     span: CalendarText.span(e, days.calendar, separator: " – "),
                     countdown: CalendarTileModel.when(e, now: now, days: days),
                     people: peopleLine(e.attendees),
-                    urgency: rules.urgency(start: e.start, end: e.end, now: now))
+                    urgency: rules.urgency(start: e.start, end: e.end, now: now), end: e.end)
             }
     }
 
@@ -254,8 +318,58 @@ public struct NotchBarState: Equatable, Sendable {
     }
 
     /// The bar flashes while its meeting is red and not acknowledged.
-    public func flashes(acknowledged: Set<String>) -> Bool {
+    public func flashes(_ acknowledged: MeetingAcknowledgements) -> Bool {
         guard kind == .meeting, urgency == .now, let id = meetingId else { return false }
         return !acknowledged.contains(id)
+    }
+}
+
+// MARK: Acknowledgements and the flash
+
+/// Meetings whose red flash the operator stopped with a click on the card.
+///
+/// - Only a red card (5 minutes or less before the start, or live) can be
+///   acknowledged. A click on an amber or calm card records nothing, so the
+///   flash still starts at 5 minutes.
+/// - An acknowledgement is keyed by the occurrence id (one per calendar
+///   copy) and kept until the occurrence ends, also while the meeting is not
+///   among the cards shown (an earlier meeting pushed it out of the first
+///   four).
+public struct MeetingAcknowledgements: Equatable, Sendable {
+    /// Occurrence id → end of the occurrence.
+    public private(set) var entries: [String: Date] = [:]
+
+    public init() {}
+
+    /// Records `card` when it is red; returns true when it was recorded.
+    @discardableResult
+    public mutating func acknowledge(_ card: NotchMeetingCard) -> Bool {
+        guard card.urgency == .now else { return false }
+        entries[card.id] = card.end
+        return true
+    }
+
+    public func contains(_ id: String) -> Bool { entries[id] != nil }
+
+    /// A card flashes while it is red and not acknowledged.
+    public func flashes(_ card: NotchMeetingCard) -> Bool { card.flashes && !contains(card.id) }
+
+    /// Drops the acknowledgements of occurrences that ended at or before
+    /// `now`.
+    public mutating func prune(now: Date) {
+        entries = entries.filter { $0.value > now }
+    }
+}
+
+/// When the 2-per-second flash timer runs: only while a flash is on the
+/// screen. The bar is always on the screen; the cards only while the panel
+/// is open on the meetings page, and only the first `NotchMeetings.maxCards`
+/// are drawn.
+public enum NotchFlash {
+    public static func needsTimer(bar: NotchBarState, cards: [NotchMeetingCard], acknowledged: MeetingAcknowledgements,
+                                  expanded: Bool, meetingsPageShown: Bool) -> Bool {
+        if bar.flashes(acknowledged) { return true }
+        guard expanded && meetingsPageShown else { return false }
+        return cards.prefix(NotchMeetings.maxCards).contains { acknowledged.flashes($0) }
     }
 }

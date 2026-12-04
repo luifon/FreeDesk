@@ -14,6 +14,12 @@ final class SummaryPanelView: NSView, WidgetPanelContent {
 
     /// The first baseline is this far below the top.
     static let topInset: CGFloat = 28
+    /// The chart's height, and the space it takes with the gap below it.
+    /// A mover row's text rises about 14 points above its origin, so the
+    /// first row starts 20 points below the chart (6 points of free space);
+    /// with a 10-point gap the chart's fill reached into that row.
+    static let chartHeight: CGFloat = 34
+    static let chartBlock: CGFloat = chartHeight + 20
 
     func preferredHeight(width: CGFloat) -> CGFloat {
         // The same heights as the notch finance page before the widget
@@ -21,7 +27,7 @@ final class SummaryPanelView: NSView, WidgetPanelContent {
         // three movers.
         var h: CGFloat = 34 + 22 * CGFloat(panel.lines.count)
         if panel.delta != nil { h += 28 }
-        if panel.series.count > 1 { h += 44 }
+        if panel.series.count > 1 { h += Self.chartBlock }
         h += CGFloat(min(3, panel.movers.count)) * 22
         return h
     }
@@ -55,8 +61,8 @@ final class SummaryPanelView: NSView, WidgetPanelContent {
         }
 
         if panel.series.count > 1 {
-            drawSparkline(panel.series, in: NSRect(x: c.minX, y: y - 34, width: c.width, height: 34))
-            y -= 44
+            drawSparkline(panel.series, in: NSRect(x: c.minX, y: y - Self.chartHeight, width: c.width, height: Self.chartHeight))
+            y -= Self.chartBlock
         }
         for m in panel.movers.prefix(3) { drawMover(m, at: y, width: c.width, x: c.minX); y -= 22 }
     }

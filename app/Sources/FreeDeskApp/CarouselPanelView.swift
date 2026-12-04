@@ -39,6 +39,11 @@ final class CarouselPanelView: NSView {
     static let cardGap: CGFloat = 8
     static let dotsH: CGFloat = 28
     static let arrowZone: CGFloat = 44
+    /// The meetings page has no arrows: its cards and header sit this far
+    /// from each side, as in the approved mock. The dots select pages.
+    static let meetingsMargin: CGFloat = 14
+    /// Distance between page dots, and the width of each dot's click area.
+    static let dotGap: CGFloat = 12
 
     static func panelHeight(meetingCards n: Int) -> CGFloat {
         let c = max(1, min(NotchMeetings.maxCards, n))
@@ -50,15 +55,25 @@ final class CarouselPanelView: NSView {
         headerH + binder.view.preferredHeight(width: width - arrowZone * 2) + dotsH
     }
 
-    /// A click on a flashing meeting card acknowledges it: its flash and
-    /// the bar's flash stop.
+    /// A click on a flashing (red, not acknowledged) meeting card
+    /// acknowledges it: its flash and the bar's flash stop.
     var onCardClick: ((String) -> Void)?
     private var cardHits: [(rect: NSRect, id: String)] = []
     /// Meetings acknowledged by a click; they no longer flash.
-    var acknowledged: Set<String> = [] { didSet { if acknowledged != oldValue { needsDisplay = true } } }
-    /// The bright step of the flash of red meeting cards.
-    var flashBright = false { didSet { if flashBright != oldValue { needsDisplay = true } } }
+    var acknowledged = MeetingAcknowledgements() { didSet { if acknowledged != oldValue { needsDisplay = true } } }
+    /// The bright step of the flash of red meeting cards. A change redraws
+    /// only the flashing cards.
+    var flashBright = false {
+        didSet {
+            guard flashBright != oldValue else { return }
+            for r in flashRects { setNeedsDisplay(r.insetBy(dx: -1, dy: -1)) }
+        }
+    }
+    /// The rectangles of the cards that flash, from the last draw.
+    private var flashRects: [NSRect] = []
     private var hoveredCard: String?
+    private var hoveredDot: Int?
+    private var dotHits: [(rect: NSRect, index: Int)] = []
     private var pointerTA: NSTrackingArea?
     /// Fired after the visible page changed, so the panel can resize to it.
     var onPageChange: (() -> Void)?
@@ -74,6 +89,14 @@ final class CarouselPanelView: NSView {
     override var isFlipped: Bool { false }
 
     private var currentPage: PageContent? { pages.indices.contains(index) ? pages[index] : nil }
+
+    /// True while the meetings page is shown (the flash timer runs for its
+    /// cards only then).
+    var showsMeetings: Bool { if case .meetings? = currentPage { return true } else { return false } }
+
+    /// Page arrows: on every page with more than one page, except the
+    /// meetings page, which keeps the mock's full-width cards.
+    private var showsArrows: Bool { pages.count > 1 && !showsMeetings }
 
     // MARK: Widget content
 
@@ -119,24 +142,34 @@ final class CarouselPanelView: NSView {
         addTrackingArea(l); addTrackingArea(r)
         leftTA = l; rightTA = r
     }
-    override func mouseMoved(with e: NSEvent) {
+    override func mouseMoved(with e: NSEvent) { updatePointer(e) }
+
+    /// Hover state of the cards and dots under the pointer. Also called
+    /// when the pointer enters the view, so a pointer that lands directly on
+    /// a card shows its hover state before it moves.
+    private func updatePointer(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let id = cardHits.first { $0.rect.contains(p) }?.id
-        guard id != hoveredCard else { return }
+        let dot = dotHits.first { $0.rect.contains(p) }?.index
+        guard id != hoveredCard || dot != hoveredDot else { return }
         hoveredCard = id
-        if hoveredArrow == nil { (id == nil ? NSCursor.arrow : NSCursor.pointingHand).set() }
+        hoveredDot = dot
+        if hoveredArrow == nil { (id == nil && dot == nil ? NSCursor.arrow : NSCursor.pointingHand).set() }
         needsDisplay = true
     }
     override func mouseEntered(with e: NSEvent) {
-        guard let s = e.trackingArea?.userInfo?["side"] as? String, pages.count > 1 else { return }
+        if e.trackingArea?.userInfo?["cards"] != nil { updatePointer(e); return }
+        guard let s = e.trackingArea?.userInfo?["side"] as? String, showsArrows else { return }
         hoveredArrow = (s == "left") ? .left : .right; NSCursor.pointingHand.set(); needsDisplay = true
     }
     override func mouseExited(with e: NSEvent) {
         if e.trackingArea?.userInfo?["cards"] != nil {
-            if hoveredCard != nil { hoveredCard = nil; NSCursor.arrow.set(); needsDisplay = true }
+            if hoveredCard != nil || hoveredDot != nil {
+                hoveredCard = nil; hoveredDot = nil; NSCursor.arrow.set(); needsDisplay = true
+            }
             return
         }
-        guard e.trackingArea?.userInfo?["side"] != nil else { return }
+        guard e.trackingArea?.userInfo?["side"] != nil, hoveredArrow != nil else { return }
         hoveredArrow = nil; NSCursor.arrow.set(); needsDisplay = true
     }
 
@@ -144,21 +177,30 @@ final class CarouselPanelView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if pages.count > 1 && p.x < Self.arrowZone { page(-1); return }
-        if pages.count > 1 && p.x > bounds.maxX - Self.arrowZone { page(1); return }
+        if let dot = dotHits.first(where: { $0.rect.contains(p) }) { select(dot.index); return }
+        if showsArrows && p.x < Self.arrowZone { page(-1); return }
+        if showsArrows && p.x > bounds.maxX - Self.arrowZone { page(1); return }
         if let hit = cardHits.first(where: { $0.rect.contains(p) }) { onCardClick?(hit.id); return }
         if case .widget(let b)? = currentPage { b.view.surroundingClicked() }
     }
 
     func page(_ delta: Int) {
         guard pages.count > 1 else { return }
+        select((index + delta + pages.count) % pages.count, forward: delta > 0)
+    }
+
+    /// Shows page `i` (a click on its dot).
+    func select(_ i: Int, forward: Bool? = nil) {
+        guard pages.indices.contains(i), i != index else { return }
         let t = CATransition()
         t.type = .push
-        t.subtype = delta > 0 ? .fromRight : .fromLeft
+        t.subtype = (forward ?? (i > index)) ? .fromRight : .fromLeft
         t.duration = 0.22
         t.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         layer?.add(t, forKey: "page")
-        index = (index + delta + pages.count) % pages.count
+        hoveredArrow = nil
+        hoveredDot = nil
+        index = i
         onPageChange?()
     }
 
@@ -173,6 +215,8 @@ final class CarouselPanelView: NSView {
         bottomRounded(bounds, radius: cornerRadius).fill()
         guard let page = currentPage else { return }
         cardHits.removeAll()
+        flashRects.removeAll()
+        dotHits.removeAll()
 
         switch page {
         case .meetings(let cards):
@@ -181,12 +225,19 @@ final class CarouselPanelView: NSView {
         case .widget(let b): tag(b.title.uppercased(), right: b.headerRight)
         case .simple(let k, let t, let m): tag(k.uppercased()); drawSimple(t, m)
         }
-        if pages.count > 1 { drawArrowsAndDots() }
+        if showsArrows {
+            drawArrow("‹", side: .left, cx: Self.arrowZone / 2)
+            drawArrow("›", side: .right, cx: bounds.maxX - Self.arrowZone / 2)
+        }
+        if pages.count > 1 { drawDots() }
     }
 
+    /// The left and right inset of the header and the content.
+    private var sideInset: CGFloat { showsMeetings ? Self.meetingsMargin : Self.arrowZone }
+
     private func content() -> NSRect {
-        NSRect(x: Self.arrowZone, y: Self.dotsH,
-               width: bounds.width - Self.arrowZone * 2, height: bounds.height - Self.dotsH - 36)
+        NSRect(x: sideInset, y: Self.dotsH,
+               width: bounds.width - sideInset * 2, height: bounds.height - Self.dotsH - 36)
     }
 
     // MARK: Pages
@@ -202,7 +253,10 @@ final class CarouselPanelView: NSView {
             let r = NSRect(x: c.minX, y: top - Self.cardH, width: c.width, height: Self.cardH)
             drawMeetingCard(card, r)
             // Only a flashing card reacts to a click (it acknowledges it).
-            if card.flashes && !acknowledged.contains(card.id) { cardHits.append((r, card.id)) }
+            if acknowledged.flashes(card) {
+                cardHits.append((r, card.id))
+                flashRects.append(r)
+            }
             top -= Self.cardH + Self.cardGap
         }
     }
@@ -217,25 +271,26 @@ final class CarouselPanelView: NSView {
     /// acknowledged).
     private func drawMeetingCard(_ card: NotchMeetingCard, _ r: NSRect) {
         let u = card.urgency
-        var fill = MeetingColors.background(u, on: .card)
-        let flashing = card.flashes && !acknowledged.contains(card.id)
-        if flashing && flashBright { fill = CalendarStyle.flashed(fill) }
+        let flashing = acknowledged.flashes(card)
+        let fill = MeetingColors.fill(u, on: .card, bright: flashing && flashBright)
         let shape = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
         fill.setFill(); shape.fill()
-
-        NSGraphicsContext.saveGraphicsState()
-        shape.addClip()
-        MeetingColors.ns(card.color).setFill()
-        NSRect(x: r.minX, y: r.minY, width: 3, height: r.height).fill()
-        NSGraphicsContext.restoreGraphicsState()
 
         let hovered = flashing && hoveredCard == card.id
         shape.lineWidth = hovered ? 2 : 1
         (hovered ? Theme.amber : (u == .calm ? Theme.border : fill)).setStroke()
         shape.stroke()
 
-        let ink = MeetingColors.ink(u)
-        let accent = MeetingColors.calendarText(card.color, u, on: .card)
+        // The calendar line after the border, so the border does not cover
+        // part of it.
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).addClip()
+        MeetingColors.ns(card.color).setFill()
+        NSRect(x: r.minX, y: r.minY, width: 3, height: r.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let colors = MeetingColors.text(card.color, u, on: .card)
+        let ink = colors.title, accent = colors.calendar
         let x = r.minX + 13, right = r.maxX - 10
         let nameFont = Theme.mono(10)
         let nameW = min(PanelDrawing.width(card.calendarName, nameFont), (right - x) * 0.4)
@@ -251,7 +306,7 @@ final class CarouselPanelView: NSView {
         if let people = card.people {
             let f = Theme.mono(10)
             PanelDrawing.text(PanelDrawing.truncate(people, right - x, f), NSPoint(x: x, y: r.minY + 7), f,
-                              MeetingColors.secondary(u))
+                              colors.people)
         }
     }
 
@@ -269,29 +324,32 @@ final class CarouselPanelView: NSView {
         let f = Theme.mono(9.5, .semibold)
         let a = NSAttributedString(string: label, attributes: [.font: f, .foregroundColor: Theme.amber, .kern: 1.3])
         let sz = a.size(); let padX: CGFloat = 7
-        let r = NSRect(x: Self.arrowZone, y: bounds.maxY - 26, width: ceil(sz.width) + padX * 2, height: 17)
+        let r = NSRect(x: sideInset, y: bounds.maxY - 26, width: ceil(sz.width) + padX * 2, height: 17)
         Theme.amber.withAlphaComponent(0.09).setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
         let b = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5); b.lineWidth = 1; Theme.amber.withAlphaComponent(0.4).setStroke(); b.stroke()
         a.draw(at: NSPoint(x: r.minX + padX, y: r.midY - sz.height / 2))
         if let right {
             let font = Theme.mono(10)
-            let avail = bounds.maxX - Self.arrowZone - r.maxX - 12
+            let avail = bounds.maxX - sideInset - r.maxX - 12
             let rs = NSAttributedString(string: PanelDrawing.truncate(right, avail, font), attributes: [.font: font, .foregroundColor: Theme.faint])
-            let z = rs.size(); rs.draw(at: NSPoint(x: bounds.maxX - Self.arrowZone - z.width, y: r.midY - z.height / 2))
+            let z = rs.size(); rs.draw(at: NSPoint(x: bounds.maxX - sideInset - z.width, y: r.midY - z.height / 2))
         }
         let divY = bounds.maxY - 36
         let d = NSBezierPath(); d.move(to: NSPoint(x: 0, y: divY)); d.line(to: NSPoint(x: bounds.width, y: divY)); d.lineWidth = 1
         Theme.border.setStroke(); d.stroke()
     }
 
-    private func drawArrowsAndDots() {
-        drawArrow("‹", side: .left, cx: Self.arrowZone / 2)
-        drawArrow("›", side: .right, cx: bounds.maxX - Self.arrowZone / 2)
-        let n = pages.count, gap: CGFloat = 12, rr: CGFloat = 3
+    /// One dot per page; the current page's dot is amber. A click on a dot
+    /// shows its page; a hovered dot is lighter and larger.
+    private func drawDots() {
+        let n = pages.count, gap = Self.dotGap
         var dx = bounds.midX - CGFloat(n - 1) * gap / 2
         for i in 0..<n {
-            (i == index ? Theme.amber : Theme.border).setFill()
-            NSBezierPath(ovalIn: NSRect(x: dx - rr, y: 11, width: rr * 2, height: rr * 2)).fill()
+            let hov = hoveredDot == i && i != index
+            let rr: CGFloat = hov ? 3.5 : 3
+            (i == index ? Theme.amber : (hov ? Theme.faint : Theme.border)).setFill()
+            NSBezierPath(ovalIn: NSRect(x: dx - rr, y: 14 - rr, width: rr * 2, height: rr * 2)).fill()
+            if i != index { dotHits.append((NSRect(x: dx - gap / 2, y: 2, width: gap, height: 24), i)) }
             dx += gap
         }
     }

@@ -33,31 +33,52 @@ struct NotchColorTests {
         #expect(abs(white.contrast(with: white) - 1) < 0.001)
     }
 
-    @Test("A readable calendar color is kept unchanged on the calm card")
+    @Test("A readable calendar color is kept unchanged on the calm card and bar")
     func calmKeepsColor() {
         let blue = HexColor(hex: "#78aaff")!
-        #expect(MeetingPalette.calendarText(blue, urgency: .calm, on: .card) == blue)
-        #expect(MeetingPalette.calendarText(blue, urgency: .calm, on: .bar) == blue)
+        #expect(MeetingPalette.text(calendar: blue, urgency: .calm, on: .card).calendar == blue)
+        #expect(MeetingPalette.text(calendar: blue, urgency: .calm, on: .bar).calendar == blue)
     }
 
-    @Test("Every calendar color reaches the minimum contrast in every state", arguments: [
-        "#78aaff", "#f4be52", "#73e9ac", "#e6b72e", "#d24b3b", "#ffffff", "#000000", "#6c6a63", "#ff9500",
+    @Test("Red has two fills: the base and the 1.45 brighter flash step")
+    func redFrames() {
+        let frames = MeetingPalette.backgrounds(.now, on: .card)
+        #expect(frames.count == 2)
+        #expect(frames[0] == HexColor(hex: "#d24b3b"))
+        #expect(frames[1] == HexColor(red: 0xff, green: 0x6d, blue: 0x56))
+        #expect(MeetingPalette.backgrounds(.soon, on: .card).count == 1)
+    }
+
+    @Test("Title, calendar text and people reach 4.5:1 on every fill of every state", arguments: [
+        "#78aaff", "#4d9fff", "#f4be52", "#73e9ac", "#e6b72e", "#d24b3b", "#ffffff", "#000000", "#6c6a63", "#ff9500",
     ])
     func everyStateReadable(hex: String) {
         let c = HexColor(hex: hex)!
         for u in [MeetingUrgency.calm, .soon, .now] {
             for s in [MeetingSurface.bar, .card] {
-                let text = MeetingPalette.calendarText(c, urgency: u, on: s)
-                #expect(text.contrast(with: MeetingPalette.background(u, on: s)) >= MeetingPalette.minimumTextContrast,
-                        "\(hex) \(u) \(s)")
+                let t = MeetingPalette.text(calendar: c, urgency: u, on: s)
+                for fill in MeetingPalette.backgrounds(u, on: s) {
+                    for (role, color) in [("title", t.title), ("calendar", t.calendar), ("people", t.people)] {
+                        #expect(color.contrast(with: fill) >= 4.5, "\(hex) \(u) \(s) \(role) on \(fill)")
+                    }
+                }
             }
         }
+    }
+
+    @Test("The blue calendar text on red is readable on both flash steps (it was 1.94:1 on the bright step)")
+    func blueOnRed() {
+        let blue = HexColor(hex: "#78aaff")!
+        let t = MeetingPalette.text(calendar: blue, urgency: .now, on: .bar)
+        #expect(t.calendar.luminance < MeetingPalette.red.luminance)   // dark text on red
+        #expect(t.calendar.contrast(with: MeetingPalette.red) >= 4.5)
+        #expect(t.calendar.contrast(with: MeetingPalette.flashed(MeetingPalette.red)) >= 4.5)
     }
 
     @Test("On amber, a yellow calendar is darkened toward the amber ink, not replaced")
     func amberKeepsHue() {
         let yellow = HexColor(hex: "#f4be52")!
-        let text = MeetingPalette.calendarText(yellow, urgency: .soon, on: .card)
+        let text = MeetingPalette.text(calendar: yellow, urgency: .soon, on: .card).calendar
         #expect(text != yellow)
         #expect(text != MeetingPalette.onAmber)
         #expect(text.red > text.blue)   // still a yellow-brown, not grey or blue
@@ -144,8 +165,10 @@ struct NotchBarTests {
         #expect(s.right == "Team calend… · in 3m")
         #expect(s.urgency == .now)
         #expect(s.calendarColor == HexColor(hex: "#78aaff"))
-        #expect(s.flashes(acknowledged: []))
-        #expect(!s.flashes(acknowledged: ["m1"]))
+        #expect(s.flashes(MeetingAcknowledgements()))
+        var ack = MeetingAcknowledgements()
+        ack.acknowledge(next)
+        #expect(!s.flashes(ack))
     }
 
     @Test("Recording comes before the meeting, on the black bar, with the elapsed time")
@@ -156,7 +179,7 @@ struct NotchBarTests {
         #expect(s.left == "● REC pt")
         #expect(s.right == "00:12")
         #expect(s.urgency == .calm)
-        #expect(!s.flashes(acknowledged: []))
+        #expect(!s.flashes(MeetingAcknowledgements()))
     }
 
     @Test("Transcribing after the recording stops")
@@ -180,5 +203,60 @@ struct NotchBarTests {
     @Test("Elapsed time format", arguments: [(0.0, "00:00"), (12.0, "00:12"), (75.0, "01:15"), (3723.0, "1:02:03")])
     func elapsed(seconds: Double, text: String) {
         #expect(NotchBarState.elapsed(since: t0, now: t0.addingTimeInterval(seconds)) == text)
+    }
+}
+
+@Suite("Notch acknowledgements and flash timer")
+struct NotchAcknowledgementTests {
+    func card(_ id: String, _ urgency: MeetingUrgency, endsIn minutes: Double = 30) -> NotchMeetingCard {
+        NotchMeetingCard(id: id, title: "Example", calendarName: "Work", color: .fallback, span: "10:00 – 10:30",
+                         countdown: "in 3m", people: nil, urgency: urgency, end: t0.addingTimeInterval(minutes * 60))
+    }
+
+    @Test("A click during amber records nothing: the red flash still starts at 5 minutes")
+    func amberDoesNotSuppress() {
+        var ack = MeetingAcknowledgements()
+        let amber = ack.acknowledge(card("m", .soon))
+        let calm = ack.acknowledge(card("m", .calm))
+        #expect(!amber && !calm)
+        #expect(ack.flashes(card("m", .now)))
+    }
+
+    @Test("A red click stops the flash of that occurrence only")
+    func redStops() {
+        var ack = MeetingAcknowledgements()
+        let recorded = ack.acknowledge(card("m", .now))
+        #expect(recorded)
+        #expect(!ack.flashes(card("m", .now)))
+        #expect(ack.flashes(card("other", .now)))
+    }
+
+    @Test("Kept while the meeting is not among the shown cards, dropped when the occurrence ends")
+    func keptUntilEnd() {
+        var ack = MeetingAcknowledgements()
+        ack.acknowledge(card("m", .now, endsIn: 30))
+        ack.prune(now: t0.addingTimeInterval(10 * 60))      // the card list no longer has "m"
+        #expect(ack.contains("m"))
+        #expect(!ack.flashes(card("m", .now)))
+        ack.prune(now: t0.addingTimeInterval(30 * 60))
+        #expect(!ack.contains("m"))
+    }
+
+    @Test("Flash timer: on for a flashing bar; for cards only while the meetings page is open")
+    func timerGate() {
+        let none = MeetingAcknowledgements()
+        let red = card("m", .now)
+        let redBar = NotchBarState(kind: .meeting, left: "Example", right: "in 3m", urgency: .now, meetingId: "m")
+        let recording = NotchBarState(kind: .recording, left: "● REC pt", right: "00:01")
+        #expect(NotchFlash.needsTimer(bar: redBar, cards: [red], acknowledged: none, expanded: false, meetingsPageShown: false))
+        #expect(!NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: false, meetingsPageShown: true))
+        #expect(!NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: false))
+        #expect(NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: true))
+        var ack = MeetingAcknowledgements()
+        ack.acknowledge(red)
+        #expect(!NotchFlash.needsTimer(bar: redBar, cards: [red], acknowledged: ack, expanded: true, meetingsPageShown: true))
+        // A fifth red card is not drawn, so it does not need the timer.
+        let hidden = (1...4).map { card("c\($0)", .calm) } + [card("late", .now)]
+        #expect(!NotchFlash.needsTimer(bar: recording, cards: hidden, acknowledged: none, expanded: true, meetingsPageShown: true))
     }
 }

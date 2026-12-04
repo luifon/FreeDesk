@@ -22,7 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dictationSubscription: AnyCancellable?
     /// Updates the elapsed time in the bar once a second while recording.
     private var recordingTimer: Timer?
-    private var acknowledged: Set<String> = []
+    /// Red meetings whose flash was stopped by a click, kept until each
+    /// occurrence ends (`MeetingAcknowledgements`).
+    private var acknowledged = MeetingAcknowledgements()
     private var flashTimer: Timer?
     private var flashBright = false
 
@@ -39,8 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var feedbackEditorOpen = false
     private var mockMode = false
 
-    /// The approved mock's notch panel width.
-    private let expandedWidth: CGFloat = 566
+    /// The meetings page uses the approved mock's width; the other pages
+    /// keep the width they had before P6, so their layout does not change.
+    private let meetingsPageWidth: CGFloat = 566
+    private let otherPageWidth: CGFloat = 470
     private let barExtra: CGFloat = 2            // bottom edge hangs below the notch
     private var bandHeight: CGFloat { geo.topInset + barExtra }
 
@@ -92,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.endReasonMode()
             self.resizeToCurrentPage()
+            self.updateFlash()
         }
 
         panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: bandHeight))
@@ -325,8 +330,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             barMessage = notchShowsMeetings && access == .denied ? "No calendar access" : nil
         }
         meetingCount = lastCards.count
-        // Acknowledgements of meetings that are no longer listed are dropped.
-        acknowledged.formIntersection(lastCards.map(\.id))
+        // An acknowledgement stays until its occurrence ends, also while the
+        // meeting is not among the cards shown.
+        acknowledged.prune(now: service.now())
         carousel.acknowledged = acknowledged
         rebuildPages()
         updateBar()
@@ -444,24 +450,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: ≤5-minute flash
 
+    /// A click on a red card: only a red meeting can be acknowledged, so a
+    /// click while it is amber does not stop the flash at 5 minutes.
     private func acknowledge(_ id: String) {
-        acknowledged.insert(id)
+        guard let card = lastCards.first(where: { $0.id == id }), acknowledged.acknowledge(card) else { return }
         carousel.acknowledged = acknowledged
         updateFlash()
     }
 
     /// The bar and the red cards flash (the mock's brightness step, 1-second
-    /// period) while a red meeting is not acknowledged.
+    /// period) while a red meeting is not acknowledged. The timer runs only
+    /// while a flash is on the screen (`NotchFlash.needsTimer`): the bar's
+    /// meeting flashes, or the panel shows the meetings page with a flashing
+    /// card. It changes only the flashing parts.
     private func updateFlash() {
-        let cardFlashes = lastCards.contains { $0.flashes && !acknowledged.contains($0.id) }
-        if cardFlashes || bandView.state.flashes(acknowledged: acknowledged) {
+        guard bandView != nil, carousel != nil else { return }
+        let needed = NotchFlash.needsTimer(bar: bandView.state, cards: lastCards, acknowledged: acknowledged,
+                                           expanded: isExpanded, meetingsPageShown: carousel.showsMeetings)
+        if needed {
             if flashTimer == nil {
-                let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-                    guard let self else { return }
-                    self.flashBright.toggle()
-                    self.bandView.flashBright = self.flashBright && self.bandView.state.flashes(acknowledged: self.acknowledged)
-                    self.carousel.flashBright = self.flashBright
-                }
+                let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.flashStep() }
                 RunLoop.main.add(t, forMode: .common)
                 flashTimer = t
             }
@@ -469,10 +477,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             flashTimer?.invalidate()
             flashTimer = nil
             flashBright = false
-            bandView.flashBright = false
-            carousel.flashBright = false
         }
-        if !bandView.state.flashes(acknowledged: acknowledged) { bandView.flashBright = false }
+        applyFlashStep()
+    }
+
+    private func flashStep() {
+        flashBright.toggle()
+        applyFlashStep()
+    }
+
+    private func applyFlashStep() {
+        bandView.flashBright = flashBright && bandView.state.flashes(acknowledged)
+        carousel.flashBright = flashBright && isExpanded && carousel.showsMeetings
     }
 
     // MARK: text-hugging collapsed size
@@ -485,7 +501,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (l, r) = flankWidths()
         let (frame, gapMinX) = geo.collapsedFrame(leftFlank: l, rightFlank: r, barExtra: barExtra)
         bandView.gapMinX = gapMinX
-        panel.setFrame(frame, display: true, animate: false)
+        // The recording time changes every second with the same width: skip
+        // the window update when the frame is the same.
+        if panel.frame != frame { panel.setFrame(frame, display: true, animate: false) }
         bandView.frame = NSRect(x: 0, y: 0, width: frame.width, height: bandHeight)
         carousel.frame = NSRect(x: 0, y: 0, width: frame.width, height: 0)
     }
@@ -523,7 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pageHeight(_ page: PageContent) -> CGFloat {
         switch page {
         case .meetings(let cards): return CarouselPanelView.panelHeight(meetingCards: cards.count)
-        case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: expandedWidth)
+        case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: otherPageWidth)
         case .simple: return CarouselPanelView.panelHeight(meetingCards: 1)
         }
     }
@@ -535,12 +553,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return pageHeight(carousel.pages[carousel.index])
     }
 
+    /// The panel width of the page shown now.
+    private func currentPanelWidth() -> CGFloat {
+        carousel.showsMeetings ? meetingsPageWidth : otherPageWidth
+    }
+
     /// Grow or shrink the open panel to the page the user just navigated to.
     private func resizeToCurrentPage() {
         guard isExpanded else { return }
-        let (frame, gapMinX) = geo.expandedFrame(width: expandedWidth,
+        let (frame, gapMinX) = geo.expandedFrame(width: currentPanelWidth(),
                                                  panelHeight: currentPanelHeight(), barExtra: barExtra)
-        guard frame.height != panel.frame.height else { return }
+        guard frame != panel.frame else { return }
         bandView.gapMinX = gapMinX
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.14
@@ -570,7 +593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let frame: NSRect
         if expanded {
             carousel.isHidden = false
-            let (f, gapMinX) = geo.expandedFrame(width: expandedWidth,
+            let (f, gapMinX) = geo.expandedFrame(width: currentPanelWidth(),
                                                  panelHeight: currentPanelHeight(), barExtra: barExtra)
             bandView.gapMinX = gapMinX
             frame = f
@@ -586,6 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().setFrame(frame, display: true)
         }, completionHandler: { [weak self] in self?.layoutBandAndCarousel(in: frame) })
+        updateFlash()
     }
 
     private func log(_ s: String) {

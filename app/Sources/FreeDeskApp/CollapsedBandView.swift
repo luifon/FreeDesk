@@ -7,10 +7,11 @@ import FreeDeskCore
 ///
 /// - Meeting: at the left a 3-point line in the calendar's color and the
 ///   title; at the right the calendar name and the countdown in the
-///   calendar's color. The background is the urgency: black when calm (the
-///   color of the camera housing), amber at 15 minutes or less, red at 5
-///   minutes or less and while live; red flashes (the mock's brightness
-///   step) until the meeting is acknowledged.
+///   calendar's color, made readable (`MeetingPalette.text`: 4.5:1 on
+///   every fill; dark text on red). The background is the urgency: black
+///   when calm (the color of the camera housing), amber at 15 minutes or
+///   less, red at 5 minutes or less and while live; red flashes (the mock's
+///   brightness step) until the meeting is acknowledged.
 /// - Recording: "● REC pt" and the elapsed time in red on black.
 /// - Transcribing, messages: light text on black.
 final class CollapsedBandView: NSView {
@@ -55,9 +56,8 @@ final class CollapsedBandView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let u = state.urgency
-        var fill = MeetingColors.background(u, on: .bar)
-        if flashBright && state.flashes(acknowledged: []) { fill = CalendarStyle.flashed(fill) }
-        fill.setFill()
+        // The app sets flashBright only while the bar's meeting flashes.
+        MeetingColors.fill(u, on: .bar, bright: flashBright && u == .now).setFill()
         bottomRounded(bounds, radius: cornerRadius).fill()
 
         let ink: NSColor, accent: NSColor, f: NSFont
@@ -65,10 +65,10 @@ final class CollapsedBandView: NSView {
         case .recording:
             (ink, accent, f) = (MeetingColors.recording, MeetingColors.recording, Self.boldFont)
         case .meeting:
-            let c = state.calendarColor ?? .fallback
-            (ink, accent, f) = (MeetingColors.ink(u), MeetingColors.calendarText(c, u, on: .bar), Self.font)
+            let t = MeetingColors.text(state.calendarColor ?? .fallback, u, on: .bar)
+            (ink, accent, f) = (t.title, t.calendar, Self.font)
         case .transcribing, .message, .empty:
-            (ink, accent, f) = (MeetingColors.ink(.calm), CalendarStyle.muted, Self.font)
+            (ink, accent, f) = (MeetingColors.ns(MeetingPalette.onDark), CalendarStyle.muted, Self.font)
         }
 
         let h = bounds.height

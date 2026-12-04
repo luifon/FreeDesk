@@ -41,10 +41,24 @@ the calendar widget. Each card shows:
 
 The background is the urgency: dark when calm, amber at 15 minutes or less,
 red at 5 minutes or less and while live. A red card flashes (the bright
-step of the mock, a 1-second period) together with the bar. Click a
-flashing card to acknowledge the meeting: its flash and the bar's flash
-stop. Only flashing cards react to a click; they show an amber border and the
-pointer cursor on hover.
+step of the mock, a 1-second period) together with the bar.
+
+Click a flashing card to acknowledge the meeting: its flash and the bar's
+flash stop, and the red background stays. Only red cards can be
+acknowledged, so a click on an amber card does not stop the flash that
+starts at 5 minutes; only flashing cards react to a click, with an amber
+border and the pointer cursor on hover. An acknowledgement belongs to the
+occurrence (one per calendar copy) and lasts until that occurrence ends, also
+while the meeting is not among the four cards shown.
+
+The flash timer (two steps per second) runs only while a flash is on the
+screen: the bar's meeting flashes, or the panel shows the meetings page with
+a flashing card. Each step redraws only the bar or the flashing cards.
+
+The meetings page is 566 points wide (the mock's width) with cards 14 points
+from each side and no page arrows. The other pages keep the 470-point width
+and the arrows they had before. On every page the dots at the bottom select a
+page (hover state and pointer cursor).
 
 ## Calendar colors
 
@@ -54,16 +68,22 @@ calendar widget (`CalendarAppearance`): `widgets.calendar.calendars` in
 the calendar's own color in the Calendar app, else blue (`#4d9fff`).
 
 The line uses the calendar's color unchanged in every state. The time text
-and the calendar name use the calendar's color too, but a color with a
-contrast ratio below 3:1 against the background (WCAG 2, level for interface
-text) is moved toward the state's text color (light on black and red, dark
-brown on amber) only as far as needed to reach 3:1. A yellow calendar on the
-amber background, for example, is shown as a darker yellow-brown.
+and the calendar name use the calendar's color too. Every text on a meeting
+(title, time and calendar name, people) has a contrast ratio of at least
+4.5:1 (WCAG 2 level AA for normal text) against every fill its state shows;
+for red that is the red fill and its bright flash step (`#ff6d56`). A color
+below 4.5:1 is moved toward the state's main text color (light on black,
+dark brown on amber, near-black on red) only as far as needed. On red the
+text is dark: white text has 4.2:1 on the red fill and 2.8:1 on the bright
+step, and black has only 4.8:1 on the red fill, so on red every text, the
+calendar text included, is nearly black; the calendar's hue stays in the
+line. A yellow calendar on amber is shown as a dark yellow-brown.
 
 | Name | Value |
 |---|---|
 | amber background | `#e6b72e` |
-| red background | `#d24b3b` |
+| red background | `#d24b3b`, bright step `#ff6d56` |
+| text on red | `#0d0200` |
 | calm card | `#151517` |
 | calm bar | `#000000` |
 | recording text | `#ff5b4f` |
