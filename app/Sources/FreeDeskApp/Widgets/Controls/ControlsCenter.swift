@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import Combine
 import FreeDeskCore
 
@@ -9,18 +10,23 @@ import FreeDeskCore
 ///
 /// Dictation (the rules of the earlier Hammerspoon setup, `DictationMachine`):
 /// a dictation key or a pt / en button runs `<command> start`; either key
-/// runs `<command> stop <lang>` with the language of the key that started.
-/// The command's standard output is put on the clipboard, ⌘V is posted to
-/// the focused app (`CGEvent`; needs Accessibility), and the earlier
-/// clipboard contents are put back 0.4 s later (`ClipboardRestore`).
-/// The recorder runs as FreeDesk's child, so macOS asks for the Microphone
-/// permission for FreeDesk.
+/// runs `<command> stop <lang>` with the language and the command of the
+/// recording. The command's standard output is put on the clipboard, ⌘V is
+/// posted to the focused app (`CGEvent`; needs Accessibility), and the
+/// earlier clipboard contents are put back 0.4 s later (`ClipboardRestore`).
+/// While macOS Secure Input is on, a key starts no recording and no
+/// transcript is pasted (`DictationDelivery`): the panel keeps the text with
+/// a Copy button and the clipboard is not changed. The recorder runs as
+/// FreeDesk's child, so macOS asks for the Microphone permission for
+/// FreeDesk.
 ///
 /// Microphone mute (`MicMuteController`): every input device is muted (or
-/// set to volume 0 when it has no mute control), devices that appear while
-/// muted are muted too, and unmute restores each device's earlier values.
-/// Quitting FreeDesk unmutes; after a crash, the next start unmutes from
-/// `mic-mute.json`.
+/// set to volume 0 when it has no mute control) only after its earlier
+/// values are written to `mic-mute.json`; devices that appear while muted
+/// are muted too, and unmute restores each device's earlier values. FreeDesk
+/// holds `mic-mute.lock` while it runs. Quitting FreeDesk unmutes; after a
+/// crash, the next start unmutes from `mic-mute.json`; while FreeDesk is off,
+/// `freedesk-off` runs `FreeDeskDockGuard restore-mic`.
 ///
 /// For the notch: `phase` publishes the dictation state (language, recording
 /// or transcribing, start time).
@@ -40,9 +46,13 @@ final class ControlsCenter {
     private var hardware: AudioHardware!
     private var coreAudio: CoreAudioHardware?
     private(set) var mic: MicMuteController!
+    private var micLock: FileLock?
     private var machine = DictationMachine()
-    private var command: [String] = []
     private var settings = DictationSettings()
+    private var dictationKeys = DictationKeys(pt: nil, en: nil)
+    private var clipboard = ClipboardRestore<[NSPasteboardItem]>()
+    /// The microphone state shown on the tile and in the panel.
+    private(set) var micStatus = MicMuteController.Status(muted: false, live: [], pending: [], journalError: nil)
     /// A short message about the last mute change, and one about the last
     /// output change.
     private(set) var micNotice: DictationNotice?
@@ -56,15 +66,13 @@ final class ControlsCenter {
     func configure(_ config: FreeDeskConfig, mock: Bool) {
         if !started { start(mock: mock) }
         settings = config.dictation
-        command = config.dictation.command
         guard !isMock else { return }
         let keySet = DictationKeys(config.dictation)
+        dictationKeys = keySet
         keys.apply(keySet, forceTap: ProcessInfo.processInfo.environment["FREEDESK_DICTATION_KEYS"] == "tap")
         for p in keys.problems { freedeskLog("dictation: \(p)") }
-        // Secure Input matters only for keys that it stops (event-tap keys
-        // without Command or Control).
-        dictationKeys = keySet
-        secureInput.setActive(!keySet.pausedBySecureInput(paths: keys.paths).isEmpty)
+        // Secure Input pauses every key; watch it while a key is set.
+        secureInput.setActive(!keySet.all.isEmpty)
         changed.send()
     }
 
@@ -77,46 +85,82 @@ final class ControlsCenter {
             hardware = fake
             mic = MicMuteController(hardware: fake, store: MicMuteStore(url: folder.appendingPathComponent("mic-mute.mock.json")))
             applyMockState(ProcessInfo.processInfo.environment["FREEDESK_MOCK_CONTROLS"] ?? "")
-        } else {
-            let audio = CoreAudioHardware()
-            coreAudio = audio
-            hardware = audio
-            mic = MicMuteController(hardware: audio, store: MicMuteStore(url: folder.appendingPathComponent(MicMuteStore.fileName)),
-                                    log: freedeskLog)
-            mic.restoreAtStart()
-            audio.onChange = { [weak self] in
+            refreshMicStatus()
+            return
+        }
+        // FreeDesk manages the microphones while it runs; a restore-mic
+        // helper that runs from an earlier Turn off stops when it sees this.
+        let lock = FileLock(url: folder.appendingPathComponent(MicMuteStore.lockFileName))
+        if lock.lock(timeout: 5) { micLock = lock } else {
+            freedeskLog("mic: another process holds \(MicMuteStore.lockFileName); FreeDesk manages the microphones anyway")
+        }
+        let audio = CoreAudioHardware()
+        coreAudio = audio
+        hardware = audio
+        mic = MicMuteController(hardware: audio, store: MicMuteStore(url: folder.appendingPathComponent(MicMuteStore.fileName)),
+                                log: freedeskLog)
+        if let report = mic.restoreAtStart(), !report.isComplete {
+            micNotice = DictationNotice(text: Self.restoreText(report), isError: true, at: Date())
+        }
+        audio.onChange = { [weak self] in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 let report = self.mic.devicesChanged()
-                if !report.changed.isEmpty, self.mic.isMuted {
+                if self.mic.isMuted, !report.changed.isEmpty {
                     self.micNotice = DictationNotice(text: "Muted \(report.changed.joined(separator: ", ")) too", isError: false, at: Date())
-                    self.changedWithNotice()
-                } else {
-                    self.changed.send()
+                } else if !self.mic.isMuted, !report.changed.isEmpty {
+                    self.micNotice = DictationNotice(text: "Restored \(report.changed.joined(separator: ", "))", isError: false, at: Date())
                 }
+                if let e = report.journalError {
+                    self.micNotice = DictationNotice(text: "Not muted: \(e)", isError: true, at: Date())
+                }
+                self.refreshMicStatus()
+                self.changedWithNotice()
             }
-            audio.startListening()
-            keys.onPress = { [weak self] language in self?.toggleDictation(language) }
-            secureInput.onChange = { [weak self] in self?.changed.send() }
-            // Quitting FreeDesk (Quit, SIGTERM from launchd or freedesk-off:
-            // both end in exit()) unmutes and stops a running recorder.
-            atexit {
-                guard Thread.isMainThread else { return }
-                MainActor.assumeIsolated { ControlsCenter.shared.quitting() }
-            }
+        }
+        audio.startListening()
+        refreshMicStatus()
+        keys.onPress = { [weak self] language in self?.toggleDictation(language, trigger: .key) }
+        keys.onPathsChanged = { [weak self] in self?.changed.send() }
+        secureInput.onChange = { [weak self] in self?.changed.send() }
+        // Quitting FreeDesk (Quit, SIGTERM from launchd or freedesk-off:
+        // both end in exit()) puts the clipboard back, unmutes, and stops a
+        // running recorder.
+        atexit {
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated { ControlsCenter.shared.quitting() }
         }
     }
 
     private func quitting() {
-        if mic?.isMuted == true || mic?.record.devices.isEmpty == false {
-            mic.unmute()
-            freedeskLog("mic: unmuted on quit")
+        if let saved = clipboard.restoreAtQuit(current: NSPasteboard.general.changeCount) {
+            Self.write(saved)
+            freedeskLog("dictation: put the earlier clipboard back on quit")
         }
-        if case .recording(let language, _) = machine.phase, let argv = DictationCommand.stop(command, language: language) {
+        if mic.isMuted || !mic.record.devices.isEmpty {
+            let report = mic.unmute()
+            if report.isComplete {
+                freedeskLog("mic: unmuted on quit")
+            } else {
+                freedeskLog("mic: on quit, " + Self.restoreText(report) + "; FreeDesk restores the rest at its next start, freedesk-off runs FreeDeskDockGuard restore-mic")
+            }
+        }
+        if let argv = machine.stopAtQuit {
             // The recorder would keep running without FreeDesk; stop it in
             // its own session (the text is not pasted).
             freedeskLog("dictation: FreeDesk quits during a recording; stopping the recorder")
             DetachedProcess.spawn([resolve(argv[0])] + argv.dropFirst())
         }
+        micLock?.unlock()
+    }
+
+    static func restoreText(_ r: MicMuteController.Report) -> String {
+        var parts: [String] = []
+        if !r.changed.isEmpty { parts.append("restored \(r.changed.joined(separator: ", "))") }
+        if !r.failed.isEmpty { parts.append("CoreAudio refused \(r.failed.joined(separator: ", "))") }
+        if !r.pending.isEmpty { parts.append("still muted by FreeDesk: \(r.pending.joined(separator: ", ")) (restored when connected)") }
+        if let e = r.journalError { parts.append(e) }
+        return parts.isEmpty ? "nothing to restore" : parts.joined(separator: "; ")
     }
 
     // MARK: Dictation
@@ -124,10 +168,20 @@ final class ControlsCenter {
     var dictationPhase: DictationPhase { machine.phase }
     func dictationNotice(now: Date = Date()) -> DictationNotice? { machine.visibleNotice(now: now) }
     var dictationSettings: DictationSettings { settings }
-    var commandConfigured: Bool { DictationCommand.start(command) != nil }
+    var commandConfigured: Bool { DictationCommand.start(settings.command) != nil }
+    /// The last transcript that was not pasted.
+    var unpastedText: String? { machine.unpasted }
 
-    /// A dictation key or a pt / en button.
-    func toggleDictation(_ language: DictationLanguage) {
+    /// The Secure Input state now (read at the moment of the call, not the
+    /// one-second watch).
+    private var secureInputNow: SecureInputState {
+        if isMock { return mockSecureInput ? .on(holder: "Example Terminal") : .off }
+        return IsSecureEventInputEnabled() ? .on(holder: SecureInputWatch.holderName()) : .off
+    }
+
+    /// A dictation key (`trigger: .key`) or a pt / en button or quick action
+    /// (`.button`).
+    func toggleDictation(_ language: DictationLanguage, trigger: DictationMachine.Trigger = .button) {
         if isMock {
             mockToggle(language)
             return
@@ -140,7 +194,7 @@ final class ControlsCenter {
                 AVCaptureDevice.requestAccess(for: .audio) { granted in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            if granted { ControlsCenter.shared.toggleDictation(language) } else {
+                            if granted { ControlsCenter.shared.toggleDictation(language, trigger: trigger) } else {
                                 ControlsCenter.shared.denyMicrophone()
                             }
                         }
@@ -154,28 +208,38 @@ final class ControlsCenter {
                 break
             }
         }
-        let effect = machine.press(language, commandConfigured: commandConfigured, now: Date())
+        let secure = secureInputNow
+        let effect = machine.press(language, trigger: trigger, command: settings.command, secureInput: secure, now: Date())
+        if case .runStart = effect, mic.isMuted {
+            machine.setNotice("The microphone is muted: this recording is silent", isError: true, now: Date())
+        }
+        if effect == .none, trigger == .key, secure.isOn, machine.phase == .idle {
+            freedeskLog("dictation: key ignored: Secure Input is on")
+        }
+        perform(effect)
+        publish()
+    }
+
+    private func perform(_ effect: DictationEffect) {
         switch effect {
         case .none:
-            if machine.phase.isTranscribing { freedeskLog("dictation: key ignored while transcribing") }
-        case .runStart(let run):
-            guard let argv = DictationCommand.start(command) else { break }
-            if mic.isMuted {
-                machine.setNotice("The microphone is muted: this recording is silent", isError: true, now: Date())
-            }
-            freedeskLog("dictation: start \(language.rawValue)")
-            runCommand(argv, timeout: DictationCommand.startTimeout) { [weak self] outcome in
+            if machine.stopPending { freedeskLog("dictation: stop waits for start to end") }
+        case .runStart(let run, let argv):
+            freedeskLog("dictation: start \(machine.phase.language?.rawValue ?? "")")
+            runCommand(argv, timeout: DictationCommand.startTimeout, options: CommandRunner.Options()) { [weak self] outcome in
                 guard let self else { return }
-                if case .failure(let message) = outcome { freedeskLog("dictation: start failed: \(message)") }
+                var failure: String?
                 if case .failure(let message) = outcome {
-                    self.machine.startFinished(run: run, failure: message, now: Date())
-                    self.publish()
+                    failure = message
+                    freedeskLog("dictation: start failed: \(message)")
                 }
+                self.perform(self.machine.startFinished(run: run, failure: failure, now: Date()))
+                self.publish()
             }
-        case .runStop(let started, let run):
-            guard let argv = DictationCommand.stop(command, language: started) else { break }
-            freedeskLog("dictation: stop \(started.rawValue)")
-            runCommand(argv, timeout: DictationCommand.stopTimeout) { [weak self] outcome in
+        case .runStop(let language, let run, let argv):
+            freedeskLog("dictation: stop \(language.rawValue)")
+            let options = CommandRunner.Options(captureLimit: DictationCommand.outputLimit, overflow: .fail, trim: false)
+            runCommand(argv, timeout: DictationCommand.stopTimeout, options: options) { [weak self] outcome in
                 guard let self else { return }
                 let result: Result<String, DictationFailure>
                 switch outcome {
@@ -185,14 +249,13 @@ final class ControlsCenter {
                     result = .failure(DictationFailure(message))
                 }
                 if let text = self.machine.stopFinished(run: run, outcome: result, now: Date()) {
-                    self.paste(text)
+                    self.deliver(text)
                 } else {
                     freedeskLog("dictation: nothing to paste (\(self.machine.notice?.text ?? ""))")
                 }
                 self.publish()
             }
         }
-        publish()
     }
 
     private func denyMicrophone() {
@@ -239,7 +302,7 @@ final class ControlsCenter {
         return CommandLocator.locate(program, searchPath: search, home: home) ?? program
     }
 
-    private func runCommand(_ argv: [String], timeout: TimeInterval,
+    private func runCommand(_ argv: [String], timeout: TimeInterval, options: CommandRunner.Options,
                             completion: @escaping @MainActor (CommandRunner.Outcome) -> Void) {
         let home = NSHomeDirectory()
         let search = CommandLocator.searchPath(environmentPath: ProcessInfo.processInfo.environment["PATH"], home: home)
@@ -249,18 +312,31 @@ final class ControlsCenter {
         }
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = search.joined(separator: ":")
-        CommandRunner.run(program: program, arguments: Array(argv.dropFirst()), environment: env, timeout: timeout) { outcome in
+        CommandRunner.run(program: program, arguments: Array(argv.dropFirst()), environment: env, timeout: timeout,
+                          options: options) { outcome in
             MainActor.assumeIsolated { completion(outcome) }
         }
     }
 
     // MARK: Paste
 
+    /// Pastes `text`, or keeps it in the panel when pasting is not safe or
+    /// not possible (`DictationDelivery`).
+    private func deliver(_ text: String) {
+        switch DictationDelivery.decide(secureInput: secureInputNow, accessibility: AXIsProcessTrusted()) {
+        case .keep(let reason):
+            machine.keepUnpasted(text, reason: reason, now: Date())
+            freedeskLog("dictation: not pasted: \(reason); the text is in the controls panel")
+        case .paste:
+            paste(text)
+        }
+    }
+
     /// Puts `text` on the clipboard, posts ⌘V, and puts the earlier
-    /// clipboard contents back after `ClipboardRestore.delay`.
+    /// clipboard contents back after the delay.
     private func paste(_ text: String) {
         let pb = NSPasteboard.general
-        let saved = Self.copyItems(pb)
+        let saved = clipboard.snapshotForPaste(currentChangeCount: pb.changeCount) { Self.copyItems(pb) }
         pb.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
@@ -268,21 +344,36 @@ final class ControlsCenter {
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pb.writeObjects([item])
         let ours = pb.changeCount
-        guard AXIsProcessTrusted() else {
-            machine.setNotice("The text is on the clipboard; FreeDesk needs Accessibility to paste it", isError: true, now: Date())
-            freedeskLog("dictation: no Accessibility permission; the text stays on the clipboard")
-            return
-        }
+        clipboard.didWrite(saved, changeCount: ours)
         Self.postCommandV()
         freedeskLog("dictation: pasted \(text.count) characters into \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "the focused app")")
-        DispatchQueue.main.asyncAfter(deadline: .now() + ClipboardRestore.delay) {
-            guard ClipboardRestore.shouldRestore(changeCountAfterSet: ours, current: pb.changeCount) else {
-                freedeskLog("dictation: the clipboard changed after the paste; the earlier contents are not put back")
-                return
+        DispatchQueue.main.asyncAfter(deadline: .now() + ClipboardRestore<[NSPasteboardItem]>.delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let back = self.clipboard.restoreDue(changeCount: ours, current: pb.changeCount) {
+                    Self.write(back)
+                } else if pb.changeCount != ours {
+                    freedeskLog("dictation: the clipboard changed after the paste; the earlier contents are not put back")
+                }
             }
-            pb.clearContents()
-            if !saved.isEmpty { pb.writeObjects(saved) }
         }
+    }
+
+    /// The Copy button for a transcript that was not pasted.
+    func copyUnpasted() {
+        guard let text = machine.unpasted else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        machine.clearUnpasted()
+        machine.setNotice("Copied \(text.count) characters", isError: false, now: Date())
+        publish()
+    }
+
+    private static func write(_ items: [NSPasteboardItem]) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if !items.isEmpty { pb.writeObjects(items) }
     }
 
     /// Copies every item and type of the clipboard (text, images, files).
@@ -315,14 +406,26 @@ final class ControlsCenter {
 
     var micMuted: Bool { mic?.isMuted ?? false }
 
+    private func refreshMicStatus() {
+        guard let mic else { return }
+        micStatus = mic.status()
+    }
+
     func toggleMicMute() {
         let report = mic.toggle()
+        refreshMicStatus()
         let now = Date()
         var parts: [String] = []
-        parts.append(mic.isMuted ? "Microphone muted for every app" : "Microphone on")
+        if let e = report.journalError, !mic.isMuted {
+            parts.append("Not muted: \(e)")
+        } else {
+            parts.append(mic.isMuted ? "Microphone muted for every app" : "Microphone on")
+        }
         if !report.cannotMute.isEmpty { parts.append("no mute control: \(report.cannotMute.joined(separator: ", "))") }
+        if !report.partial.isEmpty { parts.append("only some channels: \(report.partial.joined(separator: ", "))") }
         if !report.failed.isEmpty { parts.append("refused: \(report.failed.joined(separator: ", "))") }
-        micNotice = DictationNotice(text: parts.joined(separator: " · "), isError: !report.failed.isEmpty || !report.cannotMute.isEmpty, at: now)
+        if !mic.isMuted, !report.pending.isEmpty { parts.append("still to restore: \(report.pending.joined(separator: ", "))") }
+        micNotice = DictationNotice(text: parts.joined(separator: " · "), isError: !report.isComplete, at: now)
         changedWithNotice()
     }
 
@@ -332,6 +435,17 @@ final class ControlsCenter {
     private static func visible(_ n: DictationNotice?, _ now: Date) -> DictationNotice? {
         guard let n, now.timeIntervalSince(n.at) < DictationNotice.lifetime else { return nil }
         return n
+    }
+
+    /// The persistent microphone line of the panel (not a timed notice):
+    /// inputs that still pass sound while muted, values still to restore, a
+    /// journal that cannot be written.
+    var micProblem: String? {
+        var parts: [String] = []
+        if micStatus.muted, !micStatus.live.isEmpty { parts.append("Still live: \(micStatus.live.joined(separator: ", "))") }
+        if !micStatus.pending.isEmpty { parts.append("Still muted by FreeDesk until connected: \(micStatus.pending.joined(separator: ", "))") }
+        if let e = micStatus.journalError { parts.append(e) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     var outputs: [AudioOutputRow] {
@@ -350,17 +464,39 @@ final class ControlsCenter {
         changedWithNotice()
     }
 
+    // MARK: Secure Input display
+
+    /// The dictation languages whose key Secure Input pauses now (empty
+    /// while it is off).
+    var pausedBySecureInput: [DictationLanguage] {
+        if isMock { return mockSecureInput ? [.pt, .en] : [] }
+        guard secureInput.isOn else { return [] }
+        return dictationKeys.pausedBySecureInput
+    }
+
+    /// The panel line about Secure Input, while it pauses a dictation key.
+    var secureInputMessage: String? {
+        let paused = pausedBySecureInput
+        guard !paused.isEmpty else { return nil }
+        let keys = isMock ? DictationKeys(DictationSettings()) : dictationKeys
+        return SecureInputText.message(holder: isMock ? "Example Terminal" : secureInput.holder,
+                                       paused: paused.compactMap { keys.hotkey($0) })
+    }
+
     // MARK: Mock (synthetic data only)
 
     private func applyMockState(_ state: String) {
         let now = Date()
+        settings.command = ["/usr/bin/true"]
         switch state {
         case "muted": mic.mute()
         case "recording-pt", "recording-en", "transcribing":
             let lang: DictationLanguage = state == "recording-en" ? .en : .pt
-            command = ["/usr/bin/true"]
-            _ = machine.press(lang, commandConfigured: true, now: now.addingTimeInterval(-12))
-            if state == "transcribing" { _ = machine.press(lang, commandConfigured: true, now: now.addingTimeInterval(-2)) }
+            if case .runStart(let run, _) = machine.press(lang, trigger: .button, command: settings.command,
+                                                          now: now.addingTimeInterval(-12)) {
+                _ = machine.startFinished(run: run, failure: nil, now: now)
+            }
+            if state == "transcribing" { _ = machine.press(lang, trigger: .button, command: settings.command, now: now.addingTimeInterval(-2)) }
             publish()
         case "secure": mockSecureInput = true
         default: break
@@ -370,28 +506,12 @@ final class ControlsCenter {
     /// `FREEDESK_MOCK_CONTROLS=secure` shows the Secure Input message.
     private(set) var mockSecureInput = false
 
-    private var dictationKeys = DictationKeys(pt: nil, en: nil)
-
-    /// The dictation languages whose key Secure Input stops now (empty while
-    /// Secure Input is off).
-    var pausedBySecureInput: [DictationLanguage] {
-        if isMock { return mockSecureInput ? [.pt, .en] : [] }
-        guard secureInput.isOn else { return [] }
-        return dictationKeys.pausedBySecureInput(paths: keys.paths)
-    }
-
-    /// The panel line about Secure Input, while it stops a dictation key.
-    var secureInputMessage: String? {
-        let paused = pausedBySecureInput
-        guard !paused.isEmpty else { return nil }
-        let keys = isMock ? DictationKeys(DictationSettings()) : dictationKeys
-        return SecureInputText.message(holder: isMock ? "Example Terminal" : secureInput.holder,
-                                       paused: paused.compactMap { keys.hotkey($0) })
-    }
-
     private func mockToggle(_ language: DictationLanguage) {
-        let effect = machine.press(language, commandConfigured: true, now: Date())
-        if case .runStop(_, let run) = effect {
+        let effect = machine.press(language, trigger: .button, command: ["/usr/bin/true"], now: Date())
+        switch effect {
+        case .runStart(let run, _):
+            _ = machine.startFinished(run: run, failure: nil, now: Date())
+        case .runStop(_, let run, _):
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -399,6 +519,8 @@ final class ControlsCenter {
                     self.publish()
                 }
             }
+        case .none:
+            break
         }
         publish()
     }
@@ -420,6 +542,7 @@ final class MockAudioHardware: AudioHardware {
     private var system: UInt32 = 2
 
     func devices() -> [AudioDevice] { list }
+    func inputChannels(of device: UInt32) -> Int { 1 }
     func inputControls(of device: UInt32) -> [InputControl] { controls[device] ?? [] }
     func setInput(_ kind: InputControl.Kind, element: UInt32, value: Float, on device: UInt32) -> Bool {
         guard let i = controls[device]?.firstIndex(where: { $0.kind == kind && $0.element == element }) else { return false }

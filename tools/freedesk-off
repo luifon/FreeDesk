@@ -29,6 +29,13 @@
 # freedesk-on reverses it. "Turn off FreeDesk…" in FreeDesk's menus runs the
 # bundle's copy of this script. tools/install-commands.sh installs it to
 # ~/.local/bin.
+# Microphones: after FreeDesk has stopped, the input devices it muted
+# (mic-mute.json) are restored with "FreeDeskDockGuard restore-mic" from the
+# installed app. A device that is not connected keeps FreeDesk's mute; the
+# script names it and leaves "restore-mic --follow" running, which restores
+# it when it connects (log: ~/Library/Logs/FreeDesk/freedesk-mic.log).
+# "freedesk-off --restore-mic" runs only this step.
+
 set -uo pipefail
 
 LABEL="dev.freedesk.app"
@@ -355,6 +362,41 @@ if [ "${1:-}" = "--restore-screencapture-locked" ]; then
   exit $?
 fi
 
+# Restores the input devices that FreeDesk muted, with the guard of the
+# installed app (named by the launchd plist). Devices that are not connected
+# are reported, and a follower restores them when they connect.
+restore_mics() {
+  local journal="$SUPPORT/mic-mute.json"
+  [ -f "$journal" ] || return 0
+  local plist="$HOME/Library/LaunchAgents/$LABEL.plist" exe guard out rc
+  exe="$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null || true)"
+  guard="$(dirname "${exe:-/nonexistent}")/FreeDeskDockGuard"
+  if [ ! -x "$guard" ]; then
+    fail "inputs muted by FreeDesk are listed in $journal, and $guard is missing to restore them; start FreeDesk once (freedesk-on) to restore them"
+    return 0
+  fi
+  out="$("$guard" restore-mic --support "$SUPPORT" 2>>"$LOG_DIR/freedesk-mic.log")"
+  rc=$?
+  [ -n "$out" ] && echo "$out"
+  case $rc in
+    0) ;;
+    1)
+      nohup "$guard" restore-mic --follow --support "$SUPPORT" >>"$LOG_DIR/freedesk-mic.log" 2>&1 &
+      fail "some inputs keep FreeDesk's mute (see above): they are restored when they connect (FreeDeskDockGuard restore-mic --follow, pid $!), or when FreeDesk starts again" ;;
+    2) fail "FreeDesk still holds mic-mute.lock; the inputs were not restored" ;;
+    *) fail "FreeDeskDockGuard restore-mic exited with status $rc; check System Settings › Sound › Input" ;;
+  esac
+}
+
+if [ "${1:-}" = "--restore-mic" ]; then
+  mkdir -p "$LOG_DIR"
+  FAILED=()
+  fail() { FAILED+=("$1"); echo "error: $1" >&2; }
+  restore_mics
+  [ "${#FAILED[@]}" -eq 0 ]
+  exit $?
+fi
+
 mkdir -p "$LOG_DIR"
 exec > >(tee -a "$LOG_DIR/freedesk-onoff.log") 2>&1
 echo "== freedesk-off $(date '+%Y-%m-%d %H:%M:%S')"
@@ -406,6 +448,8 @@ fi
 # A guard that saw FreeDesk exit restores now; let it finish (it holds the lock).
 for _ in $(seq 1 200); do pgrep -f 'FreeDeskDockGuard watch' >/dev/null || break; sleep 0.1; done
 
+# Microphones muted by FreeDesk (mic-mute.json).
+restore_mics
 # 3. macOS Dock settings, under the lock.
 mkdir -p "$SUPPORT"
 if [ -n "${SELF:-}" ] && [ -f "$SELF" ]; then

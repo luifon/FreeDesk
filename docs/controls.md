@@ -13,23 +13,32 @@ A 52-point tile with four cells:
 | Cell | Color | Meaning |
 |---|---|---|
 | microphone | red fill | every input device is muted by FreeDesk |
+| microphone | amber fill | the mute is on but an input still passes sound; or a device keeps FreeDesk's mute until it is connected again; or `mic-mute.json` cannot be written |
 | speaker | none | the sound output (the panel lists the devices) |
 | `pt`, `en` | red fill | recording in that language |
 | `pt`, `en` | amber fill | that recording is being transcribed |
-| `pt`, `en` | amber border | macOS Secure Input stops that language's key (see below) |
+| `pt`, `en` | amber border | macOS Secure Input pauses the dictation keys (see below) |
 
-A click opens the panel. The tool tip lists the microphone state, the sound
-output and the dictation state.
+While recording or transcribing, the tile is 92 points wide and shows the
+elapsed time at the right of the cells (red while recording, amber while
+transcribing). A click opens the panel. The tool tip lists the microphone
+state, the sound output and the dictation state.
 
 ## Panel
 
-- **Microphone (every app)**: On / Muted. Mute sets
-  `kAudioDevicePropertyMute` on the input scope of every input device. A
-  device without a mute control gets input volume 0. Devices that connect
-  while muted are muted too, and an input that another app turns up again
-  is muted again. Unmute puts back each device's earlier values. A device
-  that is not connected at unmute time gets its values back when it
-  connects.
+- **Microphone (every app)**: On / Muted. Mute silences every channel of
+  every input device: the device's mute control; otherwise the mute of
+  every channel; otherwise the device's input volume set to 0; otherwise,
+  per channel, its mute or its volume. Before any change, FreeDesk writes
+  the earlier values to `mic-mute.json`; when that write fails, nothing is
+  muted and the panel says why. Devices that connect while muted are muted
+  too, and an input that another app turns up again is muted again. Unmute
+  puts back each device's earlier values; a value that CoreAudio refuses,
+  or a device that is not connected, stays in `mic-mute.json` and is put
+  back when the device connects or at the next start. A line under the
+  button stays while an input still passes sound ("Still live: …") or a
+  device keeps FreeDesk's mute ("Still muted by FreeDesk until connected:
+  …").
 - **Sound output**: the devices that macOS's Sound settings offer as
   outputs, the current one marked "✓ in use". **Use** makes a device the
   default output. The alert-sound device moves with it only when it was the
@@ -37,7 +46,8 @@ output and the dictation state.
 - **Dictation**: the keys, the `pt` and `en` buttons, the recording state
   with the elapsed time, the last result, and which path receives the keys.
   The buttons close the panel first, so the app that had focus gets the
-  text.
+  text. A transcript that was not pasted (see Secure Input) is shown with
+  a **Copy** button.
 
 ## Dictation
 
@@ -46,23 +56,30 @@ defaults ⌥Space and ⌥⇧Space). The command is `dictation.command` in
 `config.json` (an empty list turns dictation off).
 
 1. A dictation key or button runs `<command> start`. The key sets the
-   language.
+   language. FreeDesk reads the command once, here: a change in Settings
+   during the recording does not change which program stops it.
 2. Either key runs `<command> stop <lang>` with the language of the key that
-   started the recording. Key presses are ignored until the command ends.
+   started the recording. A stop pressed while `start` still runs is sent
+   when `start` has ended. Key presses are ignored until `stop` ends.
 3. FreeDesk puts the command's standard output on the clipboard (trailing
-   white space removed), posts ⌘V to the focused app, and puts the earlier
-   clipboard contents back 0.4 s later. When the clipboard changed in those
-   0.4 s, the newer contents are kept. Empty output shows "No speech
-   detected".
+   white space removed, leading white space kept), posts ⌘V to the focused
+   app, and puts the earlier clipboard contents back 0.4 s later. When the
+   clipboard changed in those 0.4 s, the newer contents are kept. A second
+   paste in those 0.4 s keeps the first saved contents, and quitting
+   FreeDesk in that time puts them back at once. Empty output shows "No
+   speech detected".
 
-Time limits: 15 s for `start`, 600 s for `stop` (transcription).
+Time limits: 15 s for `start`, 600 s for `stop` (transcription). The
+command runs in its own process group: at a time limit the whole group is
+ended (for example a transcriber that the script started). Output over
+4 MiB is an error, never a cut transcript.
 
 The command is a program and its arguments, never a shell line; `~/` is
 expanded, and a plain name is looked up in `PATH`, `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`. The recorder runs as FreeDesk's
 child, so macOS asks for the **Microphone** permission for FreeDesk before
-the first recording. Pasting needs **Accessibility**; without it the text
-stays on the clipboard.
+the first recording. Pasting needs **Accessibility**; without it the text is
+not pasted, the clipboard is not changed, and the panel offers **Copy**.
 
 If FreeDesk quits during a recording, it runs `<command> stop <lang>` in its
 own session so the recorder does not keep running; the text is not pasted.
@@ -78,16 +95,20 @@ own session so the recorder does not keep running; the text is not pasted.
 
 The log (`dictation: pt key ⌥Space via hotkey`) and the panel ("Keys: Carbon
 hotkeys" or "Keys: event tap") say which path is active.
-`FREEDESK_DICTATION_KEYS=tap` uses the event tap for both keys.
+`FREEDESK_DICTATION_KEYS=tap` uses the event tap for both keys. When the
+event tap cannot start (no Accessibility), FreeDesk checks the permission
+every 3 seconds and starts the tap once it is granted.
 
 ### Secure Input
 
 While an app holds macOS Secure Input (a password field, some terminals),
-event taps of other apps receive no key events. Checked on macOS 27.2: a
-key on the event tap did nothing, and the same key as a Carbon hotkey still
-started a recording. For a key on the event tap without ⌘ or ⌃, the tile
-draws an amber border on its language and the panel says "Secure Input on
-(held by <app>): ⌥Space paused". The `pt` and `en` buttons still work.
+a dictation key starts no recording, on both paths. (On macOS 27.2 an event
+tap receives no keys then, while a Carbon hotkey still does; FreeDesk checks
+`IsSecureEventInputEnabled()` at every key press.) The tile draws an amber
+border on `pt` and `en` and the panel says "Secure Input on (held by
+<app>): ⌥Space and ⌥⇧Space paused". The `pt` and `en` buttons still start a
+recording. No transcript is pasted while Secure Input is on: the clipboard
+is not changed and the panel shows the text with **Copy**.
 
 ## Recording state for the notch
 
@@ -96,12 +117,21 @@ Never>`) publishes `idle`, `recording(language, since:)` and
 `transcribing(language, since:)`. `DictationDisplay.elapsed(since:now:)`
 formats the elapsed time.
 
-## Quit and crash
+## Quit, crash and Turn off
 
-Quitting FreeDesk (Quit, `launchctl kickstart -k`, `freedesk-off`) unmutes
-every device. Before it mutes, FreeDesk writes the earlier values to
-`mic-mute.json` in its support folder; after a crash, the next start (launchd
-starts FreeDesk again) restores them and deletes the file.
+FreeDesk holds `mic-mute.lock` while it runs. Quitting FreeDesk (Quit,
+`launchctl kickstart -k`, `freedesk-off`) puts a pending clipboard back and
+unmutes every device. Values that cannot be put back stay in
+`mic-mute.json`:
+
+- after a crash, the next start (launchd starts FreeDesk again) restores
+  them;
+- `freedesk-off` runs `FreeDeskDockGuard restore-mic` after FreeDesk has
+  stopped. Devices that are not connected are named in its output, and
+  `FreeDeskDockGuard restore-mic --follow` keeps running: it restores each
+  device when it connects, and ends when nothing is left or when FreeDesk
+  runs again (log: `~/Library/Logs/FreeDesk/freedesk-mic.log`).
+  `freedesk-off --restore-mic` runs only this step.
 
 ## Mock
 

@@ -15,6 +15,14 @@ import FreeDeskCore
 //       running FreeDesk to release the lock.
 //   FreeDeskDockGuard status [--support <folder>]
 //       Prints whether a backup exists and whether it is valid.
+//   FreeDeskDockGuard restore-mic [--follow] [--support <folder>]
+//       Restores the input devices that FreeDesk muted (mic-mute.json), for
+//       use while FreeDesk does not run (freedesk-off runs it). Prints what
+//       it restored and what is still muted. With --follow and devices that
+//       are not connected, it keeps running, restores each device when it
+//       connects, and ends when nothing is left or when FreeDesk runs again
+//       (FreeDesk holds mic-mute.lock and restores the rest itself).
+//       Exit codes: 0 nothing left, 1 devices still muted, 2 FreeDesk runs.
 //   FreeDeskDockGuard restart-dock
 //       Restarts the macOS Dock as FreeDesk does (LaunchdDockRestarter);
 //       exit 1 when it failed. Does not change any setting.
@@ -30,7 +38,7 @@ func log(_ s: String) {
 }
 
 func usage() -> Never {
-    FileHandle.standardError.write(Data("usage: FreeDeskDockGuard watch <pid> | restore [--wait <s>] | status | restart-dock  [--support <folder>]\n".utf8))
+    FileHandle.standardError.write(Data("usage: FreeDeskDockGuard watch <pid> | restore [--wait <s>] | status | restart-dock | restore-mic [--follow]  [--support <folder>]\n".utf8))
     exit(64)
 }
 
@@ -136,6 +144,59 @@ case "restart-dock":
         log("restart failed: \(error)")
         exit(1)
     }
+
+case "restore-mic":
+    let follow = args.contains("--follow")
+    let micStore = MicMuteStore(url: supportDirectory.appendingPathComponent(MicMuteStore.fileName))
+    let micLock = FileLock(url: supportDirectory.appendingPathComponent(MicMuteStore.lockFileName))
+    let audio = CoreAudioHardware()
+    let mic = MicMuteController(hardware: audio, store: micStore, log: log)
+
+    /// One attempt under the lock. Returns the exit code, or nil to keep
+    /// following.
+    @MainActor func attempt(first: Bool) -> Int32? {
+        guard micLock.lock(timeout: first ? 3 : 0.5) else {
+            print("microphones: FreeDesk runs; it restores them")
+            return 2
+        }
+        defer { micLock.unlock() }
+        guard let report = mic.restoreAtStart() else {
+            if first { print("microphones: nothing to restore") }
+            return 0
+        }
+        if !report.changed.isEmpty { print("microphones: restored \(report.changed.joined(separator: ", "))") }
+        if !report.failed.isEmpty { print("microphones: CoreAudio refused \(report.failed.joined(separator: ", "))") }
+        if let e = report.journalError { print("microphones: \(e)") }
+        guard !report.pending.isEmpty else { return report.journalError == nil ? 0 : 1 }
+        if first { print("microphones: still muted by FreeDesk: \(report.pending.joined(separator: ", "))") }
+        return follow ? nil : 1
+    }
+
+    if let code = attempt(first: true) { exit(code) }
+    signal(SIGHUP, SIG_IGN)
+    log("restore-mic: waiting for the devices to connect")
+    audio.onChange = {
+        MainActor.assumeIsolated {
+            if let code = attempt(first: false) {
+                log("restore-mic: done (\(code == 2 ? "FreeDesk runs" : "nothing left"))")
+                exit(code == 2 ? 0 : code)
+            }
+        }
+    }
+    audio.startListening()
+    // FreeDesk can start without a device change; check the lock each minute.
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now() + 60, repeating: 60)
+    timer.setEventHandler {
+        MainActor.assumeIsolated {
+            if micLock.tryLock() { micLock.unlock() } else {
+                log("restore-mic: FreeDesk runs; it restores the rest")
+                exit(0)
+            }
+        }
+    }
+    timer.resume()
+    dispatchMain()
 
 case "status":
     do {

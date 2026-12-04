@@ -3,14 +3,19 @@ import Combine
 import FreeDeskCore
 
 /// The controls widget (W8): a 52-point Dock tile with four cells and a
-/// 320-point panel, as in the approved mock.
+/// 320-point panel, as in the approved mock. While recording or
+/// transcribing, the tile is 92 points wide and shows the elapsed time at the
+/// right of the cells.
 ///
 /// Tile cells and their colors:
-/// - microphone: red fill while every input is muted;
+/// - microphone: red fill while every input is muted; amber fill while the
+///   mute is on but an input still passes sound, or while a device keeps
+///   FreeDesk's mute until it is connected again, or the restore file cannot
+///   be written;
 /// - sound output: no state (the panel lists the outputs);
 /// - pt and en: red fill while recording in that language, amber fill while
-///   that recording is transcribed, amber border while Secure Input stops
-///   that language's key (only keys on the event-tap path).
+///   that recording is transcribed, amber border while Secure Input pauses
+///   the dictation keys.
 ///
 /// The widget is a background widget: the host makes it at start, so the
 /// dictation keys and the mute work in every workspace, also where no Dock
@@ -23,6 +28,8 @@ import FreeDeskCore
 final class ControlsWidget: BuiltInWidgetProvider {
     let id = BuiltInWidget.controls.rawValue
     static let tileWidth: CGFloat = 52
+    /// The tile with the elapsed time.
+    static let busyTileWidth: CGFloat = 92
     static let panelWidth: CGFloat = 320
 
     private let center = ControlsCenter.shared
@@ -49,11 +56,20 @@ final class ControlsTileFace: TileFace {
     private let center: ControlsCenter
     init(center: ControlsCenter) { self.center = center }
 
-    var tileWidth: CGFloat { ControlsWidget.tileWidth }
+    var tileWidth: CGFloat { center.dictationPhase == .idle ? ControlsWidget.tileWidth : ControlsWidget.busyTileWidth }
+
+    /// Red: every input muted. Amber: the mute is incomplete, or values wait
+    /// to be restored, or the restore file cannot be written.
+    private var micFill: NSColor? {
+        let s = center.micStatus
+        if s.muted { return s.live.isEmpty && s.journalError == nil ? Theme.down : Theme.amber }
+        return s.pending.isEmpty && s.journalError == nil ? nil : Theme.amber
+    }
 
     var toolTip: String? {
         var lines: [String] = []
         lines.append(center.micMuted ? "Microphone muted for every app" : "Microphone on")
+        if let p = center.micProblem { lines.append(p) }
         if let current = center.outputs.first(where: \.isCurrent) { lines.append("Sound output: \(current.name)") }
         lines.append("Dictation: \(DictationDisplay.status(center.dictationPhase, now: Date()))")
         if let m = center.secureInputMessage { lines.append(m) }
@@ -73,7 +89,8 @@ final class ControlsTileFace: TileFace {
 
         let c = Self.cell, g = Self.gap
         let gridW = c.width * 2 + g, gridH = c.height * 2 + g
-        let x0 = floor(bounds.midX - gridW / 2), y0 = floor(bounds.midY - gridH / 2)
+        let gridArea = NSRect(x: bounds.minX, y: bounds.minY, width: ControlsWidget.tileWidth, height: bounds.height)
+        let x0 = floor(gridArea.midX - gridW / 2), y0 = floor(bounds.midY - gridH / 2)
         // Not flipped: the top row has the larger y.
         let top = y0 + c.height + g
         let phase = center.dictationPhase
@@ -81,7 +98,7 @@ final class ControlsTileFace: TileFace {
 
         drawCell(NSRect(x: x0, y: top, width: c.width, height: c.height),
                  symbol: center.micMuted ? "mic.slash.fill" : "mic.fill", text: nil,
-                 fill: center.micMuted ? Theme.down : nil, border: nil)
+                 fill: micFill, border: nil)
         drawCell(NSRect(x: x0 + c.width + g, y: top, width: c.width, height: c.height),
                  symbol: "speaker.wave.2.fill", text: nil, fill: nil, border: nil)
         for (i, language) in [DictationLanguage.pt, .en].enumerated() {
@@ -90,7 +107,21 @@ final class ControlsTileFace: TileFace {
             let r = NSRect(x: x0 + CGFloat(i) * (c.width + g), y: y0, width: c.width, height: c.height)
             drawCell(r, symbol: nil, text: language.rawValue, fill: fill, border: paused.contains(language) ? Theme.amber : nil)
         }
+        // Elapsed time while recording (red) or transcribing (amber).
+        switch phase {
+        case .recording(_, let since), .transcribing(_, let since):
+            let text = DictationDisplay.elapsed(since: since, now: Date())
+            let color = phase.isRecording ? Theme.down : Theme.amber
+            let a = NSAttributedString(string: text, attributes: [.font: Self.timeFont, .foregroundColor: color])
+            let z = a.size()
+            let x = gridArea.maxX - 4 + (bounds.maxX - gridArea.maxX - z.width) / 2
+            a.draw(at: NSPoint(x: x, y: bounds.midY - z.height / 2))
+        case .idle:
+            break
+        }
     }
+
+    static let timeFont = Theme.mono(11, .semibold)
 
     private func drawCell(_ r: NSRect, symbol: String?, text: String?, fill: NSColor?, border: NSColor?) {
         let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
@@ -170,7 +201,7 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
     static let rowHeight: CGFloat = 28
     static let buttonHeight: CGFloat = 20
 
-    private enum Control: Hashable { case mic, output(UInt32), pt, en }
+    private enum Control: Hashable { case mic, output(UInt32), pt, en, copy }
     private var rects: [(Control, NSRect)] = []
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
@@ -208,6 +239,13 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         return wrapped
     }
 
+    /// The persistent microphone problem, wrapped.
+    @MainActor
+    private func micProblemLines(width: CGFloat) -> [String] {
+        guard let p = center.micProblem else { return [] }
+        return PanelDrawing.wrapped(p, width: width, font: Self.smallFont, maxLines: 4)
+    }
+
     private func keysLine(short: Bool) -> String {
         let s = MainActor.assumeIsolated { center.dictationSettings }
         func symbols(_ text: String) -> String? { (try? Hotkey.parse(text))?.symbols }
@@ -232,10 +270,12 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         MainActor.assumeIsolated {
             var h: CGFloat = Self.rowHeight                       // microphone
             if center.micNoticeVisible() != nil { h += 16 }
+            h += CGFloat(micProblemLines(width: width).count) * 15
             h += 22 + CGFloat(max(1, center.outputs.count)) * Self.rowHeight
             if center.outputNoticeVisible() != nil { h += 16 }
             h += 22 + Self.rowHeight                              // dictation
             h += CGFloat(messageLines(width: width).count) * 15
+            if center.unpastedText != nil { h += Self.rowHeight }
             if pathLine() != nil { h += 15 }
             return h + 4
         }
@@ -258,11 +298,16 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         row(y, label: "Microphone (every app)")
         let micLabel = muted ? "Muted" : "On"
         let micRect = buttonRect(micLabel, right: w, y: y, symbol: true)
+        let incomplete = center.micStatus.muted && !center.micStatus.fullyMuted
         drawButton(micRect, label: micLabel, symbol: muted ? "mic.slash.fill" : "mic.fill",
-                   style: muted ? .red : .plain, hover: hover == .mic)
+                   style: muted ? (incomplete ? .amber : .red) : .plain, hover: hover == .mic)
         rects.append((.mic, micRect))
         y += Self.rowHeight
         y = notice(center.micNoticeVisible(), y)
+        for line in micProblemLines(width: w) {
+            PanelDrawing.text(line, NSPoint(x: 0, y: y - 4), Self.smallFont, Theme.warn)
+            y += 15
+        }
 
         // Sound output.
         y = group(y, "Sound output")
@@ -305,6 +350,16 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         for (line, color) in messageLines(width: w) {
             PanelDrawing.text(line, NSPoint(x: 0, y: y), Self.smallFont, color)
             y += 15
+        }
+        // A transcript that was not pasted (Secure Input, no Accessibility).
+        if let text = center.unpastedText {
+            let r = buttonRect("Copy", right: w, y: y, symbol: false, minWidth: 44)
+            let preview = "Not pasted: \"" + text.replacingOccurrences(of: "\n", with: " ") + "\""
+            PanelDrawing.text(PanelDrawing.truncate(preview, r.minX - 10, Self.smallFont), NSPoint(x: 0, y: y + 8),
+                              Self.smallFont, Theme.ink)
+            drawButton(r, label: "Copy", symbol: nil, style: .plain, hover: hover == .copy)
+            rects.append((.copy, r))
+            y += Self.rowHeight
         }
         if let p = pathLine() {
             PanelDrawing.text(p, NSPoint(x: 0, y: y), Self.smallFont, Theme.faint)
@@ -399,6 +454,7 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         MainActor.assumeIsolated {
             switch control {
             case .mic: center.toggleMicMute()
+            case .copy: center.copyUnpasted()
             case .output(let id):
                 if let row = center.outputs.first(where: { $0.id == id }) { center.selectOutput(row) }
             case .pt, .en:

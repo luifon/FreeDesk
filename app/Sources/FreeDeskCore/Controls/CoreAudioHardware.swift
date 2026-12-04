@@ -1,21 +1,23 @@
 import CoreAudio
 import Foundation
-import FreeDeskCore
 
 /// `AudioHardware` with the public CoreAudio property API
 /// (`AudioObjectGetPropertyData` / `AudioObjectSetPropertyData`).
 ///
 /// `onChange` is called on the main queue when the device list, the
-/// default output, or an input device's mute or volume changes.
-final class CoreAudioHardware: AudioHardware {
+/// default output, or an input device's mute or volume changes. FreeDesk
+/// and `FreeDeskDockGuard restore-mic` use it.
+public final class CoreAudioHardware: AudioHardware {
     private let system = AudioObjectID(kAudioObjectSystemObject)
-    var onChange: (() -> Void)?
+    public var onChange: (() -> Void)?
+
+    public init() {}
     private var listenedDevices: Set<AudioObjectID> = []
     private var listening = false
 
     // MARK: Devices
 
-    func devices() -> [AudioDevice] {
+    public func devices() -> [AudioDevice] {
         deviceIds().compactMap { id in
             guard let uid = string(id, kAudioDevicePropertyDeviceUID) else { return nil }
             let name = string(id, kAudioObjectPropertyName) ?? uid
@@ -57,7 +59,9 @@ final class CoreAudioHardware: AudioHardware {
 
     // MARK: Input controls
 
-    func inputControls(of device: UInt32) -> [InputControl] {
+    public func inputChannels(of device: UInt32) -> Int { channelCount(device, kAudioObjectPropertyScopeInput) }
+
+    public func inputControls(of device: UInt32) -> [InputControl] {
         let channels = channelCount(device, kAudioObjectPropertyScopeInput)
         var out: [InputControl] = []
         for element in 0...UInt32(max(0, channels)) {
@@ -89,7 +93,7 @@ final class CoreAudioHardware: AudioHardware {
         return v
     }
 
-    func setInput(_ kind: InputControl.Kind, element: UInt32, value: Float, on device: UInt32) -> Bool {
+    public func setInput(_ kind: InputControl.Kind, element: UInt32, value: Float, on device: UInt32) -> Bool {
         switch kind {
         case .mute:
             var address = Self.address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeInput, element)
@@ -104,11 +108,11 @@ final class CoreAudioHardware: AudioHardware {
 
     // MARK: Outputs
 
-    func defaultOutput() -> UInt32? { uint32(system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal) }
-    func systemOutput() -> UInt32? { uint32(system, kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioObjectPropertyScopeGlobal) }
+    public func defaultOutput() -> UInt32? { uint32(system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal) }
+    public func systemOutput() -> UInt32? { uint32(system, kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioObjectPropertyScopeGlobal) }
 
-    func setDefaultOutput(_ device: UInt32) -> Bool { setSystemProperty(kAudioHardwarePropertyDefaultOutputDevice, device) }
-    func setSystemOutput(_ device: UInt32) -> Bool { setSystemProperty(kAudioHardwarePropertyDefaultSystemOutputDevice, device) }
+    public func setDefaultOutput(_ device: UInt32) -> Bool { setSystemProperty(kAudioHardwarePropertyDefaultOutputDevice, device) }
+    public func setSystemOutput(_ device: UInt32) -> Bool { setSystemProperty(kAudioHardwarePropertyDefaultSystemOutputDevice, device) }
 
     private func setSystemProperty(_ selector: AudioObjectPropertySelector, _ device: AudioObjectID) -> Bool {
         var address = Self.address(selector)
@@ -120,7 +124,7 @@ final class CoreAudioHardware: AudioHardware {
 
     /// Listens for device list and default output changes, and for mute and
     /// volume changes of every input device (updated when devices change).
-    func startListening() {
+    public func startListening() {
         guard !listening else { return }
         listening = true
         for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice,

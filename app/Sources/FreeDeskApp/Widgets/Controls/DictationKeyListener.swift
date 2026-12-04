@@ -17,11 +17,19 @@ import IOKit
 /// that path). The log and the controls panel say which path is active.
 ///
 /// While an app holds macOS Secure Input, the event tap receives no key
-/// events; Carbon hotkeys still work (checked on macOS 27.2).
-/// `SecureInputWatch` reports Secure Input while a key uses the event tap.
+/// events; Carbon hotkeys still work (checked on macOS 27.2). FreeDesk then
+/// ignores the keys on both paths (`DictationMachine`), and
+/// `SecureInputWatch` shows the pause.
+///
+/// When the event tap cannot start (no Accessibility), the listener checks
+/// the permission every 3 seconds and starts the tap once it is granted.
 @MainActor
 final class DictationKeyListener {
     var onPress: ((DictationLanguage) -> Void)?
+    /// The paths changed after `apply` (the event tap started later).
+    var onPathsChanged: (() -> Void)?
+    private var forceTap = false
+    private var permissionTimer: Timer?
     /// The active path for each language, and problems to show.
     private(set) var paths: [DictationLanguage: DictationKeyPath] = [:]
     private(set) var problems: [String] = []
@@ -42,9 +50,11 @@ final class DictationKeyListener {
 
     /// Registers `keys`, replacing the earlier ones.
     func apply(_ keys: DictationKeys, forceTap: Bool) {
-        guard keys != self.keys || paths.isEmpty && !keys.all.isEmpty else { return }
+        let unavailable = paths.values.contains(DictationKeyPath.none)
+        guard keys != self.keys || forceTap != self.forceTap || unavailable || paths.isEmpty && !keys.all.isEmpty else { return }
         removeAll()
         self.keys = keys
+        self.forceTap = forceTap
         problems = keys.problems
         var needTap: [DictationLanguage] = []
         for (language, hotkey) in keys.all {
@@ -69,12 +79,39 @@ final class DictationKeyListener {
         for (language, hotkey) in keys.all {
             freedeskLog("dictation: \(language.rawValue) key \(hotkey.symbols) via \(paths[language]?.rawValue ?? "none")")
         }
+        watchPermission(paths.values.contains(DictationKeyPath.none))
+    }
+
+    /// Checks Accessibility every 3 seconds while a key has no path, and
+    /// registers the keys again once it is granted.
+    private func watchPermission(_ on: Bool) {
+        guard on else {
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+            return
+        }
+        guard permissionTimer == nil else { return }
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, AXIsProcessTrusted() else { return }
+                freedeskLog("dictation: Accessibility granted; starting the event tap")
+                self.permissionTimer?.invalidate()
+                self.permissionTimer = nil
+                let keys = self.keys
+                self.keys = DictationKeys(pt: nil, en: nil)
+                self.apply(keys, forceTap: self.forceTap)
+                self.onPathsChanged?()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        permissionTimer = t
     }
 
     func removeAll() {
         for ref in hotkeyRefs { UnregisterEventHotKey(ref) }
         hotkeyRefs.removeAll()
         stopTap()
+        watchPermission(false)
         paths = [:]
         problems = []
         keys = DictationKeys(pt: nil, en: nil)
@@ -182,7 +219,7 @@ final class DictationKeyListener {
 }
 
 /// Watches macOS Secure Input (`IsSecureEventInputEnabled`) once a second
-/// while a dictation key uses the event tap, and finds the app that holds it
+/// while a dictation key is set, and finds the app that holds it
 /// (`kCGSSessionSecureInputPID` in the registry's `IOConsoleUsers`).
 @MainActor
 final class SecureInputWatch {
@@ -216,12 +253,12 @@ final class SecureInputWatch {
         guard on != isOn else { return }
         isOn = on
         holder = on ? Self.holderName() : nil
-        freedeskLog(on ? "dictation: Secure Input on\(holder.map { " (held by \($0))" } ?? ""); Option-only dictation keys paused"
+        freedeskLog(on ? "dictation: Secure Input on\(holder.map { " (held by \($0))" } ?? ""); dictation keys paused"
                        : "dictation: Secure Input off; dictation keys work again")
         onChange?()
     }
 
-    private static func holderName() -> String? {
+    static func holderName() -> String? {
         let root = IORegistryGetRootEntry(kIOMainPortDefault)
         defer { IOObjectRelease(root) }
         guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?

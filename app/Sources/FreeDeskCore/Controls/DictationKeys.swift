@@ -77,16 +77,12 @@ public struct DictationKeys: Equatable, Sendable {
         return m
     }
 
-    /// The languages whose key macOS Secure Input stops: keys that the
-    /// event tap reads and that have no Command or Control. Checked live on
-    /// macOS 27.2 (2026-12-04): while a password field held Secure Input, an
-    /// event tap received no ⌥Space, and a Carbon hotkey (`RegisterEventHotKey`)
-    /// still received it.
-    public func pausedBySecureInput(paths: [DictationLanguage: DictationKeyPath]) -> [DictationLanguage] {
-        all.compactMap { language, hotkey in
-            paths[language] == .eventTap && hotkey.modifiers.isDisjoint(with: [.command, .control]) ? language : nil
-        }
-    }
+    /// The languages whose key FreeDesk pauses while macOS Secure Input is
+    /// on: every configured key, on both paths. (On macOS 27.2 an event tap
+    /// receives no keys then, while a Carbon hotkey still does; FreeDesk
+    /// ignores it then, so a key never starts a recording while a password
+    /// field has focus.)
+    public var pausedBySecureInput: [DictationLanguage] { all.map(\.0) }
 }
 
 /// How FreeDesk receives the dictation keys.
@@ -101,8 +97,8 @@ public enum DictationKeyPath: String, Equatable, Sendable {
 }
 
 /// macOS Secure Input: while an app has it on (a password field, some
-/// terminals), event taps of other apps receive no key events, so dictation
-/// keys on the event-tap path do nothing (`DictationKeys.pausedBySecureInput`).
+/// terminals), the dictation keys do not start a recording
+/// (`DictationMachine`), and no transcript is pasted (`DictationDelivery`).
 /// FreeDesk shows that in the controls tile and panel.
 public enum SecureInputText {
     /// The panel line. `holder` is the name of the app that turned Secure
@@ -111,7 +107,13 @@ public enum SecureInputText {
     public static func message(holder: String?, paused: [Hotkey]) -> String {
         let who = holder.map { " (held by \($0))" } ?? ""
         let keys = paused.map(\.symbols).joined(separator: " and ")
-        return "Secure Input on\(who): \(keys) paused. The pt and en buttons still work."
+        return "Secure Input on\(who): \(keys) paused. The pt and en buttons still work; nothing is pasted while it is on."
+    }
+
+    /// The notice when a dictation key was pressed during Secure Input.
+    public static func refused(holder: String?) -> String {
+        let who = holder.map { " (held by \($0))" } ?? ""
+        return "Secure Input on\(who): the dictation key did not start a recording"
     }
 
     /// The process id in an `IOConsoleUsers` entry's

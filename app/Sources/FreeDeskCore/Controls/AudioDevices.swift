@@ -50,10 +50,12 @@ public struct InputControl: Equatable, Codable, Sendable {
     public var isSilent: Bool { kind == .mute ? value >= 0.5 : value <= 0.0001 }
 }
 
-/// Access to the audio hardware. The app implements it with CoreAudio; the
-/// tests with a fake.
+/// Access to the audio hardware. The app and the guard implement it with
+/// CoreAudio (`CoreAudioHardware`); the tests with a fake.
 public protocol AudioHardware: AnyObject {
     func devices() -> [AudioDevice]
+    /// The number of input channels of the device (0 when unknown).
+    func inputChannels(of device: UInt32) -> Int
     /// The settable mute and volume controls of the device's input scope,
     /// with their current values.
     func inputControls(of device: UInt32) -> [InputControl]
@@ -66,37 +68,61 @@ public protocol AudioHardware: AnyObject {
     func setSystemOutput(_ device: UInt32) -> Bool
 }
 
-/// Which input controls FreeDesk changes to silence a device.
+/// Which input controls FreeDesk changes to silence a device, so that no
+/// channel passes sound:
 ///
-/// 1. The mute control of the main element, when settable.
-/// 2. Otherwise the mute control of every channel that has one.
+/// 1. The mute control of the main element (the whole device).
+/// 2. Otherwise the mute control of every channel, when every channel has one.
 /// 3. Otherwise the volume of the main element (set to 0).
-/// 4. Otherwise the volume of every channel.
-/// A device with none of these cannot be muted by FreeDesk.
+/// 4. Otherwise, per channel, its mute control or else its volume.
+///
+/// When step 4 cannot cover every channel, the device is muted only in part
+/// (`Coverage.partial`) and FreeDesk shows it as still live.
 public enum MicMutePlan {
-    /// The controls to change, with their current values.
-    public static func targets(_ controls: [InputControl]) -> [InputControl] {
-        let mutes = controls.filter { $0.kind == .mute }
-        if let main = mutes.first(where: { $0.element == 0 }) { return [main] }
-        if !mutes.isEmpty { return mutes }
-        let volumes = controls.filter { $0.kind == .volume }
-        if let main = volumes.first(where: { $0.element == 0 }) { return [main] }
-        return volumes
+    public enum Coverage: Equatable, Sendable { case full, partial, none }
+
+    public struct Plan: Equatable, Sendable {
+        /// The controls to change, with their current values.
+        public var targets: [InputControl]
+        public var coverage: Coverage
     }
 
-    public static func canMute(_ controls: [InputControl]) -> Bool { !targets(controls).isEmpty }
+    public static func plan(_ controls: [InputControl], channels: Int) -> Plan {
+        let mutes = controls.filter { $0.kind == .mute }
+        let volumes = controls.filter { $0.kind == .volume }
+        if let main = mutes.first(where: { $0.element == 0 }) { return Plan(targets: [main], coverage: .full) }
+        // Channels: from the device, or from the controls when it reports none.
+        let maxElement = controls.map(\.element).max() ?? 0
+        let count = max(channels, Int(maxElement))
+        let channelList = count > 0 ? (1...UInt32(count)).map { $0 } : []
+        let channelMutes = channelList.compactMap { c in mutes.first { $0.element == c } }
+        if !channelList.isEmpty, channelMutes.count == channelList.count {
+            return Plan(targets: channelMutes, coverage: .full)
+        }
+        if let main = volumes.first(where: { $0.element == 0 }) { return Plan(targets: [main], coverage: .full) }
+        var targets: [InputControl] = []
+        for c in channelList {
+            if let m = mutes.first(where: { $0.element == c }) { targets.append(m) }
+            else if let v = volumes.first(where: { $0.element == c }) { targets.append(v) }
+        }
+        if targets.isEmpty { return Plan(targets: [], coverage: .none) }
+        return Plan(targets: targets, coverage: targets.count == channelList.count ? .full : .partial)
+    }
 
-    /// True when every target control is at its silent value.
-    public static func isSilenced(_ controls: [InputControl]) -> Bool {
-        let t = targets(controls)
-        return !t.isEmpty && t.allSatisfy(\.isSilent)
+    /// True when the device passes no sound: full coverage and every target
+    /// at its silent value.
+    public static func isSilenced(_ controls: [InputControl], channels: Int) -> Bool {
+        let p = plan(controls, channels: channels)
+        return p.coverage == .full && p.targets.allSatisfy(\.isSilent)
     }
 }
 
 /// What FreeDesk changed to mute the microphones: the earlier value of each
-/// control, by device UID. Saved in `mic-mute.json` before any device is
-/// changed, so a FreeDesk that crashes while muted restores the devices at
-/// its next start (launchd starts it again).
+/// control, by device UID. Written to `mic-mute.json` before any device is
+/// changed (`MicMuteController` refuses to change a device when the write
+/// fails), so a FreeDesk that ends while muted (crash, kill, Turn off) leaves
+/// everything needed to restore the devices: FreeDesk restores them at its
+/// next start, `FreeDeskDockGuard restore-mic` while FreeDesk is off.
 public struct MicMuteRecord: Codable, Equatable, Sendable {
     public struct Device: Codable, Equatable, Sendable {
         public var name: String
@@ -112,8 +138,9 @@ public struct MicMuteRecord: Codable, Equatable, Sendable {
     public var format: String = MicMuteRecord.format
     /// True while FreeDesk keeps every input muted.
     public var active: Bool
-    /// By device UID. While `active` is false, the entries are devices that
-    /// were not connected at unmute time; they are restored when they appear.
+    /// By device UID. While `active` is false, the entries are values that
+    /// are not back yet: the device was not connected, or CoreAudio refused
+    /// the write. They are restored when the device appears, and at start.
     public var devices: [String: Device]
 
     public init(active: Bool = false, devices: [String: Device] = [:]) {
@@ -125,24 +152,53 @@ public struct MicMuteRecord: Codable, Equatable, Sendable {
 }
 
 /// Reads and writes `mic-mute.json` (temporary file + rename). The file
-/// exists only while there is something to restore.
+/// exists only while there is something to restore. `mic-mute.lock` is held
+/// by the process that manages the microphones (FreeDesk while it runs, or
+/// `FreeDeskDockGuard restore-mic` while it restores).
 public struct MicMuteStore: Sendable {
     public static let fileName = "mic-mute.json"
+    public static let lockFileName = "mic-mute.lock"
     public let url: URL
 
     public init(url: URL) { self.url = url }
 
-    public func load() -> MicMuteRecord? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        guard let r = try? JSONDecoder().decode(MicMuteRecord.self, from: data), r.format == MicMuteRecord.format else {
-            return nil
+    public enum LoadResult: Equatable, Sendable {
+        case missing
+        case loaded(MicMuteRecord)
+        /// The file exists and cannot be read; it was moved to `keptAt`.
+        case unreadable(reason: String, keptAt: URL?)
+    }
+
+    public func read() -> LoadResult {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        do {
+            let data = try Data(contentsOf: url)
+            let r = try JSONDecoder().decode(MicMuteRecord.self, from: data)
+            guard r.format == MicMuteRecord.format else { throw StoreError.format(r.format) }
+            return .loaded(r)
+        } catch {
+            let kept = url.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: kept)
+            let moved = (try? FileManager.default.moveItem(at: url, to: kept)) != nil
+            return .unreadable(reason: "\(error)", keptAt: moved ? kept : nil)
         }
-        return r
+    }
+
+    public func load() -> MicMuteRecord? {
+        if case .loaded(let r) = read() { return r }
+        return nil
+    }
+
+    enum StoreError: Error, CustomStringConvertible {
+        case format(String)
+        var description: String {
+            switch self { case .format(let f): return "unknown format \(f)" }
+        }
     }
 
     public func save(_ record: MicMuteRecord) throws {
         if record.isEmpty {
-            try? FileManager.default.removeItem(at: url)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
             return
         }
         let encoder = JSONEncoder()
@@ -155,15 +211,22 @@ public struct MicMuteStore: Sendable {
 
 /// Mutes and unmutes every input device (every app's microphone).
 ///
-/// - `mute()` saves each device's earlier control values in the record,
-///   writes the record, then silences the device (`MicMutePlan`).
+/// - `mute()` adds each device's earlier control values to the record and
+///   writes the record. Only after a successful write does it silence the
+///   devices (`MicMutePlan`). When the write fails, no device changes and
+///   the mute is refused (`Report.journalError`).
 /// - While muted, `devicesChanged()` (a device appeared, or a control
 ///   changed) silences every input that is not silent, including new
-///   devices and inputs that another app turned up again.
-/// - `unmute()` puts the saved values back. A device that is not connected
-///   keeps its entry and gets its values back when it appears.
-/// - `restoreAtStart()` unmutes a record left by a FreeDesk that ended
-///   without unmuting (crash, kill).
+///   devices and inputs that another app turned up again; again only after
+///   the record with their values is written.
+/// - `unmute()` puts the saved values back. Each value is removed from the
+///   record only when CoreAudio accepted it; a device that is not connected,
+///   or a refused value, stays in the record and is tried again when a
+///   device appears (`devicesChanged`) and at the next start.
+/// - `restoreAtStart()` unmutes a record left by a process that ended
+///   without unmuting (crash, kill, Turn off).
+/// - `status()` reads the devices: which inputs still pass sound while the
+///   mute is on, and which values are still to restore.
 ///
 /// Call every method on one thread (the app uses the main thread).
 public final class MicMuteController {
@@ -172,15 +235,48 @@ public final class MicMuteController {
         public var changed: [String] = []
         /// Names of input devices that have no mute or volume control.
         public var cannotMute: [String] = []
+        /// Names of input devices with channels FreeDesk cannot silence.
+        public var partial: [String] = []
         /// Names of devices where CoreAudio refused a change.
         public var failed: [String] = []
+        /// Names of devices whose earlier values are still to restore.
+        public var pending: [String] = []
+        /// `mic-mute.json` could not be written; nothing was changed.
+        public var journalError: String?
         public init() {}
+
+        public var isComplete: Bool {
+            cannotMute.isEmpty && partial.isEmpty && failed.isEmpty && pending.isEmpty && journalError == nil
+        }
+    }
+
+    public struct Status: Equatable, Sendable {
+        /// The mute is on.
+        public var muted: Bool
+        /// While muted: inputs that still pass sound (no control, a part of
+        /// the channels, or a refused write).
+        public var live: [String]
+        /// Devices whose earlier values are still to restore.
+        public var pending: [String]
+        /// The last write of `mic-mute.json` failed.
+        public var journalError: String?
+
+        public init(muted: Bool, live: [String], pending: [String], journalError: String?) {
+            self.muted = muted
+            self.live = live
+            self.pending = pending
+            self.journalError = journalError
+        }
+
+        /// Every input is silent.
+        public var fullyMuted: Bool { muted && live.isEmpty }
     }
 
     private let hardware: AudioHardware
     private let store: MicMuteStore
     private let log: (String) -> Void
     public private(set) var record: MicMuteRecord
+    private var lastJournalError: String?
 
     public init(hardware: AudioHardware, store: MicMuteStore, log: @escaping (String) -> Void = { _ in }) {
         self.hardware = hardware
@@ -191,26 +287,43 @@ public final class MicMuteController {
 
     public var isMuted: Bool { record.active }
 
-    /// Reads a record left by an earlier run and unmutes it.
+    /// Reads the record left by an earlier run (or by another process) and
+    /// restores it. Returns nil when there is nothing to restore.
     @discardableResult
     public func restoreAtStart() -> Report? {
-        guard let left = store.load(), !left.isEmpty else { return nil }
-        record = left
-        log("mic: \(MicMuteStore.fileName) from an earlier run (active \(left.active), \(left.devices.count) device(s)); restoring")
-        return unmute()
+        switch store.read() {
+        case .missing:
+            return nil
+        case .unreadable(let reason, let kept):
+            log("mic: \(MicMuteStore.fileName) cannot be read (\(reason)); kept as \(kept?.lastPathComponent ?? "nothing"). Check the input devices in System Settings › Sound")
+            var r = Report()
+            r.journalError = "\(MicMuteStore.fileName) cannot be read"
+            return r
+        case .loaded(let left):
+            guard !left.isEmpty else { return nil }
+            record = left
+            log("mic: \(MicMuteStore.fileName) from an earlier run (active \(left.active), \(left.devices.count) device(s)); restoring")
+            return unmute()
+        }
     }
 
     @discardableResult
     public func mute() -> Report {
+        let wasActive = record.active
         record.active = true
-        return silenceAll()
+        let report = silenceAll()
+        if report.journalError != nil, !wasActive {
+            // Nothing was changed: the mute is refused.
+            record.active = false
+        }
+        return report
     }
 
     @discardableResult
     public func unmute() -> Report {
         record.active = false
-        let report = restorePresent()
-        persist()
+        var report = restorePresent()
+        if let e = persist() { report.journalError = e }
         return report
     }
 
@@ -222,55 +335,73 @@ public final class MicMuteController {
     public func devicesChanged() -> Report {
         if record.active { return silenceAll() }
         guard !record.devices.isEmpty else { return Report() }
-        let report = restorePresent()
-        persist()
+        var report = restorePresent()
+        if let e = persist() { report.journalError = e }
         return report
     }
 
-    /// Input devices and whether each is silent now.
-    public func inputs() -> [(device: AudioDevice, silenced: Bool, canMute: Bool)] {
-        hardware.devices().filter(\.hasInput).map { d in
-            let c = hardware.inputControls(of: d.id)
-            return (d, MicMutePlan.isSilenced(c), MicMutePlan.canMute(c))
+    /// The state of the inputs now.
+    public func status() -> Status {
+        var live: [String] = []
+        if record.active {
+            for d in hardware.devices() where d.hasInput {
+                if !MicMutePlan.isSilenced(hardware.inputControls(of: d.id), channels: hardware.inputChannels(of: d.id)) {
+                    live.append(d.name)
+                }
+            }
         }
+        let pending = record.active ? [] : record.devices.values.map(\.name).sorted()
+        return Status(muted: record.active, live: live, pending: pending, journalError: lastJournalError)
     }
 
     // MARK: Steps
 
     private func silenceAll() -> Report {
         var report = Report()
-        var pending: [(AudioDevice, [InputControl])] = []
+        var work: [(AudioDevice, [InputControl])] = []
+        var next = record
         for d in hardware.devices() where d.hasInput {
-            let targets = MicMutePlan.targets(hardware.inputControls(of: d.id))
-            if targets.isEmpty {
-                report.cannotMute.append(d.name)
-                continue
+            let p = MicMutePlan.plan(hardware.inputControls(of: d.id), channels: hardware.inputChannels(of: d.id))
+            switch p.coverage {
+            case .none: report.cannotMute.append(d.name); continue
+            case .partial: report.partial.append(d.name)
+            case .full: break
             }
-            let loud = targets.filter { !$0.isSilent }
+            let loud = p.targets.filter { !$0.isSilent }
             guard !loud.isEmpty else { continue }
-            // Keep the first saved values: a device silenced earlier by
-            // FreeDesk and turned up by another app gets its values from
-            // before FreeDesk's mute back.
-            if record.devices[d.uid] == nil {
-                record.devices[d.uid] = .init(name: d.name, previous: targets)
-            } else {
-                var saved = record.devices[d.uid]!
-                for t in targets where !saved.previous.contains(where: { $0.kind == t.kind && $0.element == t.element }) {
-                    saved.previous.append(t)
-                }
-                record.devices[d.uid] = saved
+            // Keep the first saved value of each control: a device silenced
+            // earlier by FreeDesk and turned up by another app gets its value
+            // from before FreeDesk's mute back.
+            var saved = next.devices[d.uid] ?? .init(name: d.name, previous: [])
+            for t in p.targets where !saved.previous.contains(where: { $0.kind == t.kind && $0.element == t.element }) {
+                saved.previous.append(t)
             }
-            pending.append((d, loud))
+            next.devices[d.uid] = saved
+            work.append((d, loud))
         }
-        // The record is on disk before the first device changes.
-        persist()
-        for (d, loud) in pending {
+        // The record with every value is on disk before the first device
+        // changes; without it nothing changes.
+        if !work.isEmpty || next != record {
+            do {
+                try store.save(next)
+                lastJournalError = nil
+            } catch {
+                let message = "cannot write \(MicMuteStore.fileName): \(error.localizedDescription)"
+                lastJournalError = message
+                report.journalError = message
+                log("mic: \(message); no input was muted")
+                return report
+            }
+        }
+        record = next
+        for (d, loud) in work {
             var ok = true
             for c in loud where !hardware.setInput(c.kind, element: c.element, value: c.silentValue, on: d.id) { ok = false }
             if ok { report.changed.append(d.name) } else { report.failed.append(d.name) }
         }
         if !report.changed.isEmpty { log("mic: muted \(report.changed.joined(separator: ", "))") }
         if !report.failed.isEmpty { log("mic: CoreAudio refused to mute \(report.failed.joined(separator: ", "))") }
+        if !report.partial.isEmpty { log("mic: only some channels of \(report.partial.joined(separator: ", ")) can be muted") }
         return report
     }
 
@@ -279,26 +410,37 @@ public final class MicMuteController {
         let present = Dictionary(hardware.devices().filter(\.hasInput).map { ($0.uid, $0) }, uniquingKeysWith: { a, _ in a })
         for (uid, saved) in record.devices.sorted(by: { $0.key < $1.key }) {
             guard let d = present[uid] else { continue }
-            var ok = true
-            for c in saved.previous where !hardware.setInput(c.kind, element: c.element, value: c.value, on: d.id) { ok = false }
-            if ok {
+            // Keep each value that CoreAudio refused; drop the confirmed ones.
+            let refused = saved.previous.filter { !hardware.setInput($0.kind, element: $0.element, value: $0.value, on: d.id) }
+            if refused.isEmpty {
                 report.changed.append(d.name)
+                record.devices[uid] = nil
             } else {
                 report.failed.append(d.name)
+                record.devices[uid] = .init(name: saved.name, previous: refused)
             }
-            // A refused restore is not tried again forever; it is logged.
-            record.devices[uid] = nil
         }
+        report.pending = record.devices.values.map(\.name).sorted()
         if !report.changed.isEmpty { log("mic: restored \(report.changed.joined(separator: ", "))") }
-        if !report.failed.isEmpty { log("mic: CoreAudio refused to restore \(report.failed.joined(separator: ", "))") }
-        if !record.devices.isEmpty {
-            log("mic: kept saved values for \(record.devices.values.map(\.name).sorted().joined(separator: ", ")) until connected")
+        if !report.failed.isEmpty { log("mic: CoreAudio refused to restore \(report.failed.joined(separator: ", ")); kept to try again") }
+        if !report.pending.isEmpty {
+            log("mic: earlier values of \(report.pending.joined(separator: ", ")) are kept until they can be restored (device connected)")
         }
         return report
     }
 
-    private func persist() {
-        do { try store.save(record) } catch { log("mic: cannot write \(MicMuteStore.fileName): \(error)") }
+    /// Writes the record; returns the error text on failure.
+    private func persist() -> String? {
+        do {
+            try store.save(record)
+            lastJournalError = nil
+            return nil
+        } catch {
+            let message = "cannot write \(MicMuteStore.fileName): \(error.localizedDescription)"
+            lastJournalError = message
+            log("mic: \(message)")
+            return message
+        }
     }
 }
 
