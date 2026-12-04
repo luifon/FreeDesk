@@ -10,8 +10,9 @@ enum WidgetItemStatus: Equatable {
 }
 
 /// The `list` panel: group headers, and rows with a title, a meta line, a
-/// badge and buttons. A row with a URL opens it on a click. The list scrolls
-/// when it is taller than the panel.
+/// badge and buttons. A click on a row opens its URL or runs its open action
+/// (an action id from `config.json`). The list scrolls when it is taller than
+/// the panel.
 final class ListPanelView: NSView, WidgetPanelContent {
     var onOpen: ((ListPanel.Item, URL) -> Void)?
     var onAction: ((ListPanel.Item, WidgetItemAction) -> Void)?
@@ -177,7 +178,7 @@ private final class ListDocumentView: NSView {
     private func drawRow(_ row: Row, in r: NSRect, first: Bool) {
         let item = row.item
         rows.append((r, item))
-        if item.openURL != nil && hoverRow == item.id {
+        if hoverRow == item.id {
             Theme.surface2.setFill()
             NSBezierPath(roundedRect: r.insetBy(dx: -4, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
@@ -229,6 +230,15 @@ private final class ListDocumentView: NSView {
         }
     }
 
+    /// Whether a click on the row does something, and the tool tip when it
+    /// does not.
+    private func rowClick(_ item: ListPanel.Item) -> (enabled: Bool, tip: String?) {
+        if item.openURL != nil { return (true, nil) }
+        guard let open = item.openActionButton else { return (false, nil) }
+        if case .running? = status[item.id] { return (false, "an action of this item is running") }
+        return configured.contains(open.id) ? (true, nil) : (false, "\"\(open.id)\" is not defined in the actions of config.json")
+    }
+
     private func availability(_ a: WidgetItemAction, running: Bool) -> (Bool, String?) {
         if running { return (false, "an action of this item is running") }
         switch a.id {
@@ -272,13 +282,14 @@ private final class ListDocumentView: NSView {
     private func updateHover(_ p: NSPoint) {
         let b = buttons.firstIndex { $0.rect.contains(p) }
         let row = rows.first { $0.rect.contains(p) }?.item
-        let rowId = b == nil && row?.openURL != nil ? row?.id : nil
+        let click = row.map { rowClick($0) }
+        let rowId = b == nil && click?.enabled == true ? row?.id : nil
         if b != hoverButton || rowId != hoverRow {
             hoverButton = b
             hoverRow = rowId
             needsDisplay = true
         }
-        toolTip = b.flatMap { buttons[$0].tip }
+        toolTip = b.flatMap { buttons[$0].tip } ?? (b == nil ? click?.tip : nil)
         let clickable = (b.map { buttons[$0].enabled } ?? false) || rowId != nil
         (clickable ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
@@ -289,8 +300,11 @@ private final class ListDocumentView: NSView {
             if hit.enabled { onAction?(hit.item, hit.action) }
             return
         }
-        if let row = rows.first(where: { $0.rect.contains(p) }), let url = row.item.openURL {
-            onOpen?(row.item, url)
+        guard let item = rows.first(where: { $0.rect.contains(p) })?.item, rowClick(item).enabled else { return }
+        if let url = item.openURL {
+            onOpen?(item, url)
+        } else if let open = item.openActionButton {
+            onAction?(item, open)
         }
     }
 }

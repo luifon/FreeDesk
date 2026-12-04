@@ -79,7 +79,7 @@ when nothing is listed), `note` (text below the list), and `groups`: each
 | `version` | Passed to actions as `{itemVersion}` (for example the version an edit must match). |
 | `changedAt` | ISO 8601; used by "dismiss until changed". |
 | `badge` | `{ "text", "level" }` |
-| `open` | `{ "url" }`: a click on the row opens it. `file:`, `javascript:` and `data:` URLs are not opened. |
+| `open` | What a click on the row does. `{ "url" }`: FreeDesk opens the URL; `file:`, `javascript:` and `data:` URLs are not opened. `{ "action" }`: FreeDesk runs that action id from the `actions` section of `config.json`, the same way as a button (see "Buttons and actions"), with the label "Open"; an id that `config.json` does not define makes the row not clickable. With both keys, the URL is used. |
 | `actions` | Up to 4 buttons: `{ "id", "label", "dismiss" }`. |
 
 **`ranked-list`**: items in the producer's order, with up and down votes.

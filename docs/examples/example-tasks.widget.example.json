@@ -32,6 +32,7 @@
             "changedAt": "2026-12-03T19:30:00Z",
             "title": "Review the example pull request",
             "meta": "acme/widget#12",
+            "open": { "action": "tasks.open" },
             "actions": [{ "id": "dismiss", "label": "Clear" }]
           }
         ]

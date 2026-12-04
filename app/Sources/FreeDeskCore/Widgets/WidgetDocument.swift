@@ -176,8 +176,8 @@ public struct WidgetBadge: Equatable, Sendable {
     }
 }
 
-/// `list`: groups of items; each item can have a badge, a URL that a click
-/// opens, and buttons.
+/// `list`: groups of items; each item can have a badge, a click target (a
+/// URL or a configured action), and buttons.
 public struct ListPanel: Equatable, Sendable {
     public var header: String?
     /// Shown when no item is listed (after dismissed items are hidden).
@@ -205,11 +205,16 @@ public struct ListPanel: Equatable, Sendable {
         public var title: String
         public var meta: String?
         public var badge: WidgetBadge?
+        /// A click on the row opens this URL.
         public var openURL: URL?
+        /// A click on the row runs this action id from `config.json` (the
+        /// same lookup as a button). Set only when `openURL` is nil.
+        public var openAction: String?
         public var actions: [WidgetItemAction]
 
         public init(id: String, version: String? = nil, changedAt: Date? = nil, title: String, meta: String? = nil,
-                    badge: WidgetBadge? = nil, openURL: URL? = nil, actions: [WidgetItemAction] = []) {
+                    badge: WidgetBadge? = nil, openURL: URL? = nil, openAction: String? = nil,
+                    actions: [WidgetItemAction] = []) {
             self.id = id
             self.version = version
             self.changedAt = changedAt
@@ -217,7 +222,14 @@ public struct ListPanel: Equatable, Sendable {
             self.meta = meta
             self.badge = badge
             self.openURL = openURL
+            self.openAction = openURL == nil ? openAction : nil
             self.actions = actions
+        }
+
+        /// The button-like action a row click runs, when the item has an
+        /// open action. Its label is shown while the command runs.
+        public var openActionButton: WidgetItemAction? {
+            openAction.map { WidgetItemAction(id: $0, label: "Open", dismiss: false) }
         }
     }
 

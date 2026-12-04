@@ -287,14 +287,32 @@ private final class WidgetReading {
             guard let text = b.optionalRequired("text") else { return nil }
             return WidgetBadge(text: text, level: b.level("level"))
         }
-        let open = i.object("open").flatMap { openURL($0) }
+        let open = i.object("open").map { listOpen($0) }
         let actions = actionList(i)
         guard let id, let title else {
             warn(p, "an item needs an id and a title; this item is left out")
             return nil
         }
         return ListPanel.Item(id: id, version: version, changedAt: changedAt, title: title, meta: meta,
-                              badge: badge, openURL: open, actions: actions)
+                              badge: badge, openURL: open?.url, openAction: open?.action, actions: actions)
+    }
+
+    /// A list item's `open`: `{ "url" }` or `{ "action" }` (an action id
+    /// that `config.json` defines, as for a button). With both, the URL is
+    /// used and a warning is logged.
+    func listOpen(_ o: Obj) -> (url: URL?, action: String?) {
+        defer { o.finish() }
+        var action: String?
+        if o.has("action") {
+            action = o.optionalRequired("action")
+            if action == nil { warn(o.path.appending("action"), "expected a non-empty action id; ignored") }
+        }
+        let u = o.optionalRequired("url").flatMap { url($0, o.path.appending("url")) }
+        if u != nil && action != nil {
+            warn(o.path, "has both url and action; FreeDesk uses the url")
+            return (u, nil)
+        }
+        return (u, action)
     }
 
     func openURL(_ o: Obj) -> URL? {

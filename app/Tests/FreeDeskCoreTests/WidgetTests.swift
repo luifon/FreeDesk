@@ -35,6 +35,11 @@ struct WidgetExampleTests {
         #expect(first.openURL == URL(string: "https://example.com/tasks/42"))
         #expect(first.actions == [WidgetItemAction(id: "tasks.done", label: "Done"), WidgetItemAction(id: "outbox", label: "Snooze")])
         #expect(p.groups[1].items[0].changedAt == nil)
+        let second = p.groups[0].items[1]
+        #expect(second.openURL == nil)
+        #expect(second.openAction == "tasks.open")
+        #expect(second.openActionButton == WidgetItemAction(id: "tasks.open", label: "Open"))
+        #expect(first.openAction == nil)
     }
 
     @Test("The ranked-list example decodes with reasons, votes and opens")
@@ -214,6 +219,26 @@ struct WidgetRejectionTests {
         #expect(p.allItems[0].openURL == nil)
         #expect(p.allItems[1].openURL?.scheme == "obsidian")
         #expect(r.warnings.first?.message == "file: URLs are not opened from widget files")
+    }
+
+    @Test("A row's open names a configured action; a URL wins over an action")
+    func openAction() throws {
+        let text = widgetText(#""panel": {"kind": "list", "groups": [{"items": [{"id": "a", "title": "A", "open": {"action": "w.open"}}, {"id": "b", "title": "B", "open": {"url": "https://example.com/b", "action": "w.open"}}, {"id": "c", "title": "C", "open": {"action": ""}}]}]}"#)
+        let r = WidgetDecoder.decode(text, expectedId: "w")
+        guard case .list(let p)? = r.document?.panel else { Issue.record("no list"); return }
+        #expect(p.allItems[0].openAction == "w.open")
+        #expect(p.allItems[0].openURL == nil)
+        #expect(p.allItems[1].openURL == URL(string: "https://example.com/b"))
+        #expect(p.allItems[1].openAction == nil)
+        #expect(p.allItems[1].openActionButton == nil)
+        #expect(p.allItems[2].openAction == nil)
+        #expect(r.warnings.map(\.message) == ["has both url and action; FreeDesk uses the url", "expected a non-empty action id; ignored"])
+        // The model keeps one click target: a URL clears an action.
+        #expect(ListPanel.Item(id: "d", title: "D", openURL: URL(string: "https://example.com"), openAction: "x").openAction == nil)
+        // The action is resolved like a button: only config.json supplies the command.
+        let configured = [ConfiguredAction(id: "w.open", command: ["opener", "{itemId}"])]
+        let resolved = WidgetActionResolver.resolve(try #require(p.allItems[0].openActionButton), itemId: "a", itemVersion: nil, configured: configured)
+        #expect(resolved == .command(["opener", "a"]))
     }
 }
 
