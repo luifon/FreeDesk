@@ -77,24 +77,17 @@ enum SystemCatalog {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
-    struct Display: Hashable {
-        /// The configuration value: `uuid:<UUID>`.
-        let value: String
-        let name: String
-        let size: CGSize
-        let isBuiltIn: Bool
-        let isMain: Bool
-    }
-
-    /// The connected displays, main display first.
-    static func displays() -> [Display] {
+    /// The connected displays, main display first, with their position,
+    /// name and serial number (`DisplayLabels` builds the labels).
+    static func displays() -> [DisplayDescription] {
         NSScreen.screens.compactMap { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
             let id = CGDirectDisplayID(number.uint32Value)
             guard let cfuuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
                   let uuid = CFUUIDCreateString(nil, cfuuid) as String? else { return nil }
-            return Display(value: "uuid:\(uuid)", name: screen.localizedName, size: screen.frame.size,
-                           isBuiltIn: CGDisplayIsBuiltin(id) != 0, isMain: CGDisplayIsMain(id) != 0)
+            return DisplayDescription(value: "uuid:\(uuid)", name: screen.localizedName, serial: CGDisplaySerialNumber(id),
+                                      frame: screen.frame, isMain: CGDisplayIsMain(id) != 0,
+                                      isBuiltIn: CGDisplayIsBuiltin(id) != 0)
         }
         .sorted { $0.isMain && !$1.isMain }
     }

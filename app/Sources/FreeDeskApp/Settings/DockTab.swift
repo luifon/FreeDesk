@@ -94,9 +94,9 @@ struct DockTab: View {
 
     private var displayOptions: [(String, String)] {
         var options: [(String, String)] = [("built-in", "Built-in display"), ("main", "Main display (menu bar)")]
-        for d in SystemCatalog.displays() {
-            options.append((d.value, "\(d.name) · \(Int(d.size.width))×\(Int(d.size.height))\(d.isMain ? " · main" : "")"))
-        }
+        let displays = SystemCatalog.displays()
+        let labels = DisplayLabels.labels(displays)
+        for d in displays { options.append((d.value, labels[d.value] ?? d.name)) }
         let current = dock.wrappedValue.display
         if !options.contains(where: { $0.0 == current }) {
             options.append((current, current.hasPrefix("uuid:") ? "Not connected (\(current.dropFirst(5).prefix(8))…)" : current))
