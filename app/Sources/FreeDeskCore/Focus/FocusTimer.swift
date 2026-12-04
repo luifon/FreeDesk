@@ -34,6 +34,10 @@ public struct FocusCycle: Equatable, Sendable {
     /// test setting `FREEDESK_MOCK_FOCUS_MINUTE_SECONDS`.
     public var secondsPerMinute: TimeInterval
 
+    /// The longest phase FreeDesk accepts, in seconds: the configuration
+    /// allows at most 240 minutes. Saved values above it are rejected.
+    public static let maxLength: TimeInterval = 240 * 60
+
     public init(settings: FocusSettings, secondsPerMinute: TimeInterval = 60) {
         self.settings = settings
         self.secondsPerMinute = secondsPerMinute
@@ -104,6 +108,14 @@ public struct FocusPhaseEnd: Equatable, Sendable {
     public var doneThatDay: Int
 }
 
+/// A button or quick action of the focus timer.
+public enum FocusControl: Sendable {
+    case start
+    case pause
+    case reset
+    case skipBreak
+}
+
 /// The rules of the focus timer. Every function is pure: it takes a state
 /// and returns the new state. `FocusWidget` keeps the state, saves it after
 /// each change, and calls `update` every second while the timer runs.
@@ -171,6 +183,24 @@ public enum FocusTimer {
         return r
     }
 
+    /// A control pressed at `now`. The state is first brought to `now`
+    /// (`update`). When that ends the running phase, the control is not
+    /// applied: it was aimed at a phase that has already ended, and the
+    /// end is returned so that it is reported and counted. Without this, a
+    /// Pause or Reset pressed after the end time, before the timer event
+    /// ran, would stop the phase at 00:00 and lose the finished session.
+    public static func apply(_ control: FocusControl, to s: FocusTimerState, now: Date, cycle: FocusCycle,
+                             calendar: Calendar = .current) -> (state: FocusTimerState, end: FocusPhaseEnd?) {
+        let (current, end) = update(s, now: now, cycle: cycle, calendar: calendar)
+        if end != nil { return (current, end) }
+        switch control {
+        case .start: return (start(current, now: now), nil)
+        case .pause: return (pause(current, now: now), nil)
+        case .reset: return (reset(current, cycle: cycle), nil)
+        case .skipBreak: return (skipBreak(current, cycle: cycle), nil)
+        }
+    }
+
     /// Brings the state to `now`:
     ///
     /// 1. A running phase whose end time has passed ends: the next phase is
@@ -227,9 +257,13 @@ public enum FocusTimer {
 public enum FocusText {
     /// `mm:ss` of a remaining time, rounded up to whole seconds, as in the
     /// approved mock (`25:00`, `04:59`). Phases of 100 minutes or more show
-    /// three minute digits.
+    /// three minute digits. Values above `FocusCycle.maxLength` show as
+    /// that length.
     public static func clock(_ seconds: TimeInterval) -> String {
-        let total = Int(max(0, seconds).rounded(.up))
+        // Clamped before the conversion to Int, which stops the program for
+        // a value out of range (NaN, infinity, 1e20).
+        let bounded = seconds.isFinite ? min(max(0, seconds), FocusCycle.maxLength) : 0
+        let total = Int(bounded.rounded(.up))
         return String(format: "%02d:%02d", total / 60, total % 60)
     }
 

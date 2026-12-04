@@ -2,7 +2,7 @@
 
 A built-in widget. Add `"focus"` to a workspace's `widgets` list in
 `config.json` to show it in the Dock. Notifications need the macOS
-permission for FreeDesk; without it only the sound plays.
+permission for FreeDesk; without it the sound plays and the tile flashes.
 
 ## Cycle
 
@@ -12,9 +12,13 @@ The same cycle as the Home focus timer:
 - After every 4th focus phase finished on the same day, a long break
   (15 minutes) instead of the break.
 - After any break, a focus phase.
-- When a phase ends, FreeDesk shows a notification and plays the macOS
-  sound "Glass". The next phase is set up at its full length and waits for
-  Start.
+- When a phase ends, FreeDesk shows a notification, plays the macOS sound
+  "Glass", and flashes the tile in the color of the next phase (every half
+  second, for 30 seconds or until the panel opens). The next phase is set
+  up at its full length and waits for Start.
+- A button pressed after the end time of the running phase, before
+  FreeDesk handled the end, is ignored: the end is reported and counted
+  first, so a late Pause or Reset cannot lose a finished session.
 - The count of focus phases finished today starts again at zero on each
   new local day. A focus phase counts on the day it ends.
 
@@ -55,7 +59,22 @@ today.
 - The phase and its state: `running until 14:25`, `paused`, or
   `waits for Start`.
 - The count: `2 done today`.
+- When macOS does not show FreeDesk's notifications: "Notifications are
+  off" in amber and the button "Open settings", which opens FreeDesk's page
+  in System Settings › Notifications. (A binary run outside `FreeDesk.app`
+  shows "Notifications need FreeDesk.app".)
 - The cycle: `25 / 5 / 15 min · long break after every 4th`.
+
+## Notification permission
+
+macOS asks once per app, at the first request. FreeDesk requests only when
+the panel's Start button is clicked and macOS reports the permission as not
+determined, and never after FreeDesk began to quit. When FreeDesk exits
+while the macOS alert is on screen, macOS removes the alert and can record
+the permission as denied; the panel then shows "Notifications are off".
+macOS also hides banners while a display is mirrored or shared when System
+Settings › Notifications › "when mirroring or sharing the display" is
+"Notifications Off".
 
 ## State file
 
@@ -77,7 +96,10 @@ after every change (temporary file, then rename):
   ("Focus session finished at 14:25"), and sets up the next phase, waiting
   for Start.
 - A file that cannot be read is renamed `focus.json.unreadable` and the
-  timer starts from a stopped focus phase; the log names the problem.
+  timer starts from a stopped focus phase; the log names the problem. This
+  includes values out of range: `length` above 240 minutes, `left` above
+  `length` or below zero, and an `endsAt` more than the phase length plus
+  one day after the current time.
 
 FreeDesk makes the focus timer at start, also when no workspace shows its
 tile, so a phase end is reported in every workspace. The quick action

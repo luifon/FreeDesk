@@ -6,8 +6,8 @@ import UserNotifications
 /// The focus timer widget (W4): the cycle of the Home focus timer (25-minute
 /// focus, 5-minute break, 15-minute break after every 4th focus of the day;
 /// lengths from `widgets.focus` in `config.json`). At the end of a phase
-/// FreeDesk shows a notification and plays a sound, and the next phase waits
-/// for Start. The tile shows the phase and the remaining time; the panel has
+/// FreeDesk shows a notification, plays a sound and flashes the tile, and
+/// the next phase waits for Start. The tile shows the phase and the remaining time; the panel has
 /// Start / Pause, Reset and Skip break, and the count of focus sessions
 /// finished today. The rules are in `FreeDeskCore` (`FocusTimer`).
 ///
@@ -31,7 +31,14 @@ final class FocusWidget: BuiltInWidgetProvider {
     private(set) var state: FocusTimerState
     private(set) var cycle = FocusCycle(settings: FocusSettings())
     private var store: FocusStore?
-    private let alerts = FocusAlerts()
+    let alerts = FocusAlerts()
+    /// The tile flashes until this moment after a phase end, or until the
+    /// panel opens.
+    private var flashUntil: Date?
+    /// The current half of the flash: the tile is drawn in the phase color.
+    private(set) var flashOn = false
+    private nonisolated(unsafe) var flashTimer: Timer?
+    static let flashDuration: TimeInterval = 30
     // Read in `deinit`, which is not isolated to the main actor. The host
     // keeps each widget for the life of the app, so `deinit` runs on the
     // main thread in practice.
@@ -42,6 +49,9 @@ final class FocusWidget: BuiltInWidgetProvider {
     /// Publishes when the state or the shown time changes; the open panel
     /// redraws.
     let stateChanged = PassthroughSubject<Void, Never>()
+    /// Publishes when the panel's height changes (the notifications row
+    /// appears or goes); the open panel lays itself out again.
+    let heightChanged = PassthroughSubject<Void, Never>()
 
     private lazy var face = FocusTileFace(widget: self)
     var tileFace: TileFace { face }
@@ -59,10 +69,15 @@ final class FocusWidget: BuiltInWidgetProvider {
             (local, local.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main, using: changed)),
             (workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: changed)),
         ]
+        alerts.onPermissionChange = { [weak self] in
+            self?.stateChanged.send()
+            self?.heightChanged.send()
+        }
     }
 
     deinit {
         timer?.invalidate()
+        flashTimer?.invalidate()
         for (center, token) in observers { center.removeObserver(token) }
     }
 
@@ -80,22 +95,79 @@ final class FocusWidget: BuiltInWidgetProvider {
         refresh()
     }
 
-    func makePanel() -> WidgetPanelSource { FocusPanelSource(widget: self) }
+    func makePanel() -> WidgetPanelSource {
+        // Opening the panel shows the phase end, so the flash stops; the
+        // notification permission may have changed in System Settings.
+        stopFlash()
+        alerts.readPermission()
+        return FocusPanelSource(widget: self)
+    }
 
     // MARK: Actions
 
     /// Start: the current phase runs. Also used by the quick action
-    /// `focus-start` (W7).
-    func start() {
-        alerts.requestPermissionIfNeeded()
-        apply(FocusTimer.start(state, now: Date()))
+    /// `focus-start` (W7). `fromPanel` is true for a click on the panel's
+    /// Start button: only that click may make macOS ask for the
+    /// notification permission, so the request never comes from a start or
+    /// restart of FreeDesk.
+    func start(fromPanel: Bool = false) {
+        if fromPanel { alerts.requestPermissionIfUndetermined() }
+        control(.start)
     }
 
-    func pause() { apply(FocusTimer.pause(state, now: Date())) }
-    func reset() { apply(FocusTimer.reset(state, cycle: cycle)) }
-    func skipBreak() { apply(FocusTimer.skipBreak(state, cycle: cycle)) }
+    func pause() { control(.pause) }
+    func reset() { control(.reset) }
+    func skipBreak() { control(.skipBreak) }
 
-    func startOrPause() { state.isRunning ? pause() : start() }
+    func startOrPause() { state.isRunning ? pause() : start(fromPanel: true) }
+
+    /// Applies a control at one moment. When the running phase ended before
+    /// the click (the timer event had not run yet), the click is ignored and
+    /// the end is reported and counted (`FocusTimer.apply`).
+    private func control(_ c: FocusControl) {
+        let now = Date()
+        let (next, end) = FocusTimer.apply(c, to: state, now: now, cycle: cycle)
+        if next != state {
+            state = next
+            save()
+        }
+        if let end { phaseEnded(end, now: now) }
+        refresh()
+    }
+
+    private func phaseEnded(_ end: FocusPhaseEnd, now: Date) {
+        alerts.phaseEnded(end, now: now)
+        startFlash(now: now)
+    }
+
+    // MARK: Flash
+
+    private func startFlash(now: Date) {
+        flashUntil = now.addingTimeInterval(Self.flashDuration)
+        flashOn = true
+        flashTimer?.invalidate()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flashStep() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        flashTimer = t
+        tileSubject.send()
+    }
+
+    private func flashStep() {
+        guard let until = flashUntil, Date() < until else { return stopFlash() }
+        flashOn.toggle()
+        tileSubject.send()
+    }
+
+    private func stopFlash() {
+        guard flashUntil != nil || flashOn else { return }
+        flashTimer?.invalidate()
+        flashTimer = nil
+        flashUntil = nil
+        flashOn = false
+        tileSubject.send()
+    }
 
     // MARK: State
 
@@ -114,14 +186,6 @@ final class FocusWidget: BuiltInWidgetProvider {
                         + "the timer starts from a stopped focus phase")
             state = FocusTimer.initial(cycle: cycle, day: FocusTimer.dayKey(Date()))
         }
-    }
-
-    private func apply(_ next: FocusTimerState) {
-        if next != state {
-            state = next
-            save()
-        }
-        refresh()
     }
 
     private func save() {
@@ -146,7 +210,7 @@ final class FocusWidget: BuiltInWidgetProvider {
             state = next
             save()
         }
-        if let end { alerts.phaseEnded(end, now: now) }
+        if let end { phaseEnded(end, now: now) }
         tileSubject.send()
         stateChanged.send()
 
@@ -185,17 +249,40 @@ final class FocusWidget: BuiltInWidgetProvider {
     var clockColor: NSColor { state.isRunning ? Theme.ink : Theme.faint }
 }
 
-/// The notification and the sound at the end of a phase.
+/// The notification and the sound at the end of a phase, and the state of
+/// the notification permission for the panel.
 ///
-/// macOS asks for permission to show notifications when the timer is first
-/// started (not at FreeDesk's start). Without permission, or when FreeDesk
-/// does not run from its app bundle, only the sound plays; the tile and the
-/// panel show the next phase in every case.
+/// macOS asks for permission only once per app, at the first request. The
+/// request is made only on a click on the panel's Start button, only while
+/// macOS reports the permission as not determined, and never after
+/// FreeDesk began to quit: when FreeDesk exits while the macOS alert is
+/// shown, macOS removes the alert and can record the permission as denied.
+/// When notifications are off, the panel says so and has a button that
+/// opens FreeDesk's page in System Settings › Notifications. The sound plays
+/// and the tile flashes at every phase end, with or without permission.
 @MainActor
 final class FocusAlerts: NSObject, UNUserNotificationCenterDelegate {
+    enum Permission: Equatable {
+        /// Not read yet.
+        case unknown
+        /// macOS has not asked yet; it asks at the next Start in the panel.
+        case notDetermined
+        case allowed
+        /// Turned off in System Settings, or the request was refused.
+        case denied
+        /// FreeDesk does not run from its app bundle (no bundle id).
+        case unavailable
+    }
+
     private static let notificationId = "freedesk.focus.phase-end"
     private var sound: NSSound?
-    private var asked = false
+    private var requesting = false
+    private var quitting = false
+    private var quitObserver: NSObjectProtocol?
+    private(set) var permission: Permission = .unknown {
+        didSet { if permission != oldValue { onPermissionChange?() } }
+    }
+    var onPermissionChange: (() -> Void)?
 
     /// `UNUserNotificationCenter` stops the process when the program has no
     /// bundle identifier (a binary run outside `FreeDesk.app`).
@@ -206,15 +293,66 @@ final class FocusAlerts: NSObject, UNUserNotificationCenterDelegate {
     override init() {
         super.init()
         center?.delegate = self
+        quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quitting = true }
+        }
+        readPermission()
     }
 
-    func requestPermissionIfNeeded() {
-        guard !asked, let center else { return }
-        asked = true
-        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-            if let error { freedeskLog("focus: notification permission request failed: \(error.localizedDescription)") }
-            else if !granted { freedeskLog("focus: notifications are not allowed; phase ends play only the sound") }
+    /// Reads the current permission (no prompt).
+    func readPermission(then done: (() -> Void)? = nil) {
+        guard let center else {
+            permission = .unavailable
+            done?()
+            return
         }
+        center.getNotificationSettings { settings in
+            let status = settings.authorizationStatus
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    switch status {
+                    case .notDetermined: self.permission = .notDetermined
+                    case .denied: self.permission = .denied
+                    case .authorized, .provisional, .ephemeral: self.permission = .allowed
+                    @unknown default: self.permission = .denied
+                    }
+                    done?()
+                }
+            }
+        }
+    }
+
+    /// Asks macOS for the permission when it has not asked yet.
+    func requestPermissionIfUndetermined() {
+        guard !requesting, !quitting, let center else { return }
+        requesting = true
+        readPermission { [weak self] in
+            guard let self else { return }
+            guard self.permission == .notDetermined, !self.quitting else {
+                self.requesting = false
+                return
+            }
+            freedeskLog("focus: asking macOS for the notification permission")
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                if let error { freedeskLog("focus: notification permission request failed: \(error.localizedDescription)") }
+                else if !granted { freedeskLog("focus: notifications are not allowed; phase ends play the sound and flash the tile") }
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.requesting = false
+                        self?.readPermission()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens FreeDesk's page in System Settings › Notifications.
+    func openSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        let page = "x-apple.systempreferences:com.apple.preference.notifications" + (id.isEmpty ? "" : "?id=\(id)")
+        if let url = URL(string: page) { NSWorkspace.shared.open(url) }
     }
 
     func phaseEnded(_ end: FocusPhaseEnd, now: Date) {
@@ -231,6 +369,7 @@ final class FocusAlerts: NSObject, UNUserNotificationCenterDelegate {
         center.add(request) { error in
             if let error { freedeskLog("focus: notification not shown: \(error.localizedDescription)") }
         }
+        readPermission()
     }
 
     private func playSound() {
@@ -270,13 +409,18 @@ final class FocusTileFace: TileFace {
     }
 
     func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
+        let phase = widget.state.phase
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
         Theme.surface.setFill(); shape.fill()
-        shape.lineWidth = open ? 2 : 1
-        (open || hovering ? Theme.amber : Theme.border).setStroke()
+        // After a phase end the tile flashes in the color of the phase that
+        // waits for Start, until the panel opens or 30 seconds pass.
+        if widget.flashOn {
+            FocusWidget.color(phase).withAlphaComponent(0.25).setFill(); shape.fill()
+        }
+        shape.lineWidth = open || widget.flashOn ? 2 : 1
+        (widget.flashOn ? FocusWidget.color(phase) : open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
 
-        let phase = widget.state.phase
         PanelDrawing.text(phase.name.uppercased(), NSPoint(x: 8, y: bounds.midY + 2), Self.labelFont,
                           FocusWidget.color(phase), kern: 0.7)
         PanelDrawing.text(widget.clockText, NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
@@ -301,10 +445,14 @@ final class FocusPanelSource: WidgetPanelSource {
     var onOpenedURL: (() -> Void)?
     var onFreeTextEditing: ((Bool) -> Void)?
     var surfaceFrame: () -> NSRect = { .zero }
+    private var subscription: AnyCancellable?
 
     init(widget: FocusWidget) {
         widgetId = widget.id
         view = FocusPanelView(widget: widget)
+        // The permission is read when the panel opens and arrives later;
+        // the notifications row then changes the height.
+        subscription = widget.heightChanged.sink { [weak self] in self?.onViewReplaced?() }
     }
 
     func refresh() { view.needsDisplay = true }
@@ -324,8 +472,9 @@ final class FocusPanelView: NSView, WidgetPanelContent {
     static let noteFont = Theme.mono(10)
     static let buttonH: CGFloat = 22
     static let buttonGap: CGFloat = 6
+    static let settingsLabel = "Open settings"
 
-    private enum Control { case startPause, reset, skipBreak }
+    private enum Control { case startPause, reset, skipBreak, openSettings }
     private struct Button { let control: Control; let label: String; let rect: NSRect; let enabled: Bool }
     private var buttons: [Button] = []
     private var hover: Control?
@@ -350,8 +499,16 @@ final class FocusPanelView: NSView, WidgetPanelContent {
         PanelDrawing.wrapped(FocusText.cycle(widget.cycle), width: width, font: Self.noteFont, maxLines: 3)
     }
 
+    /// The notifications row is shown when macOS does not show FreeDesk's
+    /// notifications.
+    private var showsNotificationRow: Bool {
+        [.denied, .unavailable].contains(widget.alerts.permission)
+    }
+
+    private var notificationRowH: CGFloat { showsNotificationRow ? Self.buttonH + 8 : 0 }
+
     func preferredHeight(width: CGFloat) -> CGFloat {
-        buttonsY + Self.buttonH + 12 + (statusH + 4) * 2 + 4 + CGFloat(noteLines(width).count) * (noteH + 2)
+        buttonsY + Self.buttonH + 12 + (statusH + 4) * 2 + 4 + notificationRowH + CGFloat(noteLines(width).count) * (noteH + 2)
     }
 
     private var buttonsY: CGFloat { 4 + clockH + 8 }
@@ -393,6 +550,25 @@ final class FocusPanelView: NSView, WidgetPanelContent {
         y += statusH + 4
         PanelDrawing.centerText(FocusText.doneToday(s.done), cx: w / 2, y: y, Self.statusFont, Theme.muted)
         y += statusH + 8
+
+        if showsNotificationRow {
+            // Amber: phase ends give only the sound and the tile flash.
+            let unavailable = widget.alerts.permission == .unavailable
+            let text = unavailable ? "Notifications need FreeDesk.app" : "Notifications are off"
+            let tw = ceil(PanelDrawing.width(text, Self.statusFont))
+            if unavailable {
+                PanelDrawing.centerText(text, cx: w / 2, y: y + (Self.buttonH - statusH) / 2, Self.statusFont, Theme.amber)
+            } else {
+                let bw = buttonWidth(Self.settingsLabel)
+                let x0 = floor((w - tw - 8 - bw) / 2)
+                PanelDrawing.text(text, NSPoint(x: x0, y: y + (Self.buttonH - statusH) / 2), Self.statusFont, Theme.amber)
+                let b = Button(control: .openSettings, label: Self.settingsLabel,
+                               rect: NSRect(x: x0 + tw + 8, y: y, width: bw, height: Self.buttonH), enabled: true)
+                buttons.append(b)
+                drawButton(b, hover: hover == .openSettings)
+            }
+            y += Self.buttonH + 8
+        }
 
         for line in noteLines(w) {
             PanelDrawing.centerText(line, cx: w / 2, y: y, Self.noteFont, Theme.faint)
@@ -448,11 +624,14 @@ final class FocusPanelView: NSView, WidgetPanelContent {
             case .startPause: widget.startOrPause()
             case .reset: widget.reset()
             case .skipBreak: widget.skipBreak()
+            case .openSettings: widget.alerts.openSettings()
             }
         }
         // The buttons change (Start or Pause, Skip break); the hover follows
         // the pointer at its current place.
-        buttons = layoutButtons(y: buttonsY)
+        // The next draw lays the buttons out again; until then the hover
+        // uses the control buttons at their new size.
+        buttons = layoutButtons(y: buttonsY) + buttons.filter { $0.control == .openSettings }
         updateHover(p)
     }
 }

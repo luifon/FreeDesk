@@ -131,6 +131,52 @@ final class FocusTimerTests: XCTestCase {
         XCTAssertEqual(FocusTimer.skipBreak(r, cycle: cycle), r)
     }
 
+    // MARK: Controls after the end time
+
+    func testPauseOrResetAtOrAfterTheEndTimeKeepsTheFinishedSession() {
+        let t0 = at("2026-12-04T12:00:00Z")
+        let running = FocusTimer.start(FocusTimer.initial(cycle: cycle, day: "2026-12-04"), now: t0)
+        let end = running.endsAt!
+        for control in [FocusControl.pause, .reset, .skipBreak, .start] {
+            for late in [0.0, 0.4, 30] {
+                let r = FocusTimer.apply(control, to: running, now: end.addingTimeInterval(late), cycle: cycle, calendar: calendar)
+                XCTAssertEqual(r.end?.ended, .focus, "\(control) +\(late)s")
+                XCTAssertEqual(r.state.done, 1, "\(control) +\(late)s")
+                XCTAssertEqual(r.state.phase, .short, "\(control) +\(late)s")
+                XCTAssertFalse(r.state.isRunning, "\(control) +\(late)s: the break waits for Start")
+                XCTAssertEqual(r.state.left, 300)
+            }
+        }
+    }
+
+    func testLatePauseJustAfterMidnightCountsOnTheDayOfTheEnd() {
+        // The 4th focus ends 23:59 local; Pause arrives at 00:00:05.
+        var s = FocusTimer.initial(cycle: cycle, day: "2026-12-04")
+        s.done = 3
+        s = FocusTimer.start(s, now: at("2026-12-05T02:34:00Z"))
+        XCTAssertEqual(s.endsAt, at("2026-12-05T02:59:00Z"))
+        let r = FocusTimer.apply(.pause, to: s, now: at("2026-12-05T03:00:05Z"), cycle: cycle, calendar: calendar)
+        XCTAssertEqual(r.end?.doneThatDay, 4)
+        XCTAssertEqual(r.state.phase, .long)
+        XCTAssertEqual(r.state.done, 0)
+        XCTAssertEqual(r.state.day, "2026-12-05")
+    }
+
+    func testControlsBeforeTheEndTimeApply() {
+        let t0 = at("2026-12-04T12:00:00Z")
+        let running = FocusTimer.start(FocusTimer.initial(cycle: cycle, day: "2026-12-04"), now: t0)
+        let just = running.endsAt!.addingTimeInterval(-0.5)
+        let paused = FocusTimer.apply(.pause, to: running, now: just, cycle: cycle, calendar: calendar)
+        XCTAssertNil(paused.end)
+        XCTAssertEqual(paused.state.left, 0.5)
+        XCTAssertEqual(paused.state.phase, .focus)
+        let reset = FocusTimer.apply(.reset, to: running, now: just, cycle: cycle, calendar: calendar)
+        XCTAssertNil(reset.end)
+        XCTAssertEqual(reset.state.left, 1500)
+        let started = FocusTimer.apply(.start, to: paused.state, now: t0.addingTimeInterval(5000), cycle: cycle, calendar: calendar)
+        XCTAssertEqual(started.state.endsAt, t0.addingTimeInterval(5000.5))
+    }
+
     // MARK: Count per day
 
     func testCountStartsAgainOnANewDay() {
@@ -221,6 +267,10 @@ final class FocusTimerTests: XCTestCase {
         XCTAssertEqual(FocusText.clock(0), "00:00")
         XCTAssertEqual(FocusText.clock(-3), "00:00")
         XCTAssertEqual(FocusText.clock(120 * 60), "120:00")
+        // Out-of-range values do not stop the program.
+        XCTAssertEqual(FocusText.clock(1e20), "240:00")
+        XCTAssertEqual(FocusText.clock(.infinity), "00:00")
+        XCTAssertEqual(FocusText.clock(.nan), "00:00")
     }
 
     func testCycleText() {
@@ -274,6 +324,15 @@ final class FocusTimerTests: XCTestCase {
         XCTAssertEqual(store.load(), .loaded(paused))
     }
 
+    func testStoreAcceptsTheLongestPhaseAndARunningEndWithinIt() throws {
+        let store = FocusStore(url: try temporaryFolder().appendingPathComponent(FocusStore.fileName))
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let longest = FocusTimerState(phase: .long, endsAt: now.addingTimeInterval(FocusCycle.maxLength), left: FocusCycle.maxLength,
+                                      length: FocusCycle.maxLength, done: 1, day: "2026-12-04")
+        try store.save(longest)
+        XCTAssertEqual(store.load(now: now), .loaded(longest))
+    }
+
     func testStoreWritesEveryField() throws {
         let s = FocusTimer.initial(cycle: cycle, day: "2026-12-04")
         let text = String(decoding: try FocusStore.encode(s), as: UTF8.self)
@@ -287,7 +346,13 @@ final class FocusTimerTests: XCTestCase {
         for bad in ["{not json", #"{"format":"freedesk.focus/2","phase":"focus","endsAt":null,"left":1,"length":1,"done":0,"day":"2026-12-04"}"#,
                     #"{"format":"freedesk.focus/1","phase":"nap","endsAt":null,"left":1,"length":1,"done":0,"day":"2026-12-04"}"#,
                     #"{"format":"freedesk.focus/1","phase":"focus","endsAt":null,"left":5,"length":1,"done":0,"day":"2026-12-04"}"#,
-                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":"yesterday","left":1,"length":1,"done":0,"day":"2026-12-04"}"#] {
+                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":"yesterday","left":1,"length":1,"done":0,"day":"2026-12-04"}"#,
+                    // A stopped phase with durations far above 240 minutes.
+                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":null,"left":1e20,"length":1e21,"done":0,"day":"2026-12-04"}"#,
+                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":null,"left":100,"length":14401,"done":0,"day":"2026-12-04"}"#,
+                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":null,"left":-1,"length":100,"done":0,"day":"2026-12-04"}"#,
+                    // A running phase that ends in the year 3000.
+                    #"{"format":"freedesk.focus/1","phase":"focus","endsAt":"3000-01-01T00:00:00.000Z","left":1500,"length":1500,"done":0,"day":"2026-12-04"}"#] {
             try Data(bad.utf8).write(to: store.url)
             guard case .unreadable(_, let kept) = store.load() else { return XCTFail("accepted: \(bad)") }
             XCTAssertEqual(kept, folder.appendingPathComponent("focus.json.unreadable"))

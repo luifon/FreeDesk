@@ -14,7 +14,9 @@ import Foundation
 /// ```
 ///
 /// `endsAt` is null while the timer is stopped. A file that cannot be read
-/// (bad JSON, another format version, a value out of range) is renamed to
+/// (bad JSON, another format version, a value out of range: a length above
+/// 240 minutes, `left` above `length`, an end time further away than the
+/// phase length plus one day) is renamed to
 /// `focus.json.unreadable` and the timer starts from its initial state, so
 /// the file is kept for inspection and the next write does not fail again.
 public struct FocusStore: Sendable {
@@ -33,7 +35,7 @@ public struct FocusStore: Sendable {
         case unreadable(reason: String, keptAt: URL?)
     }
 
-    public func load() -> LoadResult {
+    public func load(now: Date = Date()) -> LoadResult {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -43,7 +45,7 @@ public struct FocusStore: Sendable {
             return .unreadable(reason: "\(error.localizedDescription)", keptAt: nil)
         }
         do {
-            return .loaded(try Self.decode(data))
+            return .loaded(try Self.decode(data, now: now))
         } catch {
             let kept = url.appendingPathExtension("unreadable")
             let fm = FileManager.default
@@ -107,7 +109,7 @@ public struct FocusStore: Sendable {
         return data
     }
 
-    static func decode(_ data: Data) throws -> FocusTimerState {
+    static func decode(_ data: Data, now: Date = Date()) throws -> FocusTimerState {
         let file = try JSONDecoder().decode(File.self, from: data)
         guard file.format == format else { throw FocusStoreError.invalid("format \"\(file.format)\" is not \(format)") }
         guard let phase = FocusPhase(rawValue: file.phase) else { throw FocusStoreError.invalid("unknown phase \"\(file.phase)\"") }
@@ -116,8 +118,15 @@ public struct FocusStore: Sendable {
             guard let date = dateFormatter().date(from: raw) else { throw FocusStoreError.invalid("endsAt \"\(raw)\" is not a date") }
             endsAt = date
         }
-        guard file.length > 0, file.length.isFinite, file.left >= 0, file.left <= file.length else {
-            throw FocusStoreError.invalid("left \(file.left) and length \(file.length) are out of range")
+        guard file.length.isFinite, file.length > 0, file.length <= FocusCycle.maxLength,
+              file.left.isFinite, file.left >= 0, file.left <= file.length else {
+            throw FocusStoreError.invalid("left \(file.left) and length \(file.length) are out of range "
+                                          + "(0 < length <= \(Int(FocusCycle.maxLength)) s, 0 <= left <= length)")
+        }
+        // A running phase ends at most one phase length after now. One day
+        // more is accepted for a system clock that was set back.
+        if let endsAt, endsAt.timeIntervalSince(now) > file.length + 86_400 {
+            throw FocusStoreError.invalid("endsAt \(file.endsAt ?? "") is more than the phase length after now")
         }
         guard file.done >= 0 else { throw FocusStoreError.invalid("done \(file.done) is negative") }
         guard file.day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
