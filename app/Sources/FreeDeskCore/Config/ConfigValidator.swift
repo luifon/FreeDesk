@@ -1,0 +1,295 @@
+import Foundation
+
+/// Rules about configuration values: ranges, formats, and references between
+/// sections (a workspace that names an instance rule or a widget that does not
+/// exist). Type errors and unknown keys are found while reading
+/// (`FreeDeskConfig.read`); this runs on the result.
+///
+/// Every message says what is wrong and, where it helps, what is allowed.
+public enum ConfigValidator {
+    public static func validate(_ c: FreeDeskConfig) -> [ConfigIssue] {
+        var v = Collector()
+        validateWorkspaces(c, &v)
+        validateDock(c, &v)
+        validateWidgets(c, &v)
+        validateActions(c, &v)
+        validateQuickActions(c, &v)
+        validateDictation(c, &v)
+        validateNotch(c, &v)
+        validateHotkeysUnique(c, &v)
+        return v.issues
+    }
+
+    struct Collector {
+        var issues: [ConfigIssue] = []
+        /// `path` in written form; only for paths whose keys contain no `.`.
+        mutating func add(_ path: String, _ message: String) {
+            issues.append(ConfigIssue(path: JSONPath(path), message: message))
+        }
+        mutating func add(_ path: JSONPath, _ message: String) {
+            issues.append(ConfigIssue(path: path, message: message))
+        }
+    }
+
+    static let idPattern = "a-z, 0-9 and - (starting with a letter or digit)"
+
+    /// Ids are lower-case letters, digits and `-`, starting with a letter or digit.
+    public static func isValidId(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, !s.isEmpty else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        return s.unicodeScalars.allSatisfy { allowed.contains($0) } && first != "-"
+    }
+
+    static func isBlank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The widget ids a workspace or app entry may name.
+    public static func knownWidgetIds(_ c: FreeDeskConfig) -> [String] {
+        BuiltInWidget.allCases.map(\.rawValue) + c.widgets.custom.map(\.id)
+    }
+
+    // MARK: Workspaces
+
+    static func validateWorkspaces(_ c: FreeDeskConfig, _ v: inout Collector) {
+        if c.workspaces.isEmpty { v.add("workspaces", "needs at least one workspace") }
+        var ids: [String: Int] = [:], names: [String: Int] = [:]
+        let instanceIds = Set(c.dock.instances.map(\.id))
+        let widgetIds = Set(knownWidgetIds(c))
+        for (n, w) in c.workspaces.enumerated() {
+            let p = "workspaces[\(n)]"
+            if !isValidId(w.id) {
+                v.add("\(p).id", w.id.isEmpty ? "must not be empty" : "\"\(w.id)\" may use only \(idPattern)")
+            } else if let first = ids[w.id] {
+                v.add("\(p).id", "\"\(w.id)\" is already the id of workspaces[\(first)]")
+            } else { ids[w.id] = n }
+
+            let name = w.name.trimmingCharacters(in: .whitespaces)
+            if name.isEmpty { v.add("\(p).name", "must not be empty") }
+            else if let first = names[name.lowercased()] {
+                v.add("\(p).name", "\"\(name)\" is already the name of workspaces[\(first)]")
+            } else { names[name.lowercased()] = n }
+
+            if !w.shortcut.isEmpty {
+                do { _ = try Hotkey.parse(w.shortcut) } catch { v.add("\(p).shortcut", "\"\(w.shortcut)\" \(error)") }
+            }
+
+            var seenApps = Set<String>()
+            for (i, app) in w.apps.enumerated() {
+                let ap = "\(p).apps[\(i)]"
+                if isBlank(app) { v.add(ap, "must not be empty"); continue }
+                if !seenApps.insert(app).inserted { v.add(ap, "\"\(app)\" is listed twice"); continue }
+                if app.hasPrefix(Workspace.instancePrefix) {
+                    let id = String(app.dropFirst(Workspace.instancePrefix.count))
+                    if !instanceIds.contains(id) { v.add(ap, "\"\(app)\": there is no instance rule \"\(id)\" in dock.instances") }
+                } else if app.contains(" ") || app.contains("/") {
+                    v.add(ap, "\"\(app)\" is not a bundle id (for example com.apple.mail) or instance:<id>")
+                }
+            }
+            var seenWidgets = Set<String>()
+            for (i, widget) in w.widgets.enumerated() {
+                let wp = "\(p).widgets[\(i)]"
+                if !seenWidgets.insert(widget).inserted { v.add(wp, "\"\(widget)\" is listed twice"); continue }
+                if !widgetIds.contains(widget) { v.add(wp, unknownWidgetMessage(widget, c)) }
+            }
+            for (i, f) in w.folders.enumerated() where isBlank(f.path) {
+                v.add("\(p).folders[\(i)].path", "must not be empty")
+            }
+            for (i, l) in w.links.enumerated() {
+                if let u = URL(string: l.url), let scheme = u.scheme, !scheme.isEmpty, !l.url.contains(" ") { continue }
+                v.add("\(p).links[\(i)].url", l.url.isEmpty ? "must not be empty"
+                      : "\"\(l.url)\" is not a URL with a scheme (for example https://example.com)")
+            }
+        }
+    }
+
+    static func unknownWidgetMessage(_ id: String, _ c: FreeDeskConfig) -> String {
+        "unknown widget \"\(id)\"; use a built-in widget (\(BuiltInWidget.allCases.map(\.rawValue).joined(separator: ", "))) "
+            + "or the id of an entry in widgets.custom"
+    }
+
+    // MARK: Dock
+
+    static func validateDock(_ c: FreeDeskConfig, _ v: inout Collector) {
+        let d = c.dock
+        if !isValidDisplay(d.display) {
+            v.add("dock.display", "\"\(d.display)\" is not a display; use \"built-in\", \"main\" or \"uuid:<display UUID>\"")
+        }
+        for (i, h) in d.hideApps.enumerated() where isBlank(h.value) {
+            v.add("dock.hideApps[\(i)].\(h.kind.rawValue)", "must not be empty")
+        }
+        var ids: [String: Int] = [:]
+        for (i, r) in d.instances.enumerated() {
+            let p = "dock.instances[\(i)]"
+            if !isValidId(r.id) { v.add("\(p).id", r.id.isEmpty ? "must not be empty" : "\"\(r.id)\" may use only \(idPattern)") }
+            else if let first = ids[r.id] { v.add("\(p).id", "\"\(r.id)\" is already the id of dock.instances[\(first)]") }
+            else { ids[r.id] = i }
+            if isBlank(r.label) { v.add("\(p).label", "must not be empty") }
+            if isBlank(r.bundleId) { v.add("\(p).bundleId", "must not be empty") }
+            if isBlank(r.argumentContains) {
+                v.add("\(p).argumentContains", "must not be empty: it is the only way to tell the instance from the app's other processes")
+            }
+            if let icon = r.icon, isBlank(icon) { v.add("\(p).icon", "must not be empty; remove the key to use the app's icon") }
+            if let program = r.startCommand.first, isBlank(program) { v.add("\(p).start.command[0]", "the program must not be empty") }
+        }
+        let widgetIds = Set(knownWidgetIds(c))
+        var seen = Set<String>()
+        for a in d.appWidgets {
+            let p = JSONPath([.key("dock"), .key("appWidgets"), .key(a.bundleId)])
+            if isBlank(a.bundleId) { v.add("dock.appWidgets", "a bundle id must not be empty") }
+            if !seen.insert(a.bundleId).inserted { v.add(p, "\"\(a.bundleId)\" is listed twice") }
+            if !widgetIds.contains(a.widget) { v.add(p, unknownWidgetMessage(a.widget, c)) }
+        }
+    }
+
+    public static func isValidDisplay(_ s: String) -> Bool {
+        if s == "built-in" || s == "main" { return true }
+        if s.hasPrefix("uuid:") { return UUID(uuidString: String(s.dropFirst(5))) != nil }
+        return false
+    }
+
+    // MARK: Widgets
+
+    static func validateWidgets(_ c: FreeDeskConfig, _ v: inout Collector) {
+        let w = c.widgets
+        let cpu = w.system.cpu
+        if !(1...100).contains(cpu.amber) || !(1...100).contains(cpu.red) {
+            v.add("widgets.system.cpu", "each value must be from 1 to 100 (percent)")
+        } else if cpu.amber >= cpu.red {
+            v.add("widgets.system.cpu", "amber (\(cpu.amber)) must be lower than red (\(cpu.red))")
+        }
+        if !SystemThresholds.memorySources.contains(w.system.memory) {
+            v.add("widgets.system.memory", "unknown value \"\(w.system.memory)\"; expected \"macos-pressure\"")
+        }
+        let disk = w.system.storageFreeGB
+        if disk.amber < 0 || disk.red < 0 {
+            v.add("widgets.system.storageFreeGB", "values must not be negative")
+        } else if disk.amber <= disk.red {
+            v.add("widgets.system.storageFreeGB", "amber (\(disk.amber)) must be higher than red (\(disk.red)): amber shows first as free space falls")
+        }
+        for (i, clock) in w.clocks.enumerated() {
+            let p = "widgets.clocks[\(i)]"
+            if isBlank(clock.city) { v.add("\(p).city", "must not be empty") }
+            if clock.short.count > 4 { v.add("\(p).short", "\"\(clock.short)\" is longer than 4 characters") }
+            if TimeZone(identifier: clock.timeZone) == nil {
+                v.add("\(p).timeZone", clock.timeZone.isEmpty ? "must not be empty"
+                      : "\"\(clock.timeZone)\" is not a time zone id (for example America/New_York)")
+            }
+        }
+        if let f = w.calendar.colorsFile, isBlank(f) {
+            v.add("widgets.calendar.colorsFile", "must not be empty; remove the key to use the calendars' own colors")
+        }
+        if isBlank(w.screenshots.folder) { v.add("widgets.screenshots.folder", "must not be empty") }
+        if !(1...100).contains(w.screenshots.keep) { v.add("widgets.screenshots.keep", "must be from 1 to 100") }
+        for (key, value) in [("focus", w.focus.focus), ("short", w.focus.short), ("long", w.focus.long)] where !(1...240).contains(value) {
+            v.add("widgets.focus.\(key)", "must be from 1 to 240 minutes")
+        }
+        if !(1...20).contains(w.focus.longEvery) { v.add("widgets.focus.longEvery", "must be from 1 to 20") }
+
+        let builtIn = Set(BuiltInWidget.allCases.map(\.rawValue))
+        var ids: [String: Int] = [:], files: [String: Int] = [:]
+        for (i, cw) in w.custom.enumerated() {
+            let p = "widgets.custom[\(i)]"
+            if !isValidId(cw.id) { v.add("\(p).id", cw.id.isEmpty ? "must not be empty" : "\"\(cw.id)\" may use only \(idPattern)") }
+            else if builtIn.contains(cw.id) { v.add("\(p).id", "\"\(cw.id)\" is the id of a built-in widget; choose another id") }
+            else if let first = ids[cw.id] { v.add("\(p).id", "\"\(cw.id)\" is already the id of widgets.custom[\(first)]") }
+            else { ids[cw.id] = i }
+            if cw.file.isEmpty || cw.file.contains("/") || !cw.file.hasSuffix(".widget.json") || cw.file == ".widget.json" {
+                v.add("\(p).file", "\"\(cw.file)\" must be a file name ending in .widget.json (the file is in the widgets folder)")
+            } else if let first = files[cw.file] {
+                v.add("\(p).file", "\"\(cw.file)\" is already the file of widgets.custom[\(first)]")
+            } else { files[cw.file] = i }
+            if cw.surfaces.isEmpty { v.add("\(p).surfaces", "needs at least one of \"dock\" and \"notch\"") }
+            if Set(cw.surfaces).count != cw.surfaces.count { v.add("\(p).surfaces", "lists a surface twice") }
+        }
+    }
+
+    // MARK: Actions
+
+    static func validateActions(_ c: FreeDeskConfig, _ v: inout Collector) {
+        var seen = Set<String>()
+        for a in c.actions {
+            let p = JSONPath([.key("actions"), .key(a.id)])
+            if a.id.isEmpty || a.id.contains(where: { $0 == " " || $0 == "/" }) {
+                v.add("actions", "\"\(a.id)\" is not a valid action id; use letters, digits, - and .")
+            } else if !seen.insert(a.id).inserted {
+                v.add("actions", "the action id \"\(a.id)\" is used twice")
+            }
+            if a.id == "outbox" { v.add(p, "\"outbox\" is reserved: widget files name it to append to their outbox file") }
+            if a.command.isEmpty || isBlank(a.command[0]) {
+                v.add(p.appending("command"), "needs a program as the first item")
+            }
+            for (i, arg) in a.command.enumerated() {
+                for token in placeholders(in: arg) where !ConfiguredAction.placeholders.contains(token) {
+                    v.add(p.appending("command").appending(i), "unknown placeholder \(token); only {itemId} and {itemVersion} are replaced")
+                }
+            }
+        }
+    }
+
+    /// The `{…}` tokens in an argument.
+    static func placeholders(in s: String) -> [String] {
+        var out: [String] = []
+        var rest = Substring(s)
+        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+            out.append(String(rest[open...close]))
+            rest = rest[rest.index(after: close)...]
+        }
+        return out
+    }
+
+    // MARK: Quick actions
+
+    static func validateQuickActions(_ c: FreeDeskConfig, _ v: inout Collector) {
+        let builtIns = BuiltInQuickAction.allCases.map(\.rawValue)
+        for (i, q) in c.quickActions.enumerated() {
+            let p = "quickActions[\(i)]"
+            if isBlank(q.label) { v.add("\(p).label", "must not be empty") }
+            if isBlank(q.icon) { v.add("\(p).icon", "must not be empty (an SF Symbols name such as mic or bolt)") }
+            switch q.action {
+            case .builtIn(let id) where !builtIns.contains(id):
+                v.add("\(p).builtIn", "unknown built-in action \"\(id)\"; expected one of \(builtIns.joined(separator: ", "))")
+            case .command(let argv) where argv.isEmpty || isBlank(argv[0]):
+                v.add("\(p).command", "needs a program as the first item")
+            case .shell(let line) where isBlank(line):
+                v.add("\(p).shell", "must not be empty")
+            case .shortcut(let name) where isBlank(name):
+                v.add("\(p).shortcut", "must not be empty (the name of a shortcut in the Shortcuts app)")
+            default: break
+            }
+        }
+    }
+
+    // MARK: Dictation, notch, hotkeys
+
+    static func validateDictation(_ c: FreeDeskConfig, _ v: inout Collector) {
+        for (key, text) in [("pt", c.dictation.pt), ("en", c.dictation.en)] where !text.isEmpty {
+            do { _ = try Hotkey.parse(text) } catch { v.add("dictation.\(key)", "\"\(text)\" \(error)") }
+        }
+        if let program = c.dictation.command.first, isBlank(program) {
+            v.add("dictation.command[0]", "the program must not be empty")
+        }
+    }
+
+    static func validateNotch(_ c: FreeDeskConfig, _ v: inout Collector) {
+        if c.notch.pages.isEmpty { v.add("notch.pages", "needs at least one page") }
+        var seen = Set<String>()
+        for (i, page) in c.notch.pages.enumerated() {
+            if !NotchSettings.knownPages.contains(page) {
+                v.add("notch.pages[\(i)]", "unknown page \"\(page)\"; expected one of \(NotchSettings.knownPages.joined(separator: ", "))")
+            } else if !seen.insert(page).inserted {
+                v.add("notch.pages[\(i)]", "\"\(page)\" is listed twice")
+            }
+        }
+    }
+
+    /// Two settings must not use the same hotkey.
+    static func validateHotkeysUnique(_ c: FreeDeskConfig, _ v: inout Collector) {
+        var entries: [(String, String)] = c.workspaces.enumerated().map { ("workspaces[\($0.offset)].shortcut", $0.element.shortcut) }
+        entries += [("dictation.pt", c.dictation.pt), ("dictation.en", c.dictation.en)]
+        var owner: [Hotkey: String] = [:]
+        for (path, text) in entries {
+            guard let key = try? Hotkey.parse(text) else { continue }
+            if let first = owner[key] { v.add(path, "\(key.symbols) is already used by \(first)") }
+            else { owner[key] = path }
+        }
+    }
+}

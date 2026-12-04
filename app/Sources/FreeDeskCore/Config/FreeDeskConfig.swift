@@ -1,0 +1,399 @@
+import Foundation
+
+/// The contents of `config.json`: every setting FreeDesk has.
+///
+/// The file and the Settings window show the same values. Sections for
+/// features that later parts build (Dock, workspaces, widgets, dictation) are
+/// already here, so the file has one shape from the start. The format is
+/// documented in `docs/config.md` and `docs/config.schema.json`.
+public struct FreeDeskConfig: Equatable, Sendable {
+    /// The schema version this FreeDesk reads and writes.
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
+    public var workspaces: [Workspace]
+    public var dock: DockSettings
+    public var widgets: WidgetSettings
+    /// Commands that widget items can run, by id. A widget file can only name
+    /// one of these ids; it can never supply a command itself.
+    public var actions: [ConfiguredAction]
+    public var quickActions: [QuickAction]
+    public var dictation: DictationSettings
+    public var notch: NotchSettings
+
+    public init(schemaVersion: Int = FreeDeskConfig.currentSchemaVersion,
+                workspaces: [Workspace], dock: DockSettings = .init(), widgets: WidgetSettings = .init(),
+                actions: [ConfiguredAction] = [], quickActions: [QuickAction] = [],
+                dictation: DictationSettings = .init(), notch: NotchSettings = .init()) {
+        self.schemaVersion = schemaVersion
+        self.workspaces = workspaces
+        self.dock = dock
+        self.widgets = widgets
+        self.actions = actions
+        self.quickActions = quickActions
+        self.dictation = dictation
+        self.notch = notch
+    }
+
+    /// The configuration FreeDesk writes when no `config.json` exists. It names
+    /// only apps that every Mac has.
+    public static let defaults = FreeDeskConfig(
+        workspaces: [
+            Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1",
+                      apps: ["com.apple.finder"], widgets: ["calendar", "clocks", "focus", "workspace"]),
+            Workspace(id: "personal", name: "Personal", shortcut: "cmd+opt+2",
+                      apps: ["com.apple.finder"], widgets: ["calendar", "workspace"]),
+        ],
+        quickActions: [
+            QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt")),
+            QuickAction(label: "Dictate en", icon: "mic", action: .builtIn("dictate-en")),
+            QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
+        ]
+    )
+}
+
+// MARK: - Workspaces
+
+public struct Workspace: Equatable, Sendable, Identifiable {
+    /// Stable id (`a-z`, `0-9`, `-`). Saved layouts and window records refer to
+    /// it, so it does not change when the name changes.
+    public var id: String
+    public var name: String
+    /// Hotkey that switches to this workspace, for example `cmd+opt+1`.
+    public var shortcut: String
+    /// Pinned Dock apps in order: a bundle id, or `instance:<id>` for an
+    /// instance rule in `dock.instances`.
+    public var apps: [String]
+    /// Widget tiles in the Dock, in order: built-in widget ids
+    /// (`BuiltInWidget`) or ids of `widgets.custom` entries.
+    public var widgets: [String]
+    public var folders: [FolderEntry]
+    public var links: [LinkEntry]
+
+    public init(id: String, name: String, shortcut: String, apps: [String] = [], widgets: [String] = [],
+                folders: [FolderEntry] = [], links: [LinkEntry] = []) {
+        self.id = id
+        self.name = name
+        self.shortcut = shortcut
+        self.apps = apps
+        self.widgets = widgets
+        self.folders = folders
+        self.links = links
+    }
+
+    /// The prefix of an app entry that names an instance rule.
+    public static let instancePrefix = "instance:"
+}
+
+public struct FolderEntry: Equatable, Sendable {
+    /// A folder path; `~` stands for the home folder.
+    public var path: String
+    public var label: String
+    public init(path: String, label: String) { self.path = path; self.label = label }
+}
+
+public struct LinkEntry: Equatable, Sendable {
+    public var url: String
+    public var label: String
+    public init(url: String, label: String) { self.url = url; self.label = label }
+}
+
+// MARK: - Dock
+
+public struct DockSettings: Equatable, Sendable {
+    public enum Displays: String, CaseIterable, Sendable {
+        /// One Dock, on the display named by `display`.
+        case one
+        /// One Dock on every display.
+        case every
+    }
+
+    public enum Visibility: String, CaseIterable, Sendable {
+        /// Always shown; hidden while another app is in full screen on that display.
+        case alwaysHiddenInFullScreen = "always-hidden-in-full-screen"
+        /// Hidden until the pointer reaches the bottom edge of the display.
+        case autoHide = "auto-hide"
+    }
+
+    public var displays: Displays
+    /// Which display shows the Dock when `displays` is `one`: `built-in`,
+    /// `main` (the display with the menu bar), or `uuid:<display UUID>`.
+    public var display: String
+    public var visibility: Visibility
+    /// Move or resize other apps' windows so they end above the Dock.
+    public var keepWindowsOffDock: Bool
+    /// Apps that never get a Dock icon.
+    public var hideApps: [HideRule]
+    /// Processes of one app that get their own Dock entry (for example a
+    /// browser started with a separate profile).
+    public var instances: [InstanceRule]
+    /// Apps whose Dock icon is replaced by a widget tile.
+    public var appWidgets: [AppWidget]
+
+    public init(displays: Displays = .one, display: String = "built-in",
+                visibility: Visibility = .alwaysHiddenInFullScreen, keepWindowsOffDock: Bool = true,
+                hideApps: [HideRule] = [HideRule(kind: .bundleId, value: "com.google.chrome.for.testing")],
+                instances: [InstanceRule] = [], appWidgets: [AppWidget] = []) {
+        self.displays = displays
+        self.display = display
+        self.visibility = visibility
+        self.keepWindowsOffDock = keepWindowsOffDock
+        self.hideApps = hideApps
+        self.instances = instances
+        self.appWidgets = appWidgets
+    }
+}
+
+public struct HideRule: Equatable, Sendable {
+    public enum Kind: String, CaseIterable, Sendable {
+        /// Exact bundle id.
+        case bundleId
+        /// Text contained in the app's name (case-insensitive).
+        case namePattern
+    }
+    public var kind: Kind
+    public var value: String
+    public init(kind: Kind, value: String) { self.kind = kind; self.value = value }
+}
+
+public struct InstanceRule: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    /// Path to a PNG or ICNS icon; `nil` uses the app's own icon.
+    public var icon: String?
+    public var bundleId: String
+    /// Text that one of the process's start arguments contains.
+    public var argumentContains: String
+    /// Program and arguments that start the instance when it is not running;
+    /// empty: FreeDesk starts the app normally.
+    public var startCommand: [String]
+
+    public init(id: String, label: String, icon: String? = nil, bundleId: String,
+                argumentContains: String, startCommand: [String] = []) {
+        self.id = id
+        self.label = label
+        self.icon = icon
+        self.bundleId = bundleId
+        self.argumentContains = argumentContains
+        self.startCommand = startCommand
+    }
+}
+
+public struct AppWidget: Equatable, Sendable {
+    public var bundleId: String
+    public var widget: String
+    public init(bundleId: String, widget: String) { self.bundleId = bundleId; self.widget = widget }
+}
+
+// MARK: - Widgets
+
+/// Widgets that FreeDesk itself implements. File-fed widgets are listed in
+/// `widgets.custom` with their own ids.
+public enum BuiltInWidget: String, CaseIterable, Sendable {
+    case calendar, system, clocks, focus, controls, screenshots
+    case quickNote = "quick-note"
+    case actions, workspace, spotify
+}
+
+public struct WidgetSettings: Equatable, Sendable {
+    public var system: SystemThresholds
+    public var clocks: [CityClock]
+    public var calendar: CalendarSettings
+    public var screenshots: ScreenshotSettings
+    public var quickNote: QuickNoteSettings
+    public var focus: FocusSettings
+    public var custom: [CustomWidget]
+
+    public init(system: SystemThresholds = .init(), clocks: [CityClock] = [], calendar: CalendarSettings = .init(),
+                screenshots: ScreenshotSettings = .init(), quickNote: QuickNoteSettings = .init(),
+                focus: FocusSettings = .init(), custom: [CustomWidget] = []) {
+        self.system = system
+        self.clocks = clocks
+        self.calendar = calendar
+        self.screenshots = screenshots
+        self.quickNote = quickNote
+        self.focus = focus
+        self.custom = custom
+    }
+}
+
+/// Two thresholds: the first turns a value amber, the second red.
+public struct ThresholdPair: Equatable, Sendable {
+    public var amber: Int
+    public var red: Int
+    public init(_ amber: Int, _ red: Int) { self.amber = amber; self.red = red }
+}
+
+public struct SystemThresholds: Equatable, Sendable {
+    /// CPU use in percent, averaged over 60 seconds: amber at or above the
+    /// first value, red at or above the second.
+    public var cpu: ThresholdPair
+    /// Memory levels come from macOS's memory pressure; `macos-pressure` is
+    /// the only source.
+    public var memory: String
+    /// Free storage in GB: amber below the first value, red below the second.
+    public var storageFreeGB: ThresholdPair
+
+    public static let memorySources = ["macos-pressure"]
+
+    public init(cpu: ThresholdPair = .init(70, 90), memory: String = "macos-pressure",
+                storageFreeGB: ThresholdPair = .init(100, 50)) {
+        self.cpu = cpu
+        self.memory = memory
+        self.storageFreeGB = storageFreeGB
+    }
+}
+
+public struct CityClock: Equatable, Sendable {
+    public var city: String
+    /// Up to 4 characters, shown on the tile.
+    public var short: String
+    /// IANA time zone id, for example `America/New_York`.
+    public var timeZone: String
+    public init(city: String, short: String, timeZone: String) {
+        self.city = city
+        self.short = short
+        self.timeZone = timeZone
+    }
+}
+
+public struct CalendarSettings: Equatable, Sendable {
+    /// Path to a JSON object that maps calendar titles to colors (`#rrggbb`);
+    /// `nil` uses each calendar's own color.
+    public var colorsFile: String?
+    public init(colorsFile: String? = nil) { self.colorsFile = colorsFile }
+}
+
+public struct ScreenshotSettings: Equatable, Sendable {
+    public var folder: String
+    public var copyToClipboard: Bool
+    /// How many recent screenshots the panel shows.
+    public var keep: Int
+    public init(folder: String = "~/Pictures/Screenshots", copyToClipboard: Bool = true, keep: Int = 9) {
+        self.folder = folder
+        self.copyToClipboard = copyToClipboard
+        self.keep = keep
+    }
+}
+
+public struct QuickNoteSettings: Equatable, Sendable {
+    public var enabled: Bool
+    public init(enabled: Bool = true) { self.enabled = enabled }
+}
+
+/// Focus timer lengths in minutes; a long break follows every `longEvery`-th
+/// focus phase.
+public struct FocusSettings: Equatable, Sendable {
+    public var focus: Int
+    public var short: Int
+    public var long: Int
+    public var longEvery: Int
+    public init(focus: Int = 25, short: Int = 5, long: Int = 15, longEvery: Int = 4) {
+        self.focus = focus
+        self.short = short
+        self.long = long
+        self.longEvery = longEvery
+    }
+}
+
+/// A widget fed by a file that a local program writes in the FreeDesk widget
+/// format (`<file>` in the `widgets` folder).
+public struct CustomWidget: Equatable, Sendable, Identifiable {
+    public enum Surface: String, CaseIterable, Sendable {
+        case dock, notch
+    }
+    public var id: String
+    public var file: String
+    public var surfaces: [Surface]
+    /// Hide a dismissed item until the producer reports a newer `changedAt`.
+    public var dismissUntilChanged: Bool
+
+    public init(id: String, file: String, surfaces: [Surface] = [.dock], dismissUntilChanged: Bool = false) {
+        self.id = id
+        self.file = file
+        self.surfaces = surfaces
+        self.dismissUntilChanged = dismissUntilChanged
+    }
+}
+
+// MARK: - Actions
+
+/// A command that a widget item's button runs. `{itemId}` and `{itemVersion}`
+/// in an argument are replaced by the item's values.
+public struct ConfiguredAction: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var command: [String]
+    public init(id: String, command: [String]) { self.id = id; self.command = command }
+
+    public static let placeholders = ["{itemId}", "{itemVersion}"]
+}
+
+public struct QuickAction: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        /// An action FreeDesk implements (`BuiltInQuickAction`).
+        case builtIn(String)
+        /// A program and its arguments.
+        case command([String])
+        /// One shell command line, run with `/bin/sh -c`.
+        case shell(String)
+        /// The name of an Apple Shortcuts shortcut.
+        case shortcut(String)
+
+        public var kind: Kind {
+            switch self {
+            case .builtIn: return .builtIn
+            case .command: return .command
+            case .shell: return .shell
+            case .shortcut: return .shortcut
+            }
+        }
+
+        public enum Kind: String, CaseIterable, Sendable {
+            case builtIn, command, shell, shortcut
+        }
+    }
+
+    public var label: String
+    /// SF Symbols name, for example `mic`.
+    public var icon: String
+    public var action: Action
+
+    public init(label: String, icon: String, action: Action) {
+        self.label = label
+        self.icon = icon
+        self.action = action
+    }
+}
+
+public enum BuiltInQuickAction: String, CaseIterable, Sendable {
+    case dictatePt = "dictate-pt"
+    case dictateEn = "dictate-en"
+    case focusStart = "focus-start"
+    case micMute = "mic-mute"
+    case saveLayout = "save-layout"
+}
+
+// MARK: - Dictation and notch
+
+public struct DictationSettings: Equatable, Sendable {
+    /// Hotkey that starts and stops a Portuguese recording.
+    public var pt: String
+    /// Hotkey that starts and stops an English recording.
+    public var en: String
+    /// Program (and arguments) that records and transcribes. FreeDesk adds
+    /// `start`, then `stop <lang>`. Empty: dictation is off.
+    public var command: [String]
+
+    public init(pt: String = "opt+space", en: String = "opt+shift+space", command: [String] = []) {
+        self.pt = pt
+        self.en = en
+        self.command = command
+    }
+}
+
+public struct NotchSettings: Equatable, Sendable {
+    public static let knownPages = ["meetings", "news", "weather", "finance"]
+    /// Pages of the expanded notch panel, in order.
+    public var pages: [String]
+    public init(pages: [String] = NotchSettings.knownPages) { self.pages = pages }
+}

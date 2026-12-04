@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/luifon/FreeDesk/docs/config.schema.json",
+  "title": "FreeDesk config.json",
+  "description": "Every FreeDesk setting. FreeDesk reads ~/Library/Application Support/FreeDesk/config.json; Settings shows and edits the same values. See docs/config.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1, "description": "Schema version of this file. Older versions are migrated at start; newer versions are refused." },
+    "workspaces": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/workspace" }
+    },
+    "dock": { "$ref": "#/$defs/dock" },
+    "widgets": { "$ref": "#/$defs/widgets" },
+    "actions": {
+      "type": "object",
+      "description": "Commands that widget item buttons run, by action id. A widget file can only name one of these ids. \"outbox\" is reserved.",
+      "propertyNames": { "not": { "const": "outbox" }, "pattern": "^[^ /]+$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": { "command": { "$ref": "#/$defs/command" } }
+      }
+    },
+    "quickActions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/quickAction" }
+    },
+    "dictation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pt": { "$ref": "#/$defs/hotkey", "description": "Starts and stops a Portuguese recording." },
+        "en": { "$ref": "#/$defs/hotkey", "description": "Starts and stops an English recording." },
+        "command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Program and arguments; FreeDesk adds \"start\", then \"stop <lang>\". Empty: dictation is off."
+        }
+      }
+    },
+    "notch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["meetings", "news", "weather", "finance"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "hotkey": {
+      "type": "string",
+      "description": "Modifiers (cmd, ctrl, opt, shift) and one key joined by +, for example cmd+opt+1 or opt+shift+space. At least one modifier.",
+      "pattern": "^((cmd|command|ctrl|control|opt|option|alt|shift)\\+)+[^+]+$"
+    },
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" },
+      "description": "Program and arguments. {itemId} and {itemVersion} are the only substitutions."
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id", "description": "Stable id; saved layouts refer to it." },
+        "name": { "type": "string", "minLength": 1 },
+        "shortcut": { "$ref": "#/$defs/hotkey" },
+        "apps": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "description": "A bundle id, or instance:<id> for an entry of dock.instances." }
+        },
+        "widgets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "description": "A built-in widget id (calendar, system, clocks, focus, controls, screenshots, quick-note, actions, workspace, spotify) or the id of a widgets.custom entry." }
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": { "path": { "type": "string", "minLength": 1 }, "label": { "type": "string" } }
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": { "url": { "type": "string", "format": "uri" }, "label": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "dock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displays": { "enum": ["one", "every"] },
+        "display": {
+          "type": "string",
+          "pattern": "^(built-in|main|uuid:[0-9A-Fa-f-]{36})$",
+          "description": "The display of the Dock when displays is \"one\"."
+        },
+        "visibility": { "enum": ["always-hidden-in-full-screen", "auto-hide"] },
+        "keepWindowsOffDock": { "type": "boolean" },
+        "hideApps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "maxProperties": 1,
+            "properties": {
+              "bundleId": { "type": "string", "minLength": 1 },
+              "namePattern": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "bundleId", "argumentContains"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "label": { "type": "string", "minLength": 1 },
+              "icon": { "type": "string", "minLength": 1 },
+              "bundleId": { "type": "string", "minLength": 1 },
+              "argumentContains": { "type": "string", "minLength": 1 },
+              "start": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "command": { "$ref": "#/$defs/command" } }
+              }
+            }
+          }
+        },
+        "appWidgets": {
+          "type": "object",
+          "description": "Bundle id → widget id: the app's Dock icon is replaced by the widget tile.",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "thresholds": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "[amber, red]"
+    },
+    "widgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "system": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "$ref": "#/$defs/thresholds", "description": "Percent, 1 to 100, amber lower than red." },
+            "memory": { "const": "macos-pressure" },
+            "storageFreeGB": { "$ref": "#/$defs/thresholds", "description": "Free GB, amber higher than red." }
+          }
+        },
+        "clocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["city", "timeZone"],
+            "properties": {
+              "city": { "type": "string", "minLength": 1 },
+              "short": { "type": "string", "maxLength": 4 },
+              "timeZone": { "type": "string", "description": "IANA time zone id, for example America/New_York." }
+            }
+          }
+        },
+        "calendar": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "colorsFile": { "type": ["string", "null"], "description": "JSON object: calendar title → #rrggbb." }
+          }
+        },
+        "screenshots": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "folder": { "type": "string", "minLength": 1 },
+            "copyToClipboard": { "type": "boolean" },
+            "keep": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        },
+        "quickNote": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean" } }
+        },
+        "focus": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "focus": { "type": "integer", "minimum": 1, "maximum": 240 },
+            "short": { "type": "integer", "minimum": 1, "maximum": 240 },
+            "long": { "type": "integer", "minimum": 1, "maximum": 240 },
+            "longEvery": { "type": "integer", "minimum": 1, "maximum": 20 }
+          }
+        },
+        "custom": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "file"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "file": { "type": "string", "pattern": "^[^/]+\\.widget\\.json$" },
+              "surfaces": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "enum": ["dock", "notch"] }
+              },
+              "dismissUntilChanged": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "quickAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "icon": { "type": "string", "minLength": 1, "description": "SF Symbols name." },
+        "builtIn": { "enum": ["dictate-pt", "dictate-en", "focus-start", "mic-mute", "save-layout"] },
+        "command": { "$ref": "#/$defs/command" },
+        "shell": { "type": "string", "minLength": 1, "description": "One command line, run with /bin/sh -c." },
+        "shortcut": { "type": "string", "minLength": 1, "description": "Name of a shortcut in the Shortcuts app." }
+      },
+      "oneOf": [
+        { "required": ["builtIn"] },
+        { "required": ["command"] },
+        { "required": ["shell"] },
+        { "required": ["shortcut"] }
+      ]
+    }
+  }
+}

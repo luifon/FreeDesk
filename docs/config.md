@@ -1,0 +1,172 @@
+# FreeDesk configuration
+
+FreeDesk keeps every setting in one file:
+
+```
+~/Library/Application Support/FreeDesk/config.json
+```
+
+The Settings window shows and edits the same values. A change in Settings is
+written to the file 0.3 seconds after the last change; a change to the file
+appears in an open Settings window within a second. The JSON Schema is
+`docs/config.schema.json`; `docs/examples/config.example.json` is a complete
+example with synthetic values.
+
+## Opening Settings
+
+- Open FreeDesk again while it runs (Finder, Spotlight, or
+  `open ~/Development/freedesk/app/FreeDesk.app`).
+- Right-click the notch bar → **Settings…** (or **Open config.json**).
+- For screenshots: start the binary with `FREEDESK_OPEN_SETTINGS=1`, or with a
+  tab name (`workspaces`, `dock`, `widgets`, `quick-actions`, `dictation`,
+  `layout`, `permissions`).
+
+The right-hand pane of the window shows the file as FreeDesk read it, with
+line numbers, and `layouts.json` on its second tab.
+
+## How the file is read
+
+- **Start.** A missing file is created with the defaults. A file of an older
+  `schemaVersion` is migrated: the old text is kept as
+  `config.json.v<N>.bak`, and the migrated text is written. A file from a
+  newer FreeDesk is refused.
+- **Edits.** FreeDesk watches the file (also when an editor saves by writing a
+  temporary file and renaming it). Valid text is applied at once.
+- **Problems.** Text that is not valid JSON, has an unknown key, a value of the
+  wrong type, or a value that breaks a rule below is not applied. FreeDesk
+  keeps the last valid settings, logs each problem with its line to
+  `~/Library/Logs/FreeDesk/freedesk.log`, and Settings shows the problems at
+  the top and marks the lines in the file pane. While the file has problems,
+  Settings does not write it; **Replace the file with the settings shown here**
+  overwrites it with the values in use.
+- Every problem in the file is reported in one pass, not only the first.
+- Keys are case-sensitive. An unknown key is an error (a misspelled key would
+  otherwise be ignored without notice); the message names the nearest known key.
+
+FreeDesk writes the file with two-space indentation, keys in a fixed order,
+and short lists on one line. Hand-written formatting is replaced at the next
+change from Settings.
+
+## Sections
+
+### `schemaVersion`
+
+Required. This FreeDesk reads version 1.
+
+### `workspaces`
+
+A list with at least one workspace, in the order of their tiles.
+
+| Key | Meaning |
+|---|---|
+| `id` | Stable id: `a-z`, `0-9`, `-`. Saved layouts and window records use it, so it does not change when the name changes. Unique. |
+| `name` | Shown on the workspace tile and in Settings. Not empty; unique (case-insensitive). |
+| `shortcut` | Hotkey that switches to the workspace, for example `cmd+opt+1`. |
+| `apps` | Pinned Dock apps in order: bundle ids, or `instance:<id>` for an entry of `dock.instances`. |
+| `widgets` | Widget tiles in order: built-in widget ids or ids of `widgets.custom` entries. |
+| `folders` | `{ "path": "~/…", "label": "…" }` entries. |
+| `links` | `{ "url": "https://…", "label": "…" }` entries; the URL needs a scheme. |
+
+Built-in widget ids: `calendar`, `system`, `clocks`, `focus`, `controls`,
+`screenshots`, `quick-note`, `actions`, `workspace`, `spotify`.
+
+### Hotkeys
+
+Modifier names and one key joined by `+`: `cmd` (`command`), `ctrl`
+(`control`), `opt` (`option`, `alt`), `shift`. Keys: letters, digits,
+punctuation, `space`, `return`, `tab`, `escape`, `delete`, `f1`–`f20`, arrows
+(`left`, `right`, `up`, `down`), `home`, `end`, `pageup`, `pagedown`. At least
+one modifier. No two settings may use the same hotkey. Settings writes the
+canonical order `cmd`, `ctrl`, `opt`, `shift`.
+
+### `dock`
+
+| Key | Values |
+|---|---|
+| `displays` | `one` or `every` |
+| `display` | `built-in`, `main` (the display with the menu bar), or `uuid:<display UUID>`; used when `displays` is `one`. Settings lists the connected displays. |
+| `visibility` | `always-hidden-in-full-screen` or `auto-hide` |
+| `keepWindowsOffDock` | `true`: other apps' windows are moved or resized to end above the Dock (needs Accessibility). |
+| `hideApps` | Entries with exactly one of `bundleId` (exact) or `namePattern` (contained in the app name, case-insensitive). |
+| `instances` | Separate Dock entries for processes of one app: `id`, `label`, optional `icon` (PNG or ICNS path), `bundleId`, `argumentContains` (text that one start argument contains), optional `start.command`. |
+| `appWidgets` | Object: bundle id → widget id. The app's icon is replaced by the widget tile. |
+
+### `widgets`
+
+| Key | Meaning |
+|---|---|
+| `system.cpu` | `[amber, red]` percent, 1–100, amber lower than red. |
+| `system.memory` | `macos-pressure` (the only source). |
+| `system.storageFreeGB` | `[amber, red]` free GB, amber higher than red. |
+| `clocks` | `{ "city", "short" (up to 4 characters), "timeZone" (IANA id) }`. |
+| `calendar.colorsFile` | Optional path to a JSON object: calendar title → `#rrggbb`. |
+| `screenshots` | `folder`, `copyToClipboard`, `keep` (1–100). |
+| `quickNote.enabled` | Show the quick-note widget. |
+| `focus` | `focus`, `short`, `long` minutes (1–240), `longEvery` (1–20). |
+| `custom` | File-fed widgets: `id` (not a built-in id), `file` (a name ending in `.widget.json`, in `~/Library/Application Support/FreeDesk/widgets/`), `surfaces` (`dock`, `notch`), `dismissUntilChanged`. |
+
+### `actions`
+
+An object: action id → `{ "command": ["program", "arg", …] }`. A widget item's
+button names an action id; a widget file can never supply a command. `{itemId}`
+and `{itemVersion}` in an argument are replaced by the item's values; any other
+`{…}` is an error. The id `outbox` is reserved.
+
+### `quickActions`
+
+Buttons of the quick-actions widget, in order: `label`, `icon` (SF Symbols
+name), and exactly one of:
+
+- `builtIn`: `dictate-pt`, `dictate-en`, `focus-start`, `mic-mute`, `save-layout`
+- `command`: program and arguments
+- `shell`: one command line, run with `/bin/sh -c`
+- `shortcut`: the name of a shortcut in the Shortcuts app
+
+### `dictation`
+
+`pt` and `en` hotkeys, and `command`: the program (and arguments) that records
+and transcribes. FreeDesk runs `<command> start`, then `<command> stop <lang>`.
+An empty list turns dictation off.
+
+### `notch`
+
+`pages`: the expanded notch pages in order, from `meetings`, `news`, `weather`,
+`finance`. A page without data is not shown. FreeDesk applies a change at once.
+
+## Commands in the file
+
+Commands are lists (program, then arguments), never one string, except a quick
+action marked `shell`. Settings edits a command as one line with shell-style
+quoting (`'two words'`, `"x \"y\""`, `a\ b`) and stores the list; FreeDesk
+never passes that line to a shell.
+
+## `layouts.json`
+
+Saved window layouts per workspace, in the same folder. FreeDesk writes it when
+a layout is saved; Settings → Layout shows each workspace's saved layout and
+can delete it.
+
+```json
+{
+  "schemaVersion": 1,
+  "workspaces": [
+    {
+      "workspace": "work",
+      "savedAt": "2026-12-04T09:00:00Z",
+      "windows": [
+        { "app": "com.apple.mail", "title": "Inbox", "display": "<display UUID>", "frame": [0, 25, 800, 600] }
+      ]
+    }
+  ]
+}
+```
+
+`frame` is `[x, y, width, height]` in points, in global coordinates with the
+origin at the top left of the main display.
+
+## Schema changes
+
+A change to the format raises `FreeDeskConfig.currentSchemaVersion` and adds a
+`ConfigMigration` step (from the old version to the new one) to
+`ConfigMigrator.standard`, with a unit test. Steps work on the JSON document
+before it is read, so they can rename, move or drop keys.

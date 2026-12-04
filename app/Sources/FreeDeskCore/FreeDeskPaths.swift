@@ -29,6 +29,11 @@ public struct FreeDeskPaths: Sendable, Equatable {
 
     // MARK: FreeDesk's own files
 
+    /// Every setting (`FreeDeskConfig`); shown and edited in Settings.
+    public var config: URL { supportDirectory.appendingPathComponent(FreeDeskConfig.fileName) }
+    /// Saved window layouts per workspace (`SavedLayouts`).
+    public var layouts: URL { supportDirectory.appendingPathComponent(SavedLayouts.fileName) }
+
     /// Location for the weather page (latitude, longitude, place name).
     public var weatherConfig: URL { supportDirectory.appendingPathComponent("weather-config.json") }
 

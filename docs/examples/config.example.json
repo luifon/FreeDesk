@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "workspaces": [
+    {
+      "id": "work",
+      "name": "Work",
+      "shortcut": "cmd+opt+1",
+      "apps": [
+        "com.apple.finder",
+        "com.apple.mail",
+        "com.google.Chrome",
+        "instance:research",
+        "com.spotify.client"
+      ],
+      "widgets": [
+        "calendar",
+        "tasks",
+        "system",
+        "clocks",
+        "focus",
+        "controls",
+        "screenshots",
+        "quick-note",
+        "actions",
+        "workspace"
+      ],
+      "folders": [
+        { "path": "~/Documents/Example", "label": "Example" }
+      ],
+      "links": [
+        { "url": "https://example.com", "label": "Example" }
+      ]
+    },
+    {
+      "id": "personal",
+      "name": "Personal",
+      "shortcut": "cmd+opt+2",
+      "apps": ["com.apple.finder", "com.spotify.client"],
+      "widgets": ["calendar", "workspace"],
+      "folders": [],
+      "links": []
+    }
+  ],
+  "dock": {
+    "displays": "one",
+    "display": "built-in",
+    "visibility": "always-hidden-in-full-screen",
+    "keepWindowsOffDock": true,
+    "hideApps": [
+      { "bundleId": "com.google.chrome.for.testing" },
+      { "namePattern": "Chromium" }
+    ],
+    "instances": [
+      {
+        "id": "research",
+        "label": "Research",
+        "icon": "~/Library/Application Support/FreeDesk/icons/research.png",
+        "bundleId": "com.google.Chrome",
+        "argumentContains": "--user-data-dir=/tmp/example-profile",
+        "start": {
+          "command": [
+            "/usr/bin/open",
+            "-na",
+            "Google Chrome",
+            "--args",
+            "--user-data-dir=/tmp/example-profile"
+          ]
+        }
+      }
+    ],
+    "appWidgets": { "com.spotify.client": "spotify" }
+  },
+  "widgets": {
+    "system": { "cpu": [70, 90], "memory": "macos-pressure", "storageFreeGB": [100, 50] },
+    "clocks": [
+      { "city": "New York", "short": "NY", "timeZone": "America/New_York" },
+      { "city": "Tokyo", "short": "TYO", "timeZone": "Asia/Tokyo" }
+    ],
+    "calendar": {},
+    "screenshots": { "folder": "~/Pictures/Screenshots", "copyToClipboard": true, "keep": 9 },
+    "quickNote": { "enabled": true },
+    "focus": { "focus": 25, "short": 5, "long": 15, "longEvery": 4 },
+    "custom": [
+      { "id": "news", "file": "news.widget.json", "surfaces": ["notch"] },
+      {
+        "id": "tasks",
+        "file": "tasks.widget.json",
+        "surfaces": ["dock"],
+        "dismissUntilChanged": true
+      }
+    ]
+  },
+  "actions": {
+    "tasks.done": {
+      "command": ["/usr/local/bin/example-tasks", "done", "{itemId}", "--version", "{itemVersion}"]
+    }
+  },
+  "quickActions": [
+    { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
+    { "label": "Run backup", "icon": "gearshape", "command": ["/usr/local/bin/example-backup"] },
+    { "label": "Example", "icon": "bolt", "shortcut": "Example Shortcut" }
+  ],
+  "dictation": {
+    "pt": "opt+space",
+    "en": "opt+shift+space",
+    "command": ["/usr/local/bin/example-dictate"]
+  },
+  "notch": { "pages": ["meetings", "news", "weather", "finance"] }
+}
