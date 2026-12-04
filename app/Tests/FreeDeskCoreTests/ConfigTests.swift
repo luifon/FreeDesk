@@ -76,11 +76,25 @@ struct ConfigModelTests {
         #expect(back == .defaults)
     }
 
-    @Test("Codable: JSONDecoder and JSONEncoder give the same value")
+    /// The config with the lists that come from JSON objects (keyed by id,
+    /// bundle id or calendar title) put in key order. `JSONDecoder` does not
+    /// give the order of an object's keys (see the Codable bridge of
+    /// `JSONValue`), so after a pass through it these lists can be in any
+    /// order. FreeDesk's own files keep the order (`JSONParser`).
+    private func keyOrdered(_ c: FreeDeskConfig) -> FreeDeskConfig {
+        var c = c
+        c.actions.sort { $0.id < $1.id }
+        c.dock.appWidgets.sort { $0.bundleId < $1.bundleId }
+        c.widgets.calendar.calendars.sort { $0.title < $1.title }
+        return c
+    }
+
+    @Test("Codable: JSONDecoder and JSONEncoder give the same value, except the order of keyed lists")
     func codable() throws {
         let c = try #require(load(try exampleText()).document)
+        #expect(c.actions.count > 1, "the example needs several actions to test the order")
         let data = try JSONEncoder().encode(c)
-        #expect(try JSONDecoder().decode(FreeDeskConfig.self, from: data) == c)
+        #expect(keyOrdered(try JSONDecoder().decode(FreeDeskConfig.self, from: data)) == keyOrdered(c))
         #expect(throws: DecodingError.self) {
             try JSONDecoder().decode(FreeDeskConfig.self, from: Data(#"{"schemaVersion": 1, "workspaces": []}"#.utf8))
         }
