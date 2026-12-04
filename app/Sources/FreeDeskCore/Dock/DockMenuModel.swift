@@ -1,0 +1,70 @@
+import Foundation
+
+/// The right-click menu of a Dock app entry, as a list of items. The app
+/// turns it into an `NSMenu`; with Option held the Quit item becomes Force
+/// Quit and Finder gets Relaunch, as in the macOS Dock.
+public enum DockMenuItem: Equatable, Sendable {
+    case newWindow
+    case showInFinder
+    /// Pin or unpin in the named workspace; `pinned` is the current state.
+    case keepInDock(workspace: String, pinned: Bool)
+    case alwaysHide
+    case quit
+    case forceQuit
+    case relaunch
+    case open
+    case separator
+
+    public var title: String {
+        switch self {
+        case .newWindow: return "New Window"
+        case .showInFinder: return "Show in Finder"
+        case .keepInDock(let ws, _): return "Keep in Dock (\(ws))"
+        case .alwaysHide: return "Always hide this app"
+        case .quit: return "Quit"
+        case .forceQuit: return "Force Quit"
+        case .relaunch: return "Relaunch"
+        case .open: return "Open"
+        case .separator: return "—"
+        }
+    }
+}
+
+public enum DockMenuModel {
+    public static let finderBundleId = "com.apple.finder"
+
+    /// The menu for an app entry. `option` is true while the Option key is
+    /// held.
+    public static func items(for entry: DockAppEntry, workspaceName: String, option: Bool) -> [DockMenuItem] {
+        var items: [DockMenuItem] = []
+        let isFinder = entry.bundleId?.caseInsensitiveCompare(finderBundleId) == .orderedSame
+        if entry.isRunning {
+            items.append(.newWindow)
+        } else {
+            items.append(.open)
+        }
+        if entry.bundlePath != nil || entry.bundleId != nil { items.append(.showInFinder) }
+        items.append(.separator)
+        switch entry.kind {
+        case .app:
+            items.append(.keepInDock(workspace: workspaceName, pinned: entry.isPinned))
+            // A hide rule for Finder would leave no way to reach it.
+            if !isFinder { items.append(.alwaysHide) }
+        case .instance:
+            // An instance is pinned as `instance:<id>`. A hide rule would
+            // name the whole app, so it is not offered here.
+            items.append(.keepInDock(workspace: workspaceName, pinned: entry.isPinned))
+        case .process:
+            break
+        }
+        if entry.isRunning {
+            if isFinder {
+                // Finder has no Quit in the macOS Dock; Option shows Relaunch.
+                if option { items += [.separator, .relaunch] }
+            } else {
+                items += [.separator, option ? .forceQuit : .quit]
+            }
+        }
+        return items
+    }
+}

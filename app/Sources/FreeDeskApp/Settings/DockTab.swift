@@ -89,6 +89,14 @@ struct DockTab: View {
             .buttonStyle(FDButtonStyle())
 
             Note(text: "Apps that quit leave the Dock unless they are pinned in the workspace. Downloads and Trash are not shown.")
+
+            SectionTitle(text: "macOS Dock")
+            Note(text: "While FreeDesk runs, the macOS Dock is hidden (autohide with a 1000-second delay). FreeDesk restores your earlier macOS Dock settings when it quits; after a crash, FreeDeskDockGuard restores them.")
+            HStack {
+                Button("Turn off FreeDesk…") { TurnOff.confirmAndRun() }
+                    .buttonStyle(FDButtonStyle())
+                Text("Same as the freedesk-off command; freedesk-on turns it on again.").foregroundStyle(SettingsStyle.muted)
+            }
         }
     }
 

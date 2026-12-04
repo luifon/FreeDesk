@@ -8,6 +8,8 @@ let package = Package(
         // The executable product name sets the binary name: FreeDesk.
         .executable(name: "FreeDesk", targets: ["FreeDeskApp"]),
         .library(name: "FreeDeskCore", targets: ["FreeDeskCore"]),
+        // Restores the macOS Dock settings when FreeDesk exits without doing it.
+        .executable(name: "FreeDeskDockGuard", targets: ["FreeDeskDockGuard"]),
     ],
     targets: [
         // Logic without AppKit UI. Everything that can be unit-tested lives here.
@@ -28,6 +30,13 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
             ]
+        ),
+        // Small helper that FreeDesk starts: waits for FreeDesk to exit and
+        // restores the macOS Dock settings after a crash (see MacDockSettings).
+        .executableTarget(
+            name: "FreeDeskDockGuard",
+            dependencies: ["FreeDeskCore"],
+            path: "Sources/FreeDeskDockGuard"
         ),
         .testTarget(
             name: "FreeDeskCoreTests",

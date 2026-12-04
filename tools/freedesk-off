@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# freedesk-off: turn FreeDesk off.
+#
+#   1. Disable the launchd job dev.freedesk.app (it does not start at login)
+#      and stop it. launchd sends SIGTERM; FreeDesk restores the macOS Dock
+#      settings and quits.
+#   2. Stop a FreeDesk that runs outside launchd (started from Finder).
+#   3. Restore the macOS Dock settings if a backup is still present
+#      (FreeDeskDockGuard restore), so the macOS Dock is back in every case.
+#   4. Run the operator's hook ~/Library/Application Support/FreeDesk/hooks/after-off
+#      if it exists and is executable (for example: start a fallback notch app).
+#
+# freedesk-on reverses it. "Turn off FreeDesk…" in FreeDesk's menus runs this
+# script from the app bundle. Installed to ~/.local/bin by tools/install-commands.sh.
+set -uo pipefail
+
+LABEL="dev.freedesk.app"
+DOMAIN="gui/$(id -u)"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SUPPORT="$HOME/Library/Application Support/FreeDesk"
+LOG_DIR="$HOME/Library/Logs/FreeDesk"
+mkdir -p "$LOG_DIR"
+exec > >(tee -a "$LOG_DIR/freedesk-onoff.log") 2>&1
+echo "== freedesk-off $(date '+%Y-%m-%d %H:%M:%S')"
+
+# The FreeDesk executable: from the launchd plist, else this script's bundle.
+app_executable() {
+  if [ -f "$PLIST" ]; then
+    /usr/bin/plutil -extract ProgramArguments.0 raw -o - "$PLIST" 2>/dev/null && return
+  fi
+  local here
+  here="$(cd "$(dirname "$0")" && pwd)"
+  if [ -x "$here/../MacOS/FreeDesk" ]; then echo "$here/../MacOS/FreeDesk"; fi
+}
+EXE="$(app_executable || true)"
+GUARD=""
+[ -n "$EXE" ] && [ -x "$(dirname "$EXE")/FreeDeskDockGuard" ] && GUARD="$(dirname "$EXE")/FreeDeskDockGuard"
+
+# 1. launchd job.
+launchctl disable "$DOMAIN/$LABEL" && echo "disabled $LABEL (no start at login)"
+if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+  if launchctl bootout "$DOMAIN/$LABEL"; then echo "stopped $LABEL"; else echo "warning: launchctl bootout $LABEL failed"; fi
+fi
+
+# 2. Any other FreeDesk process (same executable name).
+for _ in $(seq 1 50); do
+  pgrep -x FreeDesk >/dev/null || break
+  pkill -TERM -x FreeDesk
+  sleep 0.2
+done
+if pgrep -x FreeDesk >/dev/null; then
+  echo "warning: FreeDesk did not quit after SIGTERM; sending SIGKILL (the Dock guard restores the macOS Dock)"
+  pkill -KILL -x FreeDesk
+  sleep 1
+fi
+
+# 3. macOS Dock settings.
+if [ -n "$GUARD" ]; then
+  "$GUARD" restore --wait 10
+  echo "macOS Dock: $("$GUARD" status)"
+elif [ -f "$SUPPORT/macos-dock-backup.json" ]; then
+  echo "error: FreeDeskDockGuard not found and a backup is present: $SUPPORT/macos-dock-backup.json" >&2
+  echo "       restore by hand: defaults delete com.apple.dock autohide; defaults delete com.apple.dock autohide-delay; killall Dock" >&2
+fi
+
+# 4. Operator hook.
+HOOK="$SUPPORT/hooks/after-off"
+if [ -x "$HOOK" ]; then
+  echo "running $HOOK"
+  "$HOOK" || echo "warning: $HOOK exited with status $?"
+fi
+echo "FreeDesk is off. Turn it on again with: freedesk-on"

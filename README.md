@@ -50,6 +50,21 @@ After a later rebuild, restart the running app:
 launchctl kickstart -k gui/$(id -u)/dev.freedesk.app
 ```
 
+### Turning FreeDesk off
+
+FreeDesk hides the macOS Dock while it runs and restores your earlier macOS
+Dock settings when it quits (after a crash, its helper `FreeDeskDockGuard`
+restores them). Install the two commands once:
+
+```sh
+./tools/install-commands.sh     # installs freedesk-off and freedesk-on to ~/.local/bin
+```
+
+`freedesk-off` stops FreeDesk, keeps it from starting at login and brings
+the macOS Dock back; `freedesk-on` reverses it. "Turn off FreeDesk…" in the
+notch's and the Dock's right-click menus does the same as `freedesk-off`.
+Details: [docs/dock.md](docs/dock.md).
+
 FreeDesk writes its log to `~/Library/Logs/FreeDesk/freedesk.log` and keeps its
 files in `~/Library/Application Support/FreeDesk/`.
 
@@ -69,8 +84,9 @@ certificate, or with a different bundle id, makes macOS ask again.
 - **Calendars**: asked on the first start. Allow it to see meetings.
 - **Microphone, Automation (Spotify)**: asked by later parts when the feature
   is first used.
-- **Accessibility, Screen Recording**: later parts (the Dock and window
-  previews) ask for them at runtime. They have no prompt string in the bundle;
+- **Accessibility**: the Dock uses it for badges, New Window, bringing a
+  process forward and keeping windows above the Dock. **Screen Recording**:
+  window previews (a later part). They have no prompt string in the bundle;
   grant them in System Settings → Privacy & Security.
 
 ## How it draws on the notch

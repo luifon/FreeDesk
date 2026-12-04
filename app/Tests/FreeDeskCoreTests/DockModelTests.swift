@@ -1,0 +1,478 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import FreeDeskCore
+
+// Synthetic data only: example bundle ids, example paths.
+
+private let chromePath = "/Applications/Example Browser.app"
+private let browserId = "com.example.browser"
+private let profileArg = "--user-data-dir=/var/example/ResearchBoard/browser-profile"
+
+private func proc(_ pid: Int32, _ bundleId: String?, _ name: String, path: String? = nil,
+                  at time: Double? = nil, args: [String]? = []) -> RunningProcess {
+    RunningProcess(pid: pid, bundleId: bundleId, name: name, bundlePath: path, launchTime: time, arguments: args)
+}
+
+private let researchRule = InstanceRule(id: "research", label: "Research", bundleId: browserId,
+                                        argumentContains: "ResearchBoard/browser-profile")
+
+private func settings(hide: [HideRule] = [HideRule(kind: .bundleId, value: "com.example.browser.for.testing"),
+                                          HideRule(kind: .namePattern, value: "Chromium")],
+                      instances: [InstanceRule] = [researchRule],
+                      appWidgets: [AppWidget] = []) -> DockSettings {
+    DockSettings(hideApps: hide, instances: instances, appWidgets: appWidgets)
+}
+
+@Suite("Dock model")
+struct DockModelTests {
+    @Test("Pinned apps come first in configuration order, then running apps in start order")
+    func pinnedThenRunning() {
+        let ws = Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1",
+                           apps: ["com.example.mail", "com.apple.finder", "com.example.notes"])
+        let processes = [
+            proc(30, "com.example.player", "Player", at: 300),
+            proc(10, "com.apple.finder", "Finder", at: 100),
+            proc(20, "com.example.chat", "Chat", at: 200),
+            proc(11, "com.example.mail", "Mail", at: 150),
+        ]
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: processes)
+        #expect(c.apps.map(\.id) == ["app:com.example.mail", "app:com.apple.finder", "app:com.example.notes",
+                                     "app:com.example.chat", "app:com.example.player"])
+        #expect(c.apps.map(\.isPinned) == [true, true, true, false, false])
+        #expect(c.apps.map(\.isRunning) == [true, true, false, true, true])
+    }
+
+    @Test("An app that quits leaves the Dock unless it is pinned")
+    func quitAppsLeave() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail"])
+        let running = [proc(1, "com.example.mail", "Mail", at: 1), proc(2, "com.example.chat", "Chat", at: 2)]
+        let before = DockModel.build(workspace: ws, settings: settings(), processes: running)
+        #expect(before.apps.map(\.id) == ["app:com.example.mail", "app:com.example.chat"])
+        let after = DockModel.build(workspace: ws, settings: settings(), processes: [])
+        #expect(after.apps.map(\.id) == ["app:com.example.mail"])
+        #expect(after.apps[0].isRunning == false)
+    }
+
+    @Test("Four browser processes (instance, plain, two test browsers) give exactly two icons")
+    func fourBrowsersTwoIcons() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: [browserId, "instance:research"])
+        let processes = [
+            proc(100, browserId, "Example Browser", path: chromePath, at: 10, args: []),
+            proc(200, browserId, "Example Browser", path: chromePath, at: 20, args: [profileArg, "--no-first-run"]),
+            proc(300, "com.example.browser.for.testing", "Example Browser for Testing", at: 30, args: ["--headless"]),
+            proc(400, "org.example.Chromium", "Chromium", at: 40, args: ["--remote-debugging-pipe"]),
+        ]
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: processes)
+        #expect(c.apps.map(\.id) == ["app:\(browserId)", "instance:research"])
+        #expect(c.apps[0].pids == [100])
+        #expect(c.apps[1].pids == [200])
+        #expect(c.apps[1].label == "Research")
+    }
+
+    @Test("A running instance that is not pinned appears after the pinned apps")
+    func unpinnedInstance() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: [browserId])
+        let processes = [proc(2, browserId, "Example Browser", at: 2, args: [profileArg]),
+                         proc(1, browserId, "Example Browser", at: 1)]
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: processes)
+        #expect(c.apps.map(\.id) == ["app:\(browserId)", "instance:research"])
+        #expect(c.apps.map(\.isPinned) == [true, false])
+    }
+
+    @Test("A pinned instance that does not run shows with its rule's label and no process")
+    func pinnedInstanceNotRunning() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["instance:research"])
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: [])
+        #expect(c.apps.count == 1)
+        #expect(c.apps[0].label == "Research")
+        #expect(c.apps[0].isRunning == false)
+        #expect(c.apps[0].bundleId == browserId)
+    }
+
+    @Test("A pinned instance without a rule is left out")
+    func pinnedInstanceWithoutRule() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["instance:gone", "com.apple.finder"])
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: [])
+        #expect(c.apps.map(\.id) == ["app:com.apple.finder"])
+    }
+
+    @Test("Hide rules remove running and pinned apps; name patterns ignore case")
+    func hideRules() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.hidden"])
+        let s = settings(hide: [HideRule(kind: .bundleId, value: "COM.EXAMPLE.HIDDEN"),
+                                HideRule(kind: .namePattern, value: "helper")])
+        let processes = [proc(1, "com.example.hidden", "Hidden", at: 1),
+                         proc(2, "com.example.tool", "Update Helper", at: 2),
+                         proc(3, "com.example.kept", "Kept", at: 3)]
+        let c = DockModel.build(workspace: ws, settings: s, processes: processes)
+        #expect(c.apps.map(\.id) == ["app:com.example.kept"])
+    }
+
+    @Test("An empty hide rule hides nothing")
+    func emptyHideRule() {
+        #expect(!HideRuleMatcher.hides(bundleId: "a.b", name: "A", rules: [HideRule(kind: .namePattern, value: " ")]))
+    }
+
+    @Test("FreeDesk's own process and duplicate pins are not shown twice")
+    func ownProcessAndDuplicates() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.apple.finder", "com.apple.Finder"])
+        let processes = [proc(1, "com.apple.finder", "Finder", at: 1), proc(99, "com.example.freedesk", "FreeDesk", at: 2)]
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: processes, ownPid: 99)
+        #expect(c.apps.map(\.id) == ["app:com.apple.finder"])
+    }
+
+    @Test("The order of running apps stays the same when the process list order changes")
+    func stableOrder() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1")
+        let a = [proc(5, "a.one", "One", at: 50), proc(6, "a.two", "Two", at: 10), proc(7, "a.three", "Three")]
+        let first = DockModel.build(workspace: ws, settings: settings(), processes: a).apps.map(\.id)
+        let second = DockModel.build(workspace: ws, settings: settings(), processes: a.reversed()).apps.map(\.id)
+        #expect(first == second)
+        #expect(first == ["app:a.three", "app:a.two", "app:a.one"])
+    }
+
+    @Test("Folders, links and widget slots come from the workspace")
+    func foldersLinksWidgets() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", widgets: ["calendar", "clocks"],
+                           folders: [FolderEntry(path: "~/Documents/Example", label: "Example")],
+                           links: [LinkEntry(url: "https://example.com", label: "Example")])
+        let c = DockModel.build(workspace: ws, settings: settings(), processes: [])
+        #expect(c.folders.map(\.id) == ["folder:~/Documents/Example"])
+        #expect(c.links.map(\.id) == ["link:https://example.com"])
+        #expect(c.widgets == ["calendar", "clocks"])
+    }
+
+    @Test("An app widget is attached to the app's entry")
+    func appWidget() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.player"])
+        let s = settings(appWidgets: [AppWidget(bundleId: "com.example.player", widget: "spotify")])
+        let c = DockModel.build(workspace: ws, settings: s, processes: [])
+        #expect(c.apps[0].widget == "spotify")
+    }
+}
+
+@Suite("Instance matching and process arguments")
+struct InstanceMatchingTests {
+    @Test("A rule matches by bundle id and argument text",
+          arguments: [
+            ([profileArg], browserId, true),
+            (["--profile-directory=Default"], browserId, false),
+            ([profileArg], "com.example.other", false),
+            ([String](), browserId, false),
+          ])
+    func matching(args: [String], bundleId: String, expected: Bool) {
+        let p = proc(1, bundleId, "B", args: args)
+        #expect((InstanceMatcher.match(p, rules: [researchRule]) != nil) == expected)
+    }
+
+    @Test("A process whose arguments cannot be read matches no rule")
+    func unreadableArguments() {
+        #expect(InstanceMatcher.match(proc(1, browserId, "B", args: nil), rules: [researchRule]) == nil)
+    }
+
+    @Test("A KERN_PROCARGS2 buffer is parsed into the arguments after argv[0]")
+    func parseProcArgs() {
+        var bytes: [UInt8] = [3, 0, 0, 0]
+        bytes += Array("/Applications/Example.app/Contents/MacOS/Example".utf8) + [0, 0, 0, 0]
+        bytes += Array("/Applications/Example.app/Contents/MacOS/Example".utf8) + [0]
+        bytes += Array(profileArg.utf8) + [0]
+        bytes += Array("--no-first-run".utf8) + [0]
+        bytes += Array("HOME=/var/empty".utf8) + [0]
+        #expect(ProcessArguments.parse(bytes) == [profileArg, "--no-first-run"])
+    }
+
+    @Test("A truncated buffer is rejected")
+    func parseTruncated() {
+        var bytes: [UInt8] = [3, 0, 0, 0]
+        bytes += Array("/bin/x".utf8) + [0] + Array("x".utf8) + [0]
+        #expect(ProcessArguments.parse(bytes) == nil)
+        #expect(ProcessArguments.parse([1, 0]) == nil)
+    }
+
+    @Test("The arguments of this test process can be read")
+    func readOwnArguments() {
+        let args = ProcessArguments.read(pid: getpid())
+        #expect(args != nil)
+    }
+}
+
+@Suite("macOS Dock badges")
+struct BadgeTests {
+    private let mailPath = "/System/Applications/Mail.app"
+
+    @Test("Badges are matched by bundle path; each process of one path gets its own item in start order")
+    func badgesPerInstance() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail", browserId])
+        let processes = [
+            proc(10, "com.example.mail", "Mail", path: mailPath, at: 1),
+            proc(20, browserId, "Example Browser", path: chromePath, at: 2),
+            proc(30, browserId, "Example Browser", path: chromePath + "/", at: 3, args: [profileArg]),
+        ]
+        let content = DockModel.build(workspace: ws, settings: settings(), processes: processes)
+        let items = [
+            MacDockItem(title: "Mail", bundlePath: mailPath, statusLabel: "7", isRunning: true),
+            MacDockItem(title: "Example Browser", bundlePath: chromePath, statusLabel: nil, isRunning: true),
+            MacDockItem(title: "Downloads", bundlePath: nil, statusLabel: nil, isRunning: false),
+            MacDockItem(title: "Example Browser", bundlePath: chromePath, statusLabel: "2", isRunning: true),
+        ]
+        let badges = MacDockItemMatcher.badges(items: items, processes: processes, content: content)
+        #expect(badges == ["app:com.example.mail": "7", "instance:research": "2"])
+    }
+
+    @Test("When item and process counts differ, only the first item is paired")
+    func countMismatch() {
+        let processes = [proc(20, browserId, "B", path: chromePath, at: 2), proc(30, browserId, "B", path: chromePath, at: 3)]
+        let items = [MacDockItem(title: "B", bundlePath: chromePath, statusLabel: "1", isRunning: true)]
+        #expect(MacDockItemMatcher.pair(items: items, processes: processes) == [0: 20])
+    }
+
+    @Test("Items of apps that do not run and empty labels give no badge")
+    func noBadge() {
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail"])
+        let processes = [proc(10, "com.example.mail", "Mail", path: mailPath, at: 1)]
+        let content = DockModel.build(workspace: ws, settings: settings(), processes: processes)
+        let items = [MacDockItem(title: "Mail", bundlePath: mailPath, statusLabel: " ", isRunning: true)]
+        #expect(MacDockItemMatcher.badges(items: items, processes: processes, content: content).isEmpty)
+    }
+}
+
+@Suite("Dock menu and configuration edits")
+struct DockMenuTests {
+    private func entry(_ kind: DockAppKind, running: Bool, pinned: Bool, bundleId: String?) -> DockAppEntry {
+        DockAppEntry(id: "x", kind: kind, label: "X", bundleId: bundleId, bundlePath: "/Applications/X.app",
+                     iconPath: nil, pids: running ? [1] : [], isPinned: pinned, widget: nil)
+    }
+
+    @Test("A running app has Quit; Option turns it into Force Quit")
+    func quitAndForceQuit() {
+        let e = entry(.app(bundleId: "com.example.x"), running: true, pinned: true, bundleId: "com.example.x")
+        let normal = DockMenuModel.items(for: e, workspaceName: "Work", option: false)
+        #expect(normal == [.newWindow, .showInFinder, .separator, .keepInDock(workspace: "Work", pinned: true),
+                           .alwaysHide, .separator, .quit])
+        let option = DockMenuModel.items(for: e, workspaceName: "Work", option: true)
+        #expect(option.last == .forceQuit)
+        #expect(!option.contains(.quit))
+    }
+
+    @Test("Finder has no Quit and no hide; Option shows Relaunch")
+    func finder() {
+        let e = entry(.app(bundleId: "com.apple.finder"), running: true, pinned: true, bundleId: "com.apple.finder")
+        let normal = DockMenuModel.items(for: e, workspaceName: "Work", option: false)
+        #expect(!normal.contains(.quit) && !normal.contains(.alwaysHide) && !normal.contains(.relaunch))
+        #expect(DockMenuModel.items(for: e, workspaceName: "Work", option: true).last == .relaunch)
+    }
+
+    @Test("An app that does not run offers Open and no Quit; an instance is not offered a hide rule")
+    func notRunningAndInstance() {
+        let stopped = entry(.app(bundleId: "com.example.x"), running: false, pinned: true, bundleId: "com.example.x")
+        let items = DockMenuModel.items(for: stopped, workspaceName: "W", option: true)
+        #expect(items.first == .open)
+        #expect(!items.contains(.forceQuit))
+        let instance = entry(.instance(researchRule), running: true, pinned: false, bundleId: browserId)
+        #expect(!DockMenuModel.items(for: instance, workspaceName: "W", option: false).contains(.alwaysHide))
+    }
+
+    @Test("Keep in Dock pins and unpins in the named workspace")
+    func pinUnpin() {
+        var config = FreeDeskConfig.defaults
+        config.dock.instances = [researchRule]
+        let app = entry(.app(bundleId: "com.example.x"), running: true, pinned: false, bundleId: "com.example.x")
+        config = DockConfigEdits.setPinned(true, entry: app, workspaceId: "work", in: config)
+        #expect(config.workspaces[0].apps == ["com.apple.finder", "com.example.x"])
+        #expect(config.workspaces[1].apps == ["com.apple.finder"])
+        config = DockConfigEdits.setPinned(true, entry: app, workspaceId: "work", in: config)
+        #expect(config.workspaces[0].apps.count == 2)
+        let instance = entry(.instance(researchRule), running: true, pinned: false, bundleId: browserId)
+        config = DockConfigEdits.setPinned(true, entry: instance, workspaceId: "work", in: config)
+        #expect(config.workspaces[0].apps.last == "instance:research")
+        config = DockConfigEdits.setPinned(false, entry: app, workspaceId: "work", in: config)
+        #expect(config.workspaces[0].apps == ["com.apple.finder", "instance:research"])
+        #expect(ConfigValidator.validate(config).isEmpty)
+    }
+
+    @Test("Always hide adds one bundle id rule and unpins the app everywhere")
+    func alwaysHide() {
+        var config = FreeDeskConfig.defaults
+        config.workspaces[0].apps.append("com.example.x")
+        config.workspaces[1].apps.append("com.example.x")
+        config = DockConfigEdits.alwaysHide(bundleId: "com.example.x", in: config)
+        config = DockConfigEdits.alwaysHide(bundleId: "com.example.x", in: config)
+        #expect(config.dock.hideApps.filter { $0.value == "com.example.x" }.count == 1)
+        #expect(!config.workspaces.contains { $0.apps.contains("com.example.x") })
+        #expect(ConfigValidator.validate(config).isEmpty)
+    }
+}
+
+@Suite("Dock layout, scrolling and displays")
+struct DockLayoutTests {
+    @Test("Positions follow the mock's sizes: padding 7, gap 5, separator with 2 on each side")
+    func positions() {
+        let slots = DockLayout.slots(groups: [[("a", 46), ("b", 46)], [], [("w", 150)]])
+        #expect(slots == [.item(id: "a", width: 46), .item(id: "b", width: 46), .separator, .item(id: "w", width: 150)])
+        let (xs, width) = DockLayout.positions(slots)
+        #expect(xs == [8, 59, 112, 120])
+        #expect(abs(width - 278) < 0.001, "width \(width)")
+    }
+
+    @Test("The window is centered and never wider than the display minus the margins")
+    func windowFrame() {
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let narrow = DockLayout.windowFrame(contentWidth: 400, screen: screen)
+        #expect(narrow == CGRect(x: 556, y: 6, width: 400, height: 62))
+        let wide = DockLayout.windowFrame(contentWidth: 1574, screen: screen)
+        #expect(wide.width == 1496)
+        #expect(wide.minX == 8)
+        let offset = DockLayout.windowFrame(contentWidth: 400, screen: CGRect(x: -1920, y: 100, width: 1920, height: 1080))
+        #expect(offset.minX == -1920 + 760 && offset.minY == 106)
+    }
+
+    @Test("Scrolling: the larger delta decides, the offset stays inside the content")
+    func scrollOffset() {
+        // Two-finger swipe to the left (negative x) moves toward the right end.
+        #expect(DockScroll.offset(current: 0, contentWidth: 1574, viewWidth: 1496, deltaX: -30, deltaY: 2, precise: true) == 30)
+        // Vertical wheel, one line down (negative y) scrolls toward the right end.
+        #expect(DockScroll.offset(current: 0, contentWidth: 1574, viewWidth: 1496, deltaX: 0, deltaY: -1, precise: false) == 12)
+        #expect(DockScroll.offset(current: 70, contentWidth: 1574, viewWidth: 1496, deltaX: -50, deltaY: 0, precise: true) == 78)
+        #expect(DockScroll.offset(current: 10, contentWidth: 1574, viewWidth: 1496, deltaX: 40, deltaY: 0, precise: true) == 0)
+        // Content that fits does not scroll.
+        #expect(DockScroll.offset(current: 0, contentWidth: 800, viewWidth: 1496, deltaX: -40, deltaY: 0, precise: true) == 0)
+    }
+
+    @Test("The fade shows on the edge where items are hidden")
+    func fades() {
+        #expect(DockScroll.fadedEdges(offset: 0, contentWidth: 1574, viewWidth: 1496) == (false, true))
+        #expect(DockScroll.fadedEdges(offset: 78, contentWidth: 1574, viewWidth: 1496) == (true, false))
+        #expect(DockScroll.fadedEdges(offset: 40, contentWidth: 1574, viewWidth: 1496) == (true, true))
+        #expect(DockScroll.fadedEdges(offset: 0, contentWidth: 900, viewWidth: 900) == (false, false))
+    }
+
+    @Test("Reveal scrolls just enough to show an item past the fade")
+    func reveal() {
+        #expect(DockScroll.reveal(itemMinX: 1500, itemMaxX: 1546, current: 0, viewWidth: 1496, contentWidth: 1574) == 78)
+        #expect(DockScroll.reveal(itemMinX: 100, itemMaxX: 146, current: 0, viewWidth: 1496, contentWidth: 1574) == 0)
+        #expect(DockScroll.reveal(itemMinX: 10, itemMaxX: 56, current: 60, viewWidth: 1496, contentWidth: 1574) == 0)
+    }
+
+    private let displays = [
+        DockDisplay(id: 1, uuidValue: "uuid:AAAA", isBuiltIn: true, isMain: true),
+        DockDisplay(id: 2, uuidValue: "uuid:BBBB", isBuiltIn: false, isMain: false),
+    ]
+
+    @Test("Display choice: built-in, main, a UUID, every display, and the fallback for a missing UUID")
+    func displayChoice() {
+        #expect(DockDisplayChooser.choose(settings: DockSettings(display: "built-in"), displays: displays).map(\.id) == [1])
+        #expect(DockDisplayChooser.choose(settings: DockSettings(display: "uuid:bbbb"), displays: displays).map(\.id) == [2])
+        #expect(DockDisplayChooser.choose(settings: DockSettings(display: "uuid:CCCC"), displays: displays).map(\.id) == [1])
+        #expect(DockDisplayChooser.choose(settings: DockSettings(displays: .every), displays: displays).map(\.id) == [1, 2])
+        let external = [DockDisplay(id: 2, uuidValue: "uuid:BBBB", isBuiltIn: false, isMain: true)]
+        #expect(DockDisplayChooser.choose(settings: DockSettings(display: "built-in"), displays: external).map(\.id) == [2])
+        #expect(DockDisplayChooser.choose(settings: DockSettings(), displays: []).isEmpty)
+    }
+}
+
+@Suite("Keeping windows off the Dock")
+struct WindowOverlapTests {
+    // Built-in display 1512 × 982, menu bar 37 points; Dock 1496 × 62 at
+    // the bottom with 6 points below it (y grows downward).
+    private let band = DockBand(dock: CGRect(x: 8, y: 914, width: 1496, height: 62), usableTop: 37, gap: 4)
+
+    @Test("A window above the Dock is left alone")
+    func above() {
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 37, width: 800, height: 600), band: band) == .none)
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 37, width: 800, height: 873), band: band) == .none)
+    }
+
+    @Test("A window beside a narrow Dock is left alone")
+    func beside() {
+        let narrow = DockBand(dock: CGRect(x: 556, y: 914, width: 400, height: 62), usableTop: 37)
+        #expect(WindowOverlap.plan(window: CGRect(x: 0, y: 500, width: 500, height: 482), band: narrow) == .none)
+    }
+
+    @Test("A window that fits above the Dock is moved up and keeps its size")
+    func moved() {
+        let w = CGRect(x: 100, y: 600, width: 800, height: 400)
+        #expect(WindowOverlap.plan(window: w, band: band) == .move(to: CGPoint(x: 100, y: 510)))
+    }
+
+    @Test("A zoomed window taller than the free area is resized to end above the Dock")
+    func zoomed() {
+        let w = CGRect(x: 0, y: 37, width: 1512, height: 945)
+        #expect(WindowOverlap.plan(window: w, band: band) == .resize(to: CGRect(x: 0, y: 37, width: 1512, height: 873)))
+    }
+
+    @Test("A window that refuses the size is moved up as far as it fits, then left alone")
+    func refusedSize() {
+        var tracker = OverlapTracker()
+        let id: UInt64 = 7
+        // Fixed size 900 high, placed at y 300: does not fit above the Dock (873 free).
+        let start = CGRect(x: 0, y: 300, width: 700, height: 900)
+        #expect(tracker.correction(for: id, frame: start, band: band)
+                == .resize(to: CGRect(x: 0, y: 37, width: 700, height: 873)))
+        // The app keeps its height and only takes the new origin.
+        let afterResize = CGRect(x: 0, y: 37, width: 700, height: 900)
+        tracker.observedResult(for: id, frame: afterResize)
+        // Already at the top: nothing more can be done.
+        #expect(tracker.correction(for: id, frame: afterResize, band: band) == .none)
+        // The notification for the same frame arrives again: still nothing.
+        #expect(tracker.correction(for: id, frame: afterResize, band: band) == .none)
+        #expect(tracker.attempts(for: id) <= OverlapTracker.maxAttempts)
+    }
+
+    @Test("A refused resize that left the window low is followed by one move up")
+    func refusedThenMoved() {
+        var tracker = OverlapTracker()
+        let id: UInt64 = 8
+        let start = CGRect(x: 0, y: 500, width: 700, height: 900)
+        _ = tracker.correction(for: id, frame: start, band: band)
+        // The app ignored both size and origin.
+        tracker.observedResult(for: id, frame: start)
+        #expect(tracker.correction(for: id, frame: start, band: band) == .move(to: CGPoint(x: 0, y: 37)))
+        let moved = CGRect(x: 0, y: 37, width: 700, height: 900)
+        tracker.observedResult(for: id, frame: moved)
+        #expect(tracker.correction(for: id, frame: moved, band: band) == .none)
+        #expect(tracker.correction(for: id, frame: start, band: band) == .none)
+    }
+
+    @Test("FreeDesk's own change does not cause another correction; a new frame from the user does")
+    func noLoop() {
+        var tracker = OverlapTracker()
+        let id: UInt64 = 9
+        let zoomed = CGRect(x: 0, y: 37, width: 1512, height: 945)
+        let fixed = CGRect(x: 0, y: 37, width: 1512, height: 873)
+        #expect(tracker.correction(for: id, frame: zoomed, band: band) == .resize(to: fixed))
+        tracker.observedResult(for: id, frame: fixed)
+        #expect(tracker.correction(for: id, frame: fixed, band: band) == .none)
+        // The user drags it down later.
+        let dragged = CGRect(x: 0, y: 200, width: 1512, height: 873)
+        #expect(tracker.correction(for: id, frame: dragged, band: band) == .move(to: CGPoint(x: 0, y: 37)))
+    }
+}
+
+@Suite("Full-screen detection")
+struct FullScreenDetectorTests {
+    private let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+
+    @Test("A window with AXFullScreen on the display hides the Dock there")
+    func axFullScreen() {
+        let windows = [ScreenWindow(pid: 5, layer: 0, bounds: CGRect(x: 0, y: 121, width: 1512, height: 861), axFullScreen: true)]
+        #expect(FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: windows))
+        let other = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+        #expect(!FullScreenDetector.isFullScreen(display: other, menuBarHeight: 25, windows: windows))
+    }
+
+    @Test("Normal and zoomed windows with a known AXFullScreen of false do not")
+    func notFullScreen() {
+        let windows = [ScreenWindow(pid: 5, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1512, height: 949), axFullScreen: false),
+                       ScreenWindow(pid: 6, layer: 25, bounds: display, axFullScreen: nil)]
+        #expect(!FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: windows))
+    }
+
+    @Test("Without Accessibility, windows of one process that cover the display below the menu bar count as full screen")
+    func boundsFallback() {
+        let toolbar = ScreenWindow(pid: 5, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1512, height: 88))
+        let page = ScreenWindow(pid: 5, layer: 0, bounds: CGRect(x: 0, y: 121, width: 1512, height: 861))
+        #expect(FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: [toolbar, page]))
+        #expect(!FullScreenDetector.isFullScreen(display: display, menuBarHeight: 33, windows: [page]))
+    }
+}

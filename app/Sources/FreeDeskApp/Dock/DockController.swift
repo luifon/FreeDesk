@@ -1,0 +1,710 @@
+import AppKit
+import ApplicationServices
+import Combine
+import FreeDeskCore
+
+/// FreeDesk's Dock: one window per display that the configuration names,
+/// with the current workspace's pinned apps, the running apps, folders,
+/// links and widget slots.
+///
+/// It follows `config.json` (through `AppConfig`), app launches and quits,
+/// display changes, and the macOS Dock's badges (polled every 2 seconds and
+/// on every app activation).
+@MainActor
+final class DockController {
+    private let appConfig: AppConfig
+    private let runningApps = RunningApps()
+    private let reader = MacDockReader()
+    private let keeper = WindowKeeper()
+    private var docks: [UInt32: DisplayDock] = [:]
+    private var subscriptions: Set<AnyCancellable> = []
+    private var workspaceTokens: [NSObjectProtocol] = []
+    private var badgeTimer: Timer?
+    private var fullScreenTimer: Timer?
+    private var refreshWork: DispatchWorkItem?
+
+    private var processes: [RunningProcess] = []
+    private var content = DockContent()
+    private var badges: [String: String] = [:]
+    private var macDockSnapshot: MacDockReader.Snapshot?
+    private var icons: [String: NSImage] = [:]
+    /// Entries started by a click that have no process yet.
+    private var launching: Set<String> = []
+
+    /// The workspace whose apps the Dock shows. Until workspaces exist (P5)
+    /// this is the first workspace in the configuration.
+    var currentWorkspaceId: String? {
+        didSet { if currentWorkspaceId != oldValue { scheduleRefresh() } }
+    }
+
+    init(appConfig: AppConfig) {
+        self.appConfig = appConfig
+    }
+
+    private var config: FreeDeskConfig { appConfig.active }
+
+    private var workspace: Workspace {
+        let all = config.workspaces
+        return all.first { $0.id == currentWorkspaceId } ?? all.first
+            ?? Workspace(id: "default", name: "Default", shortcut: "")
+    }
+
+    func start() {
+        appConfig.$config
+            .map(\.active)
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.scheduleRefresh() }
+            .store(in: &subscriptions)
+
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspaceTokens.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
+            })
+        }
+        workspaceTokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readBadges() }
+        })
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRefresh() }
+        }
+        NotificationCenter.default.addObserver(forName: DockWidgetSlots.tilesChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for dock in self.docks.values { dock.dropTiles() }
+                self.scheduleRefresh()
+            }
+        }
+        badgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readBadges() }
+        }
+        workspaceTokens.append(nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkFullScreen() }
+        })
+        fullScreenTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkFullScreen() }
+        }
+        refresh()
+        readBadges()
+    }
+
+    // MARK: refresh
+
+    private func scheduleRefresh() {
+        refreshWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+        refreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    private func refresh() {
+        processes = runningApps.snapshot()
+        content = DockModel.build(workspace: workspace, settings: config.dock, processes: processes,
+                                  ownPid: getpid())
+        launching = launching.filter { id in content.apps.first { $0.id == id }?.isRunning == false }
+        recomputeBadges()
+        layoutDisplays()
+        updateKeeper()
+    }
+
+    private func layoutDisplays() {
+        let screens = NSScreen.screens
+        let displays: [(DockDisplay, NSScreen)] = screens.compactMap { screen in
+            guard let id = Self.displayId(screen) else { return nil }
+            var uuid = ""
+            if let cf = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() {
+                uuid = "uuid:" + (CFUUIDCreateString(nil, cf) as String)
+            }
+            return (DockDisplay(id: id, uuidValue: uuid, isBuiltIn: CGDisplayIsBuiltin(id) != 0,
+                                isMain: CGDisplayIsMain(id) != 0), screen)
+        }
+        let chosen = DockDisplayChooser.choose(settings: config.dock, displays: displays.map(\.0))
+        let chosenIds = Set(chosen.map(\.id))
+        for (id, dock) in docks where !chosenIds.contains(id) {
+            dock.close()
+            docks[id] = nil
+        }
+        for display in chosen {
+            guard let screen = displays.first(where: { $0.0.id == display.id })?.1 else { continue }
+            let dock = docks[display.id] ?? DisplayDock(displayId: display.id, controller: self)
+            docks[display.id] = dock
+            dock.update(screen: screen, elements: elements(for: dock), autoHide: config.dock.visibility == .autoHide)
+        }
+    }
+
+    private func updateKeeper() {
+        let wanted = config.dock.keepWindowsOffDock && config.dock.visibility == .alwaysHiddenInFullScreen
+            && !DockRuntime.shared.isMockMode
+        keeper.setEnabled(wanted)
+        keeper.dockFrames = docks.values.map(\.frame)
+    }
+
+    // MARK: full screen
+
+    /// Hides the Dock on each display that shows a full-screen window, and
+    /// shows it again when that display leaves full screen. Checked every
+    /// second and on every Space change.
+    private func checkFullScreen() {
+        guard !docks.isEmpty else { return }
+        let windows = Self.onScreenWindows()
+        for (id, dock) in docks {
+            guard let screen = NSScreen.screens.first(where: { Self.displayId($0) == id }) else { continue }
+            let display = ScreenCoordinates.toAX(screen.frame)
+            let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
+            dock.setFullScreen(FullScreenDetector.isFullScreen(display: display, menuBarHeight: menuBar, windows: windows))
+        }
+    }
+
+    /// Normal windows on the visible Spaces, with `AXFullScreen` read for
+    /// each process that has one. Window bounds need no permission.
+    static func onScreenWindows() -> [ScreenWindow] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [] }
+        let trusted = AXIsProcessTrusted()
+        let own = getpid()
+        var axFrames: [pid_t: [(CGRect, Bool)]] = [:]
+        var result: [ScreenWindow] = []
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != own,
+                  let b = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
+            var full: Bool?
+            if trusted {
+                if axFrames[pid] == nil {
+                    let app = AXUIElementCreateApplication(pid)
+                    AXUIElementSetMessagingTimeout(app, 0.3)
+                    let windows: [AXUIElement] = AX.value(app, kAXWindowsAttribute) ?? []
+                    axFrames[pid] = windows.compactMap { w in
+                        guard let f = AX.frame(w) else { return nil }
+                        return (f, (AX.value(w, "AXFullScreen") as Bool?) ?? false)
+                    }
+                }
+                full = axFrames[pid]?.contains { f, fs in fs && OverlapTracker.same(f, bounds) } ?? false
+            }
+            result.append(ScreenWindow(pid: pid, layer: layer, bounds: bounds, axFullScreen: full))
+        }
+        return result
+    }
+
+    static func displayId(_ screen: NSScreen) -> UInt32? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    // MARK: row elements
+
+    private func elements(for dock: DisplayDock) -> [DockRowElement] {
+        let ws = workspace
+        var groups: [[DockRowElement]] = [[], [], []]
+        for app in content.apps {
+            if let widget = app.widget, let tile = dock.appTile(for: app, widget: widget, workspaceId: ws.id) {
+                groups[0].append(DockRowElement(id: app.id, kind: .view(tile), width: tile.frame.width))
+                continue
+            }
+            let view = dock.itemView(id: app.id, icon: { icon(for: app) }, appearance: appearance(for: app))
+            view.onClick = { [weak self] in self?.click(app.id) }
+            view.onRightClick = { [weak self, weak view] event in
+                guard let view else { return }
+                self?.showAppMenu(app.id, event: event, view: view)
+            }
+            groups[0].append(DockRowElement(id: app.id, kind: .view(view), width: DockMetrics.itemSize))
+        }
+        for folder in content.folders {
+            let path = (folder.path as NSString).expandingTildeInPath
+            let view = dock.itemView(id: folder.id, icon: { NSWorkspace.shared.icon(forFile: path) },
+                                     appearance: DockItemAppearance(label: folder.label, help: folder.path, isRunning: false, badge: nil))
+            view.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) }
+            view.onRightClick = { [weak self, weak view] event in
+                guard let view else { return }
+                self?.showFolderMenu(folder, event: event, view: view)
+            }
+            groups[1].append(DockRowElement(id: folder.id, kind: .view(view), width: DockMetrics.itemSize))
+        }
+        for link in content.links {
+            let view = dock.itemView(id: link.id, icon: { Self.linkIcon }, appearance:
+                DockItemAppearance(label: link.label, help: link.url, isRunning: false, badge: nil))
+            view.onClick = { if let url = URL(string: link.url) { NSWorkspace.shared.open(url) } }
+            view.onRightClick = { [weak self, weak view] event in
+                guard let view else { return }
+                self?.showLinkMenu(link, event: event, view: view)
+            }
+            groups[1].append(DockRowElement(id: link.id, kind: .view(view), width: DockMetrics.itemSize))
+        }
+        for widget in content.widgets {
+            let tile = dock.widgetTile(widget, workspaceId: ws.id)
+            groups[2].append(DockRowElement(id: "widget:" + widget, kind: .view(tile), width: tile.frame.width))
+        }
+        var result: [DockRowElement] = []
+        for (i, group) in groups.enumerated() where !group.isEmpty {
+            if !result.isEmpty { result.append(DockRowElement(id: "separator:\(i)", kind: .separator, width: 1)) }
+            result += group
+        }
+        return result
+    }
+
+    private func appearance(for app: DockAppEntry) -> DockItemAppearance {
+        var help = app.label
+        if case .instance(let rule) = app.kind { help = "\(rule.label) (\(SystemCatalog.appName(rule.bundleId)) instance)" }
+        if launching.contains(app.id) { help += " — starting" }
+        return DockItemAppearance(label: app.label, help: help, isRunning: app.isRunning, badge: badges[app.id])
+    }
+
+    private func icon(for app: DockAppEntry) -> NSImage? {
+        let key = app.iconPath ?? app.bundlePath ?? app.bundleId ?? app.id
+        if let cached = icons[key] { return cached }
+        var image: NSImage?
+        if let path = app.iconPath {
+            image = NSImage(contentsOfFile: (path as NSString).expandingTildeInPath)
+        }
+        if image == nil, let path = app.bundlePath ?? app.bundleId.flatMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)?.path }) {
+            image = NSWorkspace.shared.icon(forFile: path)
+        }
+        if let image { icons[key] = image }
+        return image
+    }
+
+    private static let linkIcon: NSImage? = {
+        let config = NSImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+            .applying(.init(paletteColors: [DockStyle.ink]))
+        return NSImage(systemSymbolName: "link", accessibilityDescription: "Link")?.withSymbolConfiguration(config)
+    }()
+
+    // MARK: badges
+
+    private func readBadges() {
+        reader.read { [weak self] snapshot in
+            guard let self else { return }
+            self.macDockSnapshot = snapshot
+            let old = self.badges
+            self.recomputeBadges()
+            if old != self.badges { self.updateAppearances() }
+        }
+    }
+
+    private func recomputeBadges() {
+        guard let snapshot = macDockSnapshot else { badges = [:]; return }
+        badges = MacDockItemMatcher.badges(items: snapshot.items, processes: processes, content: content)
+    }
+
+    private func updateAppearances() {
+        for app in content.apps {
+            for dock in docks.values { dock.updateItem(app.id, appearance(for: app)) }
+        }
+    }
+
+    // MARK: clicks
+
+    private func entry(_ id: String) -> DockAppEntry? { content.apps.first { $0.id == id } }
+
+    private func click(_ id: String) {
+        guard let app = entry(id) else { return }
+        if app.isRunning {
+            activate(app)
+        } else {
+            start(app)
+        }
+    }
+
+    /// Brings the app forward. An app with one process gets the macOS Dock's
+    /// behavior (LaunchServices sends it a reopen event, so an app without
+    /// windows opens one). With several processes of one app, the entry's own
+    /// process is activated directly.
+    func activate(_ app: DockAppEntry) {
+        guard let pid = app.pids.first, let running = NSRunningApplication(processIdentifier: pid) else { return }
+        let sameBundle = processes.filter { $0.bundlePath == running.bundleURL?.standardizedFileURL.path }
+        if sameBundle.count == 1, let url = running.bundleURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, error in
+                if let error { freedeskLog("dock: activate \(app.label): \(error.localizedDescription)") }
+            }
+        } else {
+            Self.bringForward(pid)
+        }
+    }
+
+    /// Activates one process. macOS 14 and later may refuse activation from
+    /// an app that is not active; setting the process's `AXFrontmost` through
+    /// Accessibility works in that case.
+    static func bringForward(_ pid: pid_t) {
+        guard let running = NSRunningApplication(processIdentifier: pid) else { return }
+        running.activate(options: [.activateAllWindows])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid, AXIsProcessTrusted() else { return }
+            let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            if let windows: [AXUIElement] = AX.value(element, kAXWindowsAttribute), let first = windows.first {
+                AXUIElementPerformAction(first, kAXRaiseAction as CFString)
+            }
+        }
+    }
+
+    private func start(_ app: DockAppEntry) {
+        launching.insert(app.id)
+        updateAppearances()
+        if case .instance(let rule) = app.kind, !rule.startCommand.isEmpty {
+            freedeskLog("dock: starting \(rule.label) with its start command")
+            DetachedProcess.spawn(rule.startCommand) { status in
+                if status != 0 { freedeskLog("dock: the start command of \(rule.label) exited with status \(status)") }
+            }
+            return
+        }
+        guard let bundleId = app.bundleId,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+            freedeskLog("dock: \(app.label) is not installed")
+            launching.remove(app.id)
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [weak self] _, error in
+            guard let error else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    freedeskLog("dock: cannot start \(app.label): \(error.localizedDescription)")
+                    self?.launching.remove(app.id)
+                }
+            }
+        }
+    }
+
+    // MARK: menus
+
+    private func showAppMenu(_ id: String, event: NSEvent, view: NSView) {
+        guard let app = entry(id) else { return }
+        let option = NSEvent.modifierFlags.contains(.option)
+        let items = DockMenuModel.items(for: app, workspaceName: workspace.name, option: option)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            switch item {
+            case .separator:
+                menu.addItem(.separator())
+            default:
+                menu.addItem(menuItem(item, app: app))
+                // Option held while the menu is open turns Quit into Force Quit.
+                if item == .quit {
+                    let alternate = menuItem(.forceQuit, app: app)
+                    alternate.isAlternate = true
+                    alternate.keyEquivalentModifierMask = .option
+                    menu.addItem(alternate)
+                }
+            }
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    private func menuItem(_ item: DockMenuItem, app: DockAppEntry) -> NSMenuItem {
+        let menuItem = ClosureMenuItem(title: item.title) { [weak self] in self?.perform(item, app: app) }
+        if case .keepInDock(_, let pinned) = item { menuItem.state = pinned ? .on : .off }
+        return menuItem
+    }
+
+    private func perform(_ item: DockMenuItem, app: DockAppEntry) {
+        switch item {
+        case .newWindow: newWindow(app)
+        case .open: start(app)
+        case .showInFinder:
+            let path = app.bundlePath ?? app.bundleId.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)?.path }
+            if let path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+        case .keepInDock(_, let pinned):
+            let wsId = workspace.id
+            edit { DockConfigEdits.setPinned(!pinned, entry: app, workspaceId: wsId, in: $0) }
+        case .alwaysHide:
+            if let bundleId = app.bundleId { edit { DockConfigEdits.alwaysHide(bundleId: bundleId, in: $0) } }
+        case .quit:
+            for pid in app.pids { NSRunningApplication(processIdentifier: pid)?.terminate() }
+        case .forceQuit:
+            for pid in app.pids { NSRunningApplication(processIdentifier: pid)?.forceTerminate() }
+        case .relaunch:
+            relaunch(app)
+        case .separator:
+            break
+        }
+    }
+
+    /// Writes a change to config.json. `change` gets the configuration in
+    /// use; AppConfig merges with or refuses a newer file on disk and logs
+    /// the result.
+    private func edit(_ change: (FreeDeskConfig) -> FreeDeskConfig) {
+        let base = config
+        appConfig.save(change(base), base: base)
+    }
+
+    private func relaunch(_ app: DockAppEntry) {
+        guard let pid = app.pids.first, let running = NSRunningApplication(processIdentifier: pid),
+              let url = running.bundleURL else { return }
+        running.terminate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if !running.isTerminated { running.forceTerminate() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            }
+        }
+    }
+
+    /// New Window: opens the app's own Dock menu on its macOS Dock item
+    /// (`AXShowMenu`) and presses its "New Window" item. When the app has no
+    /// such item, FreeDesk brings the app forward and sends ⌘N.
+    private func newWindow(_ app: DockAppEntry) {
+        guard let pid = app.pids.first else { start(app); return }
+        if AXIsProcessTrusted(), let snapshot = MacDockReader.readNow(),
+           let index = MacDockItemMatcher.itemIndex(for: pid, items: snapshot.items, processes: processes) {
+            let item = snapshot.elements[index]
+            if AXUIElementPerformAction(item, kAXShowMenuAction as CFString) == .success {
+                if let menu = Self.waitForMenu(of: item),
+                   let entries: [AXUIElement] = AX.value(menu, kAXChildrenAttribute),
+                   let newWindow = entries.first(where: { (AX.string($0, kAXTitleAttribute) ?? "").hasPrefix("New Window") }) {
+                    AXUIElementPerformAction(newWindow, kAXPressAction as CFString)
+                    return
+                }
+                // No New Window item: close the menu and use ⌘N.
+                if let menu = Self.waitForMenu(of: item, timeout: 0) {
+                    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+                }
+            }
+        }
+        Self.bringForward(pid)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { Self.sendCommandN(to: pid) }
+    }
+
+    private static func waitForMenu(of item: AXUIElement, timeout: TimeInterval = 0.6) -> AXUIElement? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if let children: [AXUIElement] = AX.value(item, kAXChildrenAttribute),
+               let menu = children.first(where: { AX.string($0, kAXRoleAttribute) == kAXMenuRole }) {
+                return menu
+            }
+            usleep(30_000)
+        } while Date() < end
+        return nil
+    }
+
+    private static func sendCommandN(to pid: pid_t) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let n: CGKeyCode = 45
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: n, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: n, keyDown: false) else { return }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        up.postToPid(pid)
+    }
+
+    private func showFolderMenu(_ folder: DockFolderEntry, event: NSEvent, view: NSView) {
+        let path = (folder.path as NSString).expandingTildeInPath
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Open") { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) })
+        menu.addItem(ClosureMenuItem(title: "Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        })
+        menu.addItem(.separator())
+        let wsId = workspace.id
+        menu.addItem(ClosureMenuItem(title: "Remove from Dock (\(workspace.name))") { [weak self] in
+            self?.edit { DockConfigEdits.removeFolder(path: folder.path, workspaceId: wsId, in: $0) }
+        })
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    private func showLinkMenu(_ link: DockLinkEntry, event: NSEvent, view: NSView) {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Open") { if let url = URL(string: link.url) { NSWorkspace.shared.open(url) } })
+        menu.addItem(ClosureMenuItem(title: "Copy Link") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link.url, forType: .string)
+        })
+        menu.addItem(.separator())
+        let wsId = workspace.id
+        menu.addItem(ClosureMenuItem(title: "Remove from Dock (\(workspace.name))") { [weak self] in
+            self?.edit { DockConfigEdits.removeLink(url: link.url, workspaceId: wsId, in: $0) }
+        })
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    func showBackgroundMenu(event: NSEvent, view: NSView) {
+        let menu = NSMenu()
+        for item in DockRuntime.shared.menuItems() { menu.addItem(item) }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    // MARK: app tiles
+
+    fileprivate func appTileState(_ app: DockAppEntry) -> DockAppTileState {
+        let id = app.id
+        return DockAppTileState(bundleId: app.bundleId ?? "", isRunning: app.isRunning,
+                                activate: { [weak self] in self?.click(id) },
+                                showMenu: { [weak self] event, view in self?.showAppMenu(id, event: event, view: view) })
+    }
+
+    var dockFrames: [CGRect] { docks.values.map(\.frame) }
+}
+
+/// The Dock window, its bar and the views of one display.
+@MainActor
+final class DisplayDock {
+    let displayId: UInt32
+    private weak var controller: DockController?
+    private let window = DockWindow()
+    private let bar = DockBarView()
+    private var edge: DockEdgeTrigger?
+    private var items: [String: DockItemView] = [:]
+    private var tiles: [String: NSView] = [:]
+    private var autoHide = false
+    private var hideWork: DispatchWorkItem?
+    private var screenFrame: CGRect = .zero
+    /// The display shows a full-screen window: the Dock is out of the way.
+    private var fullScreen = false
+
+    init(displayId: UInt32, controller: DockController) {
+        self.displayId = displayId
+        self.controller = controller
+        window.contentView = bar
+        bar.onBackgroundRightClick = { [weak self] event in
+            guard let self else { return }
+            self.controller?.showBackgroundMenu(event: event, view: self.bar)
+        }
+        bar.onPointerExit = { [weak self] in self?.pointerLeft() }
+        bar.onPointerEnter = { [weak self] in self?.hideWork?.cancel() }
+    }
+
+    var frame: CGRect { window.frame }
+
+    func update(screen: NSScreen, elements: [DockRowElement], autoHide: Bool) {
+        bar.setElements(elements)
+        let frame = DockLayout.windowFrame(contentWidth: bar.contentWidth, screen: screen.frame)
+        screenFrame = screen.frame
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        bar.needsLayout = true
+        setAutoHide(autoHide)
+        if !fullScreen && (!autoHide || window.alphaValue > 0) { window.orderFrontRegardless() }
+    }
+
+    func setFullScreen(_ on: Bool) {
+        guard on != fullScreen else { return }
+        fullScreen = on
+        if on {
+            window.orderOut(nil)
+            edge?.orderOut(nil)
+        } else {
+            edge?.orderFrontRegardless()
+            if !autoHide || window.alphaValue > 0 { window.orderFrontRegardless() }
+        }
+    }
+
+    func close() {
+        window.orderOut(nil)
+        edge?.orderOut(nil)
+    }
+
+    func itemView(id: String, icon: () -> NSImage?, appearance: DockItemAppearance) -> DockItemView {
+        if let view = items[id] {
+            if view.itemAppearance != appearance { view.apply(appearance) }
+            return view
+        }
+        let view = DockItemView(id: id, icon: icon(), appearance: appearance)
+        items[id] = view
+        return view
+    }
+
+    func updateItem(_ id: String, _ appearance: DockItemAppearance) {
+        guard let view = items[id], view.itemAppearance != appearance else { return }
+        view.apply(appearance)
+    }
+
+    func widgetTile(_ widget: String, workspaceId: String) -> NSView {
+        let key = "widget:" + widget
+        if let tile = tiles[key] { return tile }
+        let context = DockTileContext(widgetId: widget, workspaceId: workspaceId, displayId: displayId)
+        let tile = DockWidgetSlots.provider?.dockTile(for: widget, context: context)
+            ?? DockPlaceholderTile(widgetId: widget, width: DockWidgetSlots.placeholderWidth(widget))
+        tiles[key] = tile
+        return tile
+    }
+
+    func appTile(for app: DockAppEntry, widget: String, workspaceId: String) -> NSView? {
+        let key = "app:" + app.id + ":" + widget
+        if let tile = tiles[key] { return tile }
+        guard let provider = DockWidgetSlots.provider, let controller else { return nil }
+        let context = DockTileContext(widgetId: widget, workspaceId: workspaceId, displayId: displayId)
+        guard let tile = provider.dockAppTile(for: widget, app: controller.appTileState(app), context: context) else { return nil }
+        tiles[key] = tile
+        return tile
+    }
+
+    /// Forget the provider's tiles so they are asked for again.
+    func dropTiles() { tiles = [:] }
+
+    // MARK: auto-hide
+
+    private func setAutoHide(_ on: Bool) {
+        guard on != autoHide || (on && edge == nil) else {
+            if on { positionEdge() }
+            return
+        }
+        autoHide = on
+        if on {
+            let trigger = edge ?? DockEdgeTrigger()
+            trigger.onEnter = { [weak self] in self?.showForPointer() }
+            edge = trigger
+            positionEdge()
+            trigger.orderFrontRegardless()
+            hide()
+        } else {
+            edge?.orderOut(nil)
+            edge = nil
+            window.alphaValue = 1
+            window.ignoresMouseEvents = false
+            window.orderFrontRegardless()
+        }
+    }
+
+    private func positionEdge() {
+        edge?.setFrame(CGRect(x: screenFrame.minX, y: screenFrame.minY, width: screenFrame.width, height: 2), display: false)
+    }
+
+    private func showForPointer() {
+        hideWork?.cancel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, self.autoHide, !self.fullScreen else { return }
+            let p = NSEvent.mouseLocation
+            guard p.y <= self.screenFrame.minY + DockMetrics.height + DockMetrics.bottomMargin,
+                  p.x >= self.screenFrame.minX, p.x <= self.screenFrame.maxX else { return }
+            self.window.ignoresMouseEvents = false
+            self.window.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.15
+                self.window.animator().alphaValue = 1
+            }
+        }
+    }
+
+    private func pointerLeft() {
+        guard autoHide else { return }
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hide() }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    private func hide() {
+        guard autoHide else { return }
+        if window.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { return }
+        window.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            window.animator().alphaValue = 0
+        }
+    }
+}
+
+/// A menu item that runs a closure.
+final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError("not used") }
+    @objc private func run() { handler() }
+}

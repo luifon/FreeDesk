@@ -194,6 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appConfig = AppConfig()
         appConfig.start()
         settings = SettingsWindowController(app: appConfig)
+        // The Dock (P3): its windows, the macOS Dock hiding and restore.
+        DockRuntime.shared.start(appConfig: appConfig) { [weak self] tab in self?.settings.show(tab: tab) }
         notchPages = appConfig.active.notch.pages
         calendarInUse = appConfig.active.usesCalendar
         configSubscription = appConfig.$config
@@ -235,6 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let file = NSMenuItem(title: "Open config.json", action: #selector(openConfigFile), keyEquivalent: "")
         file.target = self
         menu.addItem(file)
+        menu.addItem(.separator())
+        MainActor.assumeIsolated { menu.addItem(DockRuntime.shared.turnOffMenuItem()) }
         NSMenu.popUpContextMenu(menu, with: event, for: container)
     }
 

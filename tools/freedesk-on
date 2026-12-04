@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# freedesk-on: turn FreeDesk on again after freedesk-off.
+#
+#   1. Run the operator's hook ~/Library/Application Support/FreeDesk/hooks/before-on
+#      if it exists and is executable (for example: stop a fallback notch app).
+#   2. Enable the launchd job dev.freedesk.app and start it. FreeDesk hides
+#      the macOS Dock again when it starts.
+#
+# Installed to ~/.local/bin by tools/install-commands.sh. The launchd plist
+# must exist (tools/install-launchd.sh writes it).
+set -uo pipefail
+
+LABEL="dev.freedesk.app"
+DOMAIN="gui/$(id -u)"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SUPPORT="$HOME/Library/Application Support/FreeDesk"
+LOG_DIR="$HOME/Library/Logs/FreeDesk"
+mkdir -p "$LOG_DIR"
+exec > >(tee -a "$LOG_DIR/freedesk-onoff.log") 2>&1
+echo "== freedesk-on $(date '+%Y-%m-%d %H:%M:%S')"
+
+if [ ! -f "$PLIST" ]; then
+  echo "error: $PLIST does not exist. Install the job with tools/install-launchd.sh in the FreeDesk repo." >&2
+  exit 1
+fi
+
+HOOK="$SUPPORT/hooks/before-on"
+if [ -x "$HOOK" ]; then
+  echo "running $HOOK"
+  "$HOOK" || echo "warning: $HOOK exited with status $?"
+fi
+
+launchctl enable "$DOMAIN/$LABEL" && echo "enabled $LABEL"
+if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+  launchctl kickstart "$DOMAIN/$LABEL"
+else
+  launchctl bootstrap "$DOMAIN" "$PLIST" || { echo "error: launchctl bootstrap failed for $PLIST" >&2; exit 1; }
+fi
+
+for _ in $(seq 1 50); do
+  PID="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3 }')"
+  [ -n "$PID" ] && break
+  sleep 0.2
+done
+if [ -z "${PID:-}" ]; then
+  echo "error: FreeDesk did not start. See $LOG_DIR/freedesk.log" >&2
+  exit 1
+fi
+echo "FreeDesk is on (pid $PID). Turn it off with: freedesk-off"

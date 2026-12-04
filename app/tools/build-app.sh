@@ -46,6 +46,9 @@ if [ -z "$IDENTITY" ]; then
 fi
 
 "${FREEDESK_SWIFT:-swift}" build -c release --product FreeDesk
+# Restores the macOS Dock settings when FreeDesk exits without doing it; it
+# must be next to the FreeDesk executable.
+"${FREEDESK_SWIFT:-swift}" build -c release --product FreeDeskDockGuard
 
 APP="FreeDesk.app"
 STAGE="FreeDesk.staging.app"
@@ -55,6 +58,10 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 cp .build/release/FreeDesk "$STAGE/Contents/MacOS/FreeDesk"
+cp .build/release/FreeDeskDockGuard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
+# "Turn off FreeDesk…" runs the bundle's copy of freedesk-off.
+install -m 0755 ../tools/freedesk-off "$STAGE/Contents/Resources/freedesk-off"
+install -m 0755 ../tools/freedesk-on "$STAGE/Contents/Resources/freedesk-on"
 
 # Every usage string the later parts need is written now, so the bundle keeps
 # one shape: Calendars (meetings), Microphone (the dictation recorder runs as a
@@ -89,6 +96,8 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$STAGE/Contents/Info.plist" >/dev/null
 
+# The helper executable is signed on its own first, then the bundle.
+codesign --force --sign "$IDENTITY" --identifier dev.freedesk.dockguard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
 codesign --force --sign "$IDENTITY" "$STAGE"
 codesign --verify --strict "$STAGE"
 
