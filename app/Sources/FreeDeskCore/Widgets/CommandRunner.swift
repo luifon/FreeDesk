@@ -6,8 +6,11 @@ import Foundation
 /// - The program starts in its own process group (`POSIX_SPAWN_SETPGROUP`).
 ///   At the time limit the whole group gets SIGTERM, and SIGKILL one second
 ///   later, so children of the program (for example a transcriber started by
-///   a script) end with it. After a normal exit the group is left alone: a
-///   program may start a background process on purpose (a recorder).
+///   a script) end with it. The time-limit failure is reported only after
+///   no process of the group exists any more (at most `groupGrace` after
+///   SIGKILL; otherwise the failure says that some still run). After a
+///   normal exit the group is left alone: a program may start a background
+///   process on purpose (a recorder).
 /// - Standard output and standard error are read at the same time, each into
 ///   a buffer of at most `Options.captureLimit` bytes; reading continues past
 ///   the limit and drops the rest, so the program never waits on a full pipe.
@@ -40,16 +43,24 @@ public enum CommandRunner {
         public var overflow: Overflow
         /// Remove white space and line breaks at both ends of the output.
         public var trim: Bool
+        /// The program's working directory; `nil`: FreeDesk's own (`/` for
+        /// the launchd job).
+        public var workingDirectory: String?
 
-        public init(captureLimit: Int = CommandRunner.captureLimit, overflow: Overflow = .truncate, trim: Bool = true) {
+        public init(captureLimit: Int = CommandRunner.captureLimit, overflow: Overflow = .truncate, trim: Bool = true,
+                    workingDirectory: String? = nil) {
             self.captureLimit = captureLimit
             self.overflow = overflow
             self.trim = trim
+            self.workingDirectory = workingDirectory
         }
     }
 
     public static let captureLimit = 64 * 1024
     public static let pipeGrace: TimeInterval = 1
+    /// After the time limit: how long FreeDesk waits for every process of
+    /// the group to end after SIGKILL before it reports that some did not.
+    public static let groupGrace: TimeInterval = 3
 
     /// Calls `completion` once, on `queue`.
     public static func run(program: String, arguments: [String], environment: [String: String],
@@ -95,6 +106,9 @@ public enum CommandRunner {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1)
         posix_spawn_file_actions_adddup2(&actions, errPipe[1], 2)
+        if let dir = options.workingDirectory {
+            posix_spawn_file_actions_addchdir_np(&actions, dir)
+        }
 
         let argv = [program] + arguments
         var cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
@@ -134,6 +148,9 @@ public enum CommandRunner {
             // Children that ignored SIGTERM end with the group.
             kill(-pid, SIGKILL)
         }
+        // The timeout is reported only when no process of the group runs
+        // any more, so nothing it started keeps writing after the result.
+        let groupGone = timedOut ? waitForGroupEnd(pid, within: groupGrace) : true
         // The program has exited; a child that keeps a pipe open must not
         // hold the result or the reader threads.
         stdout.finish(within: pipeGrace)
@@ -141,7 +158,8 @@ public enum CommandRunner {
 
         if timedOut {
             let limit = timeout.rounded() == timeout ? String(Int(timeout)) : String(format: "%.1f", timeout)
-            return .failure("stopped after \(limit) s")
+            return .failure(groupGone ? "stopped after \(limit) s"
+                            : "stopped after \(limit) s; processes of group \(pid) still run")
         }
         let status = statusBox.value
         let signal = status & 0x7f
@@ -158,6 +176,20 @@ public enum CommandRunner {
         }
         let text = stdout.text
         return .success(output: options.trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text)
+    }
+
+    /// Waits until no process of process group `group` exists (sending
+    /// SIGKILL again on each step, for a process that was starting), at most
+    /// `seconds`. True when the group is gone. A process that left the group
+    /// with `setsid` is not in it and is not stopped.
+    static func waitForGroupEnd(_ group: pid_t, within seconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while true {
+            if kill(-group, 0) != 0 && errno == ESRCH { return true }
+            if Date() >= deadline { return false }
+            kill(-group, SIGKILL)
+            usleep(20_000)
+        }
     }
 
     /// The longest prefix of `bytes` of at most `limit` bytes that does not
