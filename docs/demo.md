@@ -36,6 +36,9 @@ instead. The log is `~/Library/Logs/FreeDesk/freedesk-demo.log`.
   Notes, Calendar, Terminal, System Settings, Music, Photos, Maps), every
   built-in widget, and no command of the user. The normal `config.json`,
   `windows.json`, notes and widget files are not read and not changed.
+- The Dock shows synthetic badges in place of the macOS Dock's badges
+  (`DemoMode.badges`: Notes 3, Calendar 1, TextEdit 12), so a recording
+  shows badges and an app group's total.
 - The Dock shows only the apps that the demo configuration names. Other
   running apps have no Dock icon, and workspaces do not record, minimize or
   restore their windows.

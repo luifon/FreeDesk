@@ -161,7 +161,7 @@ private struct InstanceCard: View {
                     model.draft.dock.instances.remove(at: index)
                     // Workspaces that listed the instance would no longer be valid.
                     for w in model.draft.workspaces.indices {
-                        model.draft.workspaces[w].apps.removeAll { $0 == Workspace.instancePrefix + id }
+                        model.draft.workspaces[w].removeApp(.instance(id))
                     }
                 }
             }

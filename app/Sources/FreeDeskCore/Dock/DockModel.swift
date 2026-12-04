@@ -25,7 +25,7 @@ public struct DockAppEntry: Equatable, Sendable, Identifiable {
     public var iconPath: String?
     /// Processes that belong to this entry, in start order.
     public var pids: [Int32]
-    /// Listed in the current workspace's `apps`.
+    /// Kept in the current workspace's `items` (in the list or in a group).
     public var isPinned: Bool
     /// The widget whose tile replaces the icon (`dock.appWidgets`).
     public var widget: String?
@@ -38,7 +38,7 @@ public struct DockAppEntry: Equatable, Sendable, Identifiable {
 }
 
 public struct DockFolderEntry: Equatable, Sendable, Identifiable {
-    /// Position in the workspace's `folders`; keeps two entries with the
+    /// Position in the workspace's `items`; keeps two entries with the
     /// same path apart.
     public var index: Int
     public var id: String { "folder:\(index):" + path }
@@ -48,28 +48,99 @@ public struct DockFolderEntry: Equatable, Sendable, Identifiable {
 }
 
 public struct DockLinkEntry: Equatable, Sendable, Identifiable {
-    /// Position in the workspace's `links`.
+    /// Position in the workspace's `items`.
     public var index: Int
     public var id: String { "link:\(index):" + url }
     public var url: String
     public var label: String
 }
 
-/// The content of one Dock, in display order: apps, then folders and links,
-/// then widget tiles. The view draws a separator between non-empty groups.
-public struct DockContent: Equatable, Sendable {
-    public var apps: [DockAppEntry]
-    public var folders: [DockFolderEntry]
-    public var links: [DockLinkEntry]
-    /// Widget ids from the workspace's `widgets`, in order.
-    public var widgets: [String]
+/// An app group in the Dock: one tile, and a panel with its apps.
+public struct DockGroupEntry: Equatable, Sendable, Identifiable {
+    /// `group:<group id>`.
+    public var id: String { DockModel.groupKey(group.id) }
+    /// The group as configured, hidden apps included.
+    public var group: AppGroup
+    /// The group's apps that the Dock shows, in group order.
+    public var members: [DockAppEntry]
 
-    public init(apps: [DockAppEntry] = [], folders: [DockFolderEntry] = [], links: [DockLinkEntry] = [],
-                widgets: [String] = []) {
-        self.apps = apps
-        self.folders = folders
-        self.links = links
-        self.widgets = widgets
+    public init(group: AppGroup, members: [DockAppEntry]) {
+        self.group = group
+        self.members = members
+    }
+
+    /// The tile shows the running dot when any app of the group runs.
+    public var isRunning: Bool { members.contains(where: \.isRunning) }
+    /// The apps whose icons the tile shows (2 × 2).
+    public var tileMembers: [DockAppEntry] { Array(members.prefix(4)) }
+}
+
+/// One element of the Dock row.
+public enum DockRowItem: Equatable, Sendable, Identifiable {
+    case app(DockAppEntry)
+    case group(DockGroupEntry)
+    case widget(String)
+    case folder(DockFolderEntry)
+    case link(DockLinkEntry)
+
+    public var id: String {
+        switch self {
+        case .app(let a): return a.id
+        case .group(let g): return g.id
+        case .widget(let w): return DockModel.widgetKey(w)
+        case .folder(let f): return f.id
+        case .link(let l): return l.id
+        }
+    }
+
+    public var app: DockAppEntry? { if case .app(let a) = self { a } else { nil } }
+    public var groupEntry: DockGroupEntry? { if case .group(let g) = self { g } else { nil } }
+}
+
+/// The content of one Dock: the row in display order.
+public struct DockContent: Equatable, Sendable {
+    public var items: [DockRowItem]
+
+    public init(items: [DockRowItem] = []) {
+        self.items = items
+    }
+
+    /// Every app entry: the row's apps and the shown apps of each group, in
+    /// row order.
+    public var apps: [DockAppEntry] {
+        items.flatMap { item -> [DockAppEntry] in
+            switch item {
+            case .app(let a): return [a]
+            case .group(let g): return g.members
+            default: return []
+            }
+        }
+    }
+
+    /// The row's apps without the grouped ones.
+    public var rowApps: [DockAppEntry] { items.compactMap(\.app) }
+    public var groups: [DockGroupEntry] { items.compactMap(\.groupEntry) }
+    public var widgets: [String] { items.compactMap { if case .widget(let w) = $0 { w } else { nil } } }
+    public var folders: [DockFolderEntry] { items.compactMap { if case .folder(let f) = $0 { f } else { nil } } }
+    public var links: [DockLinkEntry] { items.compactMap { if case .link(let l) = $0 { l } else { nil } } }
+
+    /// The group that shows the app entry, if any.
+    public func group(containing entryId: String) -> DockGroupEntry? {
+        groups.first { $0.members.contains { $0.id == entryId } }
+    }
+
+    /// Removes app entries from the row and from the groups; a group with
+    /// no shown app leaves the row.
+    public mutating func removeApps(_ ids: Set<String>) {
+        items = items.compactMap { item in
+            switch item {
+            case .app(let a): return ids.contains(a.id) ? nil : item
+            case .group(var g):
+                g.members.removeAll { ids.contains($0.id) }
+                return g.members.isEmpty ? nil : .group(g)
+            default: return item
+            }
+        }
     }
 
     /// The entry key of every process that has an icon, by process id.
@@ -83,10 +154,14 @@ public struct DockContent: Equatable, Sendable {
 /// Builds the Dock's content from the configuration and the running apps.
 ///
 /// Rules:
-/// - Pinned apps (the workspace's `apps`) come first, in configuration order,
-///   running or not.
-/// - Running apps that are not pinned follow, in start order. An app that
-///   quits leaves the Dock unless it is pinned.
+/// - The workspace's `items` are shown in their order: apps (running or
+///   not), app groups, widget tiles, folders and links.
+/// - An app in a group is shown only in its group, also while it runs. A
+///   group whose apps are all hidden is not shown.
+/// - Running apps that are not kept in the workspace follow the last app or
+///   group of the list (at the start when it has none), in start order. An
+///   app that quits leaves the Dock unless the workspace keeps it.
+/// - An app listed twice is shown at its first place only.
 /// - A process that an instance rule matches belongs to that instance's
 ///   entry, never to the app's plain entry. An instance that is not pinned
 ///   appears while it runs, like any other app.
@@ -158,18 +233,19 @@ public enum DockModel {
             }
         }
 
-        var apps: [DockAppEntry] = []
         var seen = Set<String>()
-        for item in workspace.apps {
+        /// The Dock entry of a kept app, or `nil` when the Dock does not
+        /// show it (an instance without a rule, a hidden app, a repeat).
+        func keptEntry(_ ref: AppRef) -> DockAppEntry? {
             let key: String
             let kind: DockAppKind
-            if item.hasPrefix(Workspace.instancePrefix) {
-                let id = String(item.dropFirst(Workspace.instancePrefix.count))
-                guard let rule = rulesById[id] else { continue }
+            switch ref {
+            case .instance(let id):
+                guard let rule = rulesById[id] else { return nil }
                 key = instanceKey(id)
                 kind = .instance(rule)
-            } else {
-                // A pinned entry matches the running app's key whatever the
+            case .bundle(let item):
+                // A kept entry matches the running app's key whatever the
                 // case of the bundle id in the configuration.
                 let running = groups.first { k, g in
                     if case .app(let b) = g.kind { return b.caseInsensitiveCompare(item) == .orderedSame && k.hasPrefix("app:") }
@@ -183,27 +259,48 @@ public enum DockModel {
                     kind = .app(bundleId: item)
                 }
                 let name = groups[key]?.processes.first?.name ?? appName(item)
-                if HideRuleMatcher.hides(bundleId: item, name: name, rules: settings.hideApps) {
-                    continue
-                }
+                if HideRuleMatcher.hides(bundleId: item, name: name, rules: settings.hideApps) { return nil }
             }
-            guard seen.insert(key).inserted else { continue }
-            apps.append(entry(key: key, kind: kind, pinned: true))
-        }
-        for key in order where !seen.contains(key) {
-            seen.insert(key)
-            apps.append(entry(key: key, kind: groups[key]!.kind, pinned: false))
+            guard seen.insert(key).inserted else { return nil }
+            return entry(key: key, kind: kind, pinned: true)
         }
 
-        return DockContent(
-            apps: apps,
-            folders: workspace.folders.enumerated().map { DockFolderEntry(index: $0.offset, path: $0.element.path, label: $0.element.label) },
-            links: workspace.links.enumerated().map { DockLinkEntry(index: $0.offset, url: $0.element.url, label: $0.element.label) },
-            widgets: workspace.widgets.filter { !disabledWidgets.contains($0) })
+        var items: [DockRowItem] = []
+        /// Where the running apps that are not kept go: after the last app
+        /// or group of the list.
+        var runningInsert = 0
+        for (index, item) in workspace.items.enumerated() {
+            switch item {
+            case .app(let ref):
+                guard let e = keptEntry(ref) else { continue }
+                items.append(.app(e))
+                runningInsert = items.count
+            case .group(let g):
+                let members = g.apps.compactMap(keptEntry)
+                guard !members.isEmpty else { continue }
+                items.append(.group(DockGroupEntry(group: g, members: members)))
+                runningInsert = items.count
+            case .widget(let id):
+                if !disabledWidgets.contains(id) { items.append(.widget(id)) }
+            case .folder(let f):
+                items.append(.folder(DockFolderEntry(index: index, path: f.path, label: f.label)))
+            case .link(let l):
+                items.append(.link(DockLinkEntry(index: index, url: l.url, label: l.label)))
+            }
+        }
+        var running: [DockRowItem] = []
+        for key in order where !seen.contains(key) {
+            seen.insert(key)
+            running.append(.app(entry(key: key, kind: groups[key]!.kind, pinned: false)))
+        }
+        items.insert(contentsOf: running, at: runningInsert)
+        return DockContent(items: items)
     }
 
     public static func appKey(_ bundleId: String) -> String { "app:" + bundleId }
     public static func instanceKey(_ id: String) -> String { "instance:" + id }
+    public static func groupKey(_ id: String) -> String { "group:" + id }
+    public static func widgetKey(_ id: String) -> String { "widget:" + id }
 }
 
 /// Decides whether a process belongs to an instance rule.

@@ -10,7 +10,10 @@ public struct FreeDeskConfig: Equatable, Sendable {
     /// The schema version this FreeDesk reads and writes.
     /// Version 2 (FreeDesk P2): the notch pages news, weather and finance are
     /// file-fed widgets listed in `widgets.custom`.
-    public static let currentSchemaVersion = 2
+    /// Version 3: each workspace has one ordered `items` list (apps,
+    /// instances, app groups, widgets, folders, links) in place of `apps`,
+    /// `widgets`, `folders` and `links`.
+    public static let currentSchemaVersion = 3
 
     public var schemaVersion: Int
     public var workspaces: [Workspace]
@@ -71,24 +74,25 @@ public struct Workspace: Equatable, Sendable, Identifiable {
     public var name: String
     /// Hotkey that switches to this workspace, for example `cmd+opt+1`.
     public var shortcut: String
-    /// Pinned Dock apps in order: a bundle id, or `instance:<id>` for an
-    /// instance rule in `dock.instances`.
-    public var apps: [String]
-    /// Widget tiles in the Dock, in order: built-in widget ids
-    /// (`BuiltInWidget`) or ids of `widgets.custom` entries.
-    public var widgets: [String]
-    public var folders: [FolderEntry]
-    public var links: [LinkEntry]
+    /// The Dock's items in order: apps, instances, app groups, widget
+    /// tiles, folders and links (`DockItem`).
+    public var items: [DockItem]
 
-    public init(id: String, name: String, shortcut: String, apps: [String] = [], widgets: [String] = [],
-                folders: [FolderEntry] = [], links: [LinkEntry] = []) {
+    public init(id: String, name: String, shortcut: String, items: [DockItem]) {
         self.id = id
         self.name = name
         self.shortcut = shortcut
-        self.apps = apps
-        self.widgets = widgets
-        self.folders = folders
-        self.links = links
+        self.items = items
+    }
+
+    /// A workspace whose list holds the apps (a bundle id or
+    /// `instance:<id>`), then the folders, the links and the widget tiles:
+    /// the order in which schema version 2 showed them.
+    public init(id: String, name: String, shortcut: String, apps: [String] = [], widgets: [String] = [],
+                folders: [FolderEntry] = [], links: [LinkEntry] = []) {
+        self.init(id: id, name: name, shortcut: shortcut,
+                  items: apps.map { .app(AppRef(value: $0)) } + folders.map { .folder($0) }
+                      + links.map { .link($0) } + widgets.map { .widget($0) })
     }
 
     /// The prefix of an app entry that names an instance rule.

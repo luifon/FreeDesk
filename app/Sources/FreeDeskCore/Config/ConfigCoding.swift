@@ -99,21 +99,8 @@ extension Workspace {
     static func read(_ v: JSONValue, path: JSONPath, sink: IssueSink) -> Workspace? {
         guard let r = ObjectReader.make(v, path: path, sink: sink) else { return nil }
         var w = Workspace(id: r.string("id"), name: r.string("name"), shortcut: r.string("shortcut", default: ""))
-        w.apps = r.stringList("apps", default: [])
-        w.widgets = r.stringList("widgets", default: [])
-        if let items = r.list("folders") {
-            w.folders = items.compactMap { p, item in
-                guard let f = ObjectReader.make(item, path: p, sink: sink) else { return nil }
-                defer { f.finish() }
-                return FolderEntry(path: f.string("path"), label: f.string("label", default: ""))
-            }
-        }
-        if let items = r.list("links") {
-            w.links = items.compactMap { p, item in
-                guard let l = ObjectReader.make(item, path: p, sink: sink) else { return nil }
-                defer { l.finish() }
-                return LinkEntry(url: l.string("url"), label: l.string("label", default: ""))
-            }
+        if let list = r.list("items") {
+            w.items = list.compactMap { DockItem.read($1, path: $0, sink: sink) }
         }
         r.finish()
         return w
@@ -122,9 +109,7 @@ extension Workspace {
     func json() -> JSONValue {
         .object(JSONObject([
             ("id", .string(id)), ("name", .string(name)), ("shortcut", .string(shortcut)),
-            ("apps", .strings(apps)), ("widgets", .strings(widgets)),
-            ("folders", .array(folders.map { .object(JSONObject([("path", .string($0.path)), ("label", .string($0.label))])) })),
-            ("links", .array(links.map { .object(JSONObject([("url", .string($0.url)), ("label", .string($0.label))])) })),
+            ("items", .array(items.map { $0.json() })),
         ]))
     }
 }

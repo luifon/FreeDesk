@@ -72,30 +72,69 @@ public enum ConfigValidator {
                 do { _ = try Hotkey.parse(w.shortcut) } catch { v.add("\(p).shortcut", "\"\(w.shortcut)\" \(error)") }
             }
 
-            var seenApps = Set<String>()
-            for (i, app) in w.apps.enumerated() {
-                let ap = "\(p).apps[\(i)]"
-                if isBlank(app) { v.add(ap, "must not be empty"); continue }
-                if !seenApps.insert(app).inserted { v.add(ap, "\"\(app)\" is listed twice"); continue }
-                if app.hasPrefix(Workspace.instancePrefix) {
-                    let id = String(app.dropFirst(Workspace.instancePrefix.count))
-                    if !instanceIds.contains(id) { v.add(ap, "\"\(app)\": there is no instance rule \"\(id)\" in dock.instances") }
-                } else if app.contains(" ") || app.contains("/") {
-                    v.add(ap, "\"\(app)\" is not a bundle id (for example com.apple.mail) or instance:<id>")
+            validateItems(w, path: JSONPath("workspaces").appending(n).appending("items"),
+                          instanceIds: instanceIds, widgetIds: widgetIds, c, &v)
+        }
+    }
+
+    /// The rules of a workspace's `items`: every app at most once in the
+    /// workspace (in the list or in a group), every widget at most once,
+    /// known instance rules and widgets, groups with a valid id unique in
+    /// the workspace, a name and at least two apps.
+    static func validateItems(_ w: Workspace, path: JSONPath, instanceIds: Set<String>, widgetIds: Set<String>,
+                              _ c: FreeDeskConfig, _ v: inout Collector) {
+        var seenApps: [(AppRef, JSONPath)] = []
+        var seenWidgets: [String: JSONPath] = [:]
+        var groupIds: [String: JSONPath] = [:]
+        func checkApp(_ app: AppRef, _ p: JSONPath) {
+            switch app {
+            case .bundle(let id):
+                let key = p.appending("app")
+                if isBlank(id) { v.add(key, "must not be empty"); return }
+                if id.contains(" ") || id.contains("/") {
+                    v.add(key, "\"\(id)\" is not a bundle id (for example com.apple.mail)")
+                    return
+                }
+            case .instance(let id):
+                if !instanceIds.contains(id) {
+                    v.add(p.appending("instance"), "there is no instance rule \"\(id)\" in dock.instances")
+                    return
                 }
             }
-            var seenWidgets = Set<String>()
-            for (i, widget) in w.widgets.enumerated() {
-                let wp = "\(p).widgets[\(i)]"
-                if !seenWidgets.insert(widget).inserted { v.add(wp, "\"\(widget)\" is listed twice"); continue }
-                if !widgetIds.contains(widget) { v.add(wp, unknownWidgetMessage(widget, c)) }
+            if let first = seenApps.first(where: { $0.0.same(app) }) {
+                v.add(p, "\"\(app.value)\" is already in this workspace at \(first.1)")
+                return
             }
-            for (i, f) in w.folders.enumerated() where isBlank(f.path) {
-                v.add("\(p).folders[\(i)].path", "must not be empty")
-            }
-            for (i, l) in w.links.enumerated() {
+            seenApps.append((app, p))
+        }
+        for (i, item) in w.items.enumerated() {
+            let p = path.appending(i)
+            switch item {
+            case .app(let app):
+                checkApp(app, p)
+            case .group(let g):
+                if !isValidId(g.id) {
+                    v.add(p.appending("group"), g.id.isEmpty ? "must not be empty" : "\"\(g.id)\" may use only \(idPattern)")
+                } else if let first = groupIds[g.id] {
+                    v.add(p.appending("group"), "\"\(g.id)\" is already the id of the group at \(first)")
+                } else {
+                    groupIds[g.id] = p
+                }
+                if isBlank(g.name) { v.add(p.appending("name"), "must not be empty") }
+                if g.apps.count < AppGroup.minimumApps {
+                    v.add(p.appending("apps"), "a group needs at least \(AppGroup.minimumApps) apps; use a plain app item for one app")
+                }
+                for (m, app) in g.apps.enumerated() { checkApp(app, p.appending("apps").appending(m)) }
+            case .widget(let id):
+                let wp = p.appending("widget")
+                if let first = seenWidgets[id] { v.add(wp, "\"\(id)\" is already in this workspace at \(first)"); continue }
+                seenWidgets[id] = p
+                if !widgetIds.contains(id) { v.add(wp, unknownWidgetMessage(id, c)) }
+            case .folder(let f):
+                if isBlank(f.path) { v.add(p.appending("folder"), "must not be empty") }
+            case .link(let l):
                 if let u = URL(string: l.url), let scheme = u.scheme, !scheme.isEmpty, !l.url.contains(" ") { continue }
-                v.add("\(p).links[\(i)].url", l.url.isEmpty ? "must not be empty"
+                v.add(p.appending("link"), l.url.isEmpty ? "must not be empty"
                       : "\"\(l.url)\" is not a URL with a scheme (for example https://example.com)")
             }
         }

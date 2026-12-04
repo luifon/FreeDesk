@@ -13,6 +13,6 @@ extension FreeDeskConfig {
     /// place of an app's icon (`dock.appWidgets`).
     public var dockUsesCalendar: Bool {
         let id = BuiltInWidget.calendar.rawValue
-        return workspaces.contains { $0.widgets.contains(id) } || dock.appWidgets.contains { $0.widget == id }
+        return workspaces.contains { $0.widgetIds.contains(id) } || dock.appWidgets.contains { $0.widget == id }
     }
 }

@@ -9,7 +9,7 @@ shown in place of Spotify's Dock icon:
 
 Settings › Dock › Apps shown as a widget and Settings › Widgets › Spotify
 edit this entry. Without it, Spotify keeps its normal icon. Add
-`com.spotify.client` to a workspace's `apps` to keep the tile in the Dock
+`{ "app": "com.spotify.client" }` to a workspace's `items` to keep the tile in the Dock
 while Spotify does not run.
 
 ## Permission

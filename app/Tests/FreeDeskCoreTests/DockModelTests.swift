@@ -138,9 +138,12 @@ struct DockModelTests {
                            folders: [FolderEntry(path: "~/Documents/Example", label: "Example")],
                            links: [LinkEntry(url: "https://example.com", label: "Example")])
         let c = DockModel.build(workspace: ws, settings: settings(), processes: [])
+        // Ids carry the position in the workspace's items list.
         #expect(c.folders.map(\.id) == ["folder:0:~/Documents/Example"])
-        #expect(c.links.map(\.id) == ["link:0:https://example.com"])
+        #expect(c.links.map(\.id) == ["link:1:https://example.com"])
         #expect(c.widgets == ["calendar", "clocks"])
+        // One row without separators, in list order.
+        #expect(c.items.map(\.id) == ["folder:0:~/Documents/Example", "link:1:https://example.com", "widget:calendar", "widget:clocks"])
     }
 
     @Test("An app widget is attached to the app's entry")
@@ -282,27 +285,27 @@ struct DockMenuTests {
         config.dock.instances = [researchRule]
         let app = entry(.app(bundleId: "com.example.x"), running: true, pinned: false, bundleId: "com.example.x")
         config = DockConfigEdits.setPinned(true, entry: app, workspaceId: "work", in: config)
-        #expect(config.workspaces[0].apps == ["com.apple.finder", "com.example.x"])
-        #expect(config.workspaces[1].apps == ["com.apple.finder"])
+        #expect(config.workspaces[0].appValues == ["com.apple.finder", "com.example.x"])
+        #expect(config.workspaces[1].appValues == ["com.apple.finder"])
         config = DockConfigEdits.setPinned(true, entry: app, workspaceId: "work", in: config)
-        #expect(config.workspaces[0].apps.count == 2)
+        #expect(config.workspaces[0].appValues.count == 2)
         let instance = entry(.instance(researchRule), running: true, pinned: false, bundleId: browserId)
         config = DockConfigEdits.setPinned(true, entry: instance, workspaceId: "work", in: config)
-        #expect(config.workspaces[0].apps.last == "instance:research")
+        #expect(config.workspaces[0].appValues.last == "instance:research")
         config = DockConfigEdits.setPinned(false, entry: app, workspaceId: "work", in: config)
-        #expect(config.workspaces[0].apps == ["com.apple.finder", "instance:research"])
+        #expect(config.workspaces[0].appValues == ["com.apple.finder", "instance:research"])
         #expect(ConfigValidator.validate(config).isEmpty)
     }
 
     @Test("Always hide adds one bundle id rule and unpins the app everywhere")
     func alwaysHide() {
         var config = FreeDeskConfig.defaults
-        config.workspaces[0].apps.append("com.example.x")
-        config.workspaces[1].apps.append("com.example.x")
+        config.workspaces[0].items.append(.app(.bundle("com.example.x")))
+        config.workspaces[1].items.append(.app(.bundle("com.example.x")))
         config = DockConfigEdits.alwaysHide(bundleId: "com.example.x", in: config)
         config = DockConfigEdits.alwaysHide(bundleId: "com.example.x", in: config)
         #expect(config.dock.hideApps.filter { $0.value == "com.example.x" }.count == 1)
-        #expect(!config.workspaces.contains { $0.apps.contains("com.example.x") })
+        #expect(!config.workspaces.contains { $0.appValues.contains("com.example.x") })
         #expect(ConfigValidator.validate(config).isEmpty)
     }
 }
@@ -678,14 +681,15 @@ struct DockModelNameTests {
     @Test("Two folders or links with the same target keep separate entries, and removal takes the right one")
     func duplicates() {
         var config = FreeDeskConfig.defaults
-        config.workspaces[0].folders = [FolderEntry(path: "~/A", label: "One"), FolderEntry(path: "~/A", label: "Two")]
-        config.workspaces[0].links = [LinkEntry(url: "https://example.com", label: "One"), LinkEntry(url: "https://example.com", label: "Two")]
+        config.workspaces[0].items += [.folder(FolderEntry(path: "~/A", label: "One")), .folder(FolderEntry(path: "~/A", label: "Two"))]
+        config.workspaces[0].items += [.link(LinkEntry(url: "https://example.com", label: "One")), .link(LinkEntry(url: "https://example.com", label: "Two"))]
         let c = DockModel.build(workspace: config.workspaces[0], settings: settings(), processes: [])
         #expect(Set(c.folders.map(\.id)).count == 2)
         #expect(Set(c.links.map(\.id)).count == 2)
-        let edited = DockConfigEdits.removeFolder(at: 1, path: "~/A", workspaceId: "work", in: config)
-        #expect(edited.workspaces[0].folders.map(\.label) == ["One"])
-        let unchanged = DockConfigEdits.removeLink(at: 1, url: "https://other.example", workspaceId: "work", in: config)
+        let second = c.folders[1]
+        let edited = DockConfigEdits.removeFolder(at: second.index, path: "~/A", workspaceId: "work", in: config)
+        #expect(edited.workspaces[0].folderEntries.map(\.label) == ["One"])
+        let unchanged = DockConfigEdits.removeLink(at: c.links[1].index, url: "https://other.example", workspaceId: "work", in: config)
         #expect(unchanged == config)
     }
 }

@@ -1,13 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// The lists of the Dock row that a drag can reorder. An item moves only
-/// inside its own list: apps among apps, folders among folders, links among
-/// links, widget tiles among widget tiles.
-public enum DockDragGroup: String, Equatable, Sendable {
-    case apps, folders, links, widgets
-}
-
 /// Drag to arrange: where a dragged item lands, and the configuration
 /// change that keeps the new order.
 public enum DockArrange {
@@ -71,99 +64,228 @@ public enum DockArrange {
         return startX...max(startX, startX + total - widths[dragged])
     }
 
+    /// The share of a target item's width, around its center, in which a
+    /// dragged app's center drops the app onto the item (a new group, or
+    /// into the group) instead of next to it.
+    public static let ontoZone: CGFloat = 0.5
+
+    /// The item (index into `widths`) onto which the dragged item drops, or
+    /// `nil` when it lands between items. `target` is the position at
+    /// which the dragged item is shown now; the other items are at the
+    /// places of that order. `candidates` are the items that accept a drop
+    /// (apps and groups, when an app is dragged).
+    public static func ontoTarget(widths: [CGFloat], dragged: Int, target: Int, centerX: CGFloat, startX: CGFloat,
+                                  candidates: Set<Int>) -> Int? {
+        guard widths.indices.contains(dragged) else { return nil }
+        let xs = positions(widths: widths, order: order(count: widths.count, moving: dragged, to: target), startX: startX)
+        for i in widths.indices where i != dragged && candidates.contains(i) {
+            let center = xs[i] + widths[i] / 2
+            if abs(centerX - center) <= widths[i] * ontoZone / 2 { return i }
+        }
+        return nil
+    }
+
+    /// One pointer move of a drag: the position at which the dragged item
+    /// is shown, and the item it drops onto (if any).
+    ///
+    /// `target` is the current position. A dragged app over the middle zone
+    /// of a candidate (an app or a group) drops onto it and the position
+    /// stays. Otherwise the position moves toward `targetIndex`, one item at
+    /// a time; a candidate moves aside only after the dragged item's center
+    /// has passed the candidate's middle zone, so the pointer always reaches
+    /// that zone first. Other items move aside at the usual point.
+    public static func dragStep(widths: [CGFloat], dragged: Int, target: Int, centerX: CGFloat, startX: CGFloat,
+                                candidates: Set<Int>) -> (target: Int, onto: Int?) {
+        guard widths.indices.contains(dragged) else { return (target, nil) }
+        if let onto = ontoTarget(widths: widths, dragged: dragged, target: target, centerX: centerX, startX: startX,
+                                 candidates: candidates) {
+            return (target, onto)
+        }
+        let wanted = targetIndex(widths: widths, dragged: dragged, centerX: centerX, startX: startX)
+        var current = target
+        while current != wanted {
+            let step = wanted > current ? 1 : -1
+            let ord = order(count: widths.count, moving: dragged, to: current)
+            let xs = positions(widths: widths, order: ord, startX: startX)
+            // The item that moves aside: the neighbor in the direction of travel.
+            let neighbor = ord[current + step]
+            if candidates.contains(neighbor) {
+                let center = xs[neighbor] + widths[neighbor] / 2
+                let edge = center + CGFloat(step) * widths[neighbor] * ontoZone / 2
+                if (step > 0 && centerX <= edge) || (step < 0 && centerX >= edge) { break }
+            }
+            current += step
+        }
+        return (current, nil)
+    }
+
     // MARK: configuration
 
-    /// The configuration after the app at `from` of the Dock's app row
-    /// (`apps`, as shown) moved to position `to`, or `nil` when nothing
-    /// changes.
+    /// Where a dragged app or item comes from.
+    public enum Source: Equatable, Sendable {
+        /// The row item at this index of `DockContent.items`.
+        case row(Int)
+        /// An app of a group (dragged from the group's panel).
+        case member(groupId: String, app: AppRef)
+    }
+
+    /// Where it is dropped.
+    public enum Destination: Equatable, Sendable {
+        /// At this position of the row. For a `row` source, the position
+        /// after the item is taken out (`order(count:moving:to:)`); for a
+        /// `member` source, the index in the row at which it is inserted.
+        case position(Int)
+        /// Onto the row item at this index: onto an app, a new group with
+        /// both apps takes the app's place; onto a group, the app joins it
+        /// at the end.
+        case onto(Int)
+        /// Into a group at this position of its shown apps (`nil`: at the
+        /// end).
+        case group(id: String, at: Int?)
+    }
+
+    /// The configuration after a drag in the Dock or in a group's panel, or
+    /// `nil` when nothing changes or the drop is not allowed.
     ///
-    /// The workspace's `apps` list holds only pinned apps, and the Dock
-    /// shows the running apps that are not pinned after them in start
-    /// order, which the configuration cannot store. So a moved app is
-    /// pinned: the new `apps` list is the shown pinned apps and the moved
-    /// app, in their new order. A moved app that was not pinned and lands
-    /// among or after the other not-pinned apps becomes the last pinned
-    /// app, the place nearest to where it was dropped. An entry that the
-    /// Dock does not show (a hide rule, an instance without a rule, an app
-    /// shown in another workspace only) keeps its place after the shown
-    /// entry that came before it. A process without a bundle id cannot be
-    /// pinned and does not move.
-    public static func movingApp(from: Int, to: Int, apps: [DockAppEntry], workspaceId: String,
-                                 in config: FreeDeskConfig) -> FreeDeskConfig? {
-        guard apps.indices.contains(from), apps.indices.contains(to),
-              let w = config.workspaces.firstIndex(where: { $0.id == workspaceId }),
-              let movedValue = DockConfigEdits.pinValue(for: apps[from]) else { return nil }
-        let moved = apps[from]
-        if from == to { return nil }
-        let newOrder = order(count: apps.count, moving: from, to: to).map { apps[$0] }
-        let shown: [String] = newOrder.compactMap { entry in
-            guard entry.isPinned || entry.id == moved.id else { return nil }
-            return entry.id == moved.id ? movedValue : DockConfigEdits.pinValue(for: entry)
-        }
-        let merged = merge(old: config.workspaces[w].apps, shownInNewOrder: shown) {
-            $0.caseInsensitiveCompare($1) == .orderedSame
-        }
-        guard merged != config.workspaces[w].apps else { return nil }
-        var c = config
-        c.workspaces[w].apps = merged
-        return c
-    }
-
-    /// The configuration after the widget tile at `from` of the shown
-    /// widget tiles (`shown`, the workspace's `widgets` without the turned
-    /// off ones) moved to `to`, or `nil` when nothing changes. A widget id
-    /// that the Dock does not show keeps its place after the shown id that
-    /// came before it.
-    public static func movingWidget(from: Int, to: Int, shown: [String], workspaceId: String,
-                                    in config: FreeDeskConfig) -> FreeDeskConfig? {
-        guard shown.indices.contains(from), shown.indices.contains(to), from != to,
-              let w = config.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return nil }
-        let newShown = order(count: shown.count, moving: from, to: to).map { shown[$0] }
-        let merged = merge(old: config.workspaces[w].widgets, shownInNewOrder: newShown, same: ==)
-        guard merged != config.workspaces[w].widgets else { return nil }
-        var c = config
-        c.workspaces[w].widgets = merged
-        return c
-    }
-
-    /// The configuration after the folder at `from` of the workspace's
-    /// `folders` moved to `to` (every folder is shown, in list order).
-    public static func movingFolder(from: Int, to: Int, workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig? {
+    /// The row (`row`, as shown) is turned into the list of configuration
+    /// items it shows; the drop changes that list; then items of the
+    /// workspace that the row does not show (a hidden app, a turned off
+    /// widget, an instance without a rule) are put back after the shown
+    /// item that came before them (`merge`). A running app that the
+    /// workspace does not keep is kept from the moment it is dragged: it
+    /// is added at the place where it is dropped. A process without a
+    /// bundle id cannot be kept and does not move. Only apps go into
+    /// groups. A group left with one app becomes that app, at the group's
+    /// place.
+    public static func dropping(_ source: Source, at destination: Destination, row: [DockRowItem],
+                                workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig? {
         guard let w = config.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return nil }
-        let folders = config.workspaces[w].folders
-        guard folders.indices.contains(from), folders.indices.contains(to), from != to else { return nil }
+        let workspace = config.workspaces[w]
+        let shownBefore = configItems(row: row, workspace: workspace)
+        var slots: [DockItem?] = shownBefore
+        let moved: DockItem
+        switch source {
+        case .row(let i):
+            guard row.indices.contains(i) else { return nil }
+            guard let item = shownBefore[i] ?? row[i].app.flatMap(DockConfigEdits.appRef).map(DockItem.app) else { return nil }
+            moved = item
+        case .member(let groupId, let app):
+            guard let g = slots.firstIndex(where: { $0?.group?.id == groupId }), case .group(var group)? = slots[g],
+                  group.apps.contains(where: { $0.same(app) }) else { return nil }
+            moved = .app(app)
+            group.apps.removeAll { $0.same(app) }
+            slots[g] = .group(group)
+        }
+
+        switch destination {
+        case .position(let p):
+            if case .row(let i) = source {
+                guard p != i, row.indices.contains(p) else { return nil }
+                let item = slots.remove(at: i)
+                slots.insert(item == nil ? moved : item, at: min(max(0, p), slots.count))
+            } else {
+                slots.insert(moved, at: min(max(0, p), slots.count))
+            }
+        case .onto(let t):
+            guard row.indices.contains(t), case .app(let movedRef) = moved else { return nil }
+            if case .row(let i) = source, i == t { return nil }
+            switch row[t] {
+            case .group(let entry):
+                guard case .group(var group)? = slots[t] ?? .group(entry.group) else { return nil }
+                group.apps.append(movedRef)
+                slots[t] = .group(group)
+            case .app(let entry):
+                guard let targetRef = (slots[t]?.appRef) ?? DockConfigEdits.appRef(for: entry) else { return nil }
+                let id = DockGroups.newGroupId(in: workspace)
+                slots[t] = .group(AppGroup(id: id, name: DockGroups.defaultName(id: id), apps: [targetRef, movedRef]))
+            default:
+                return nil
+            }
+            if case .row(let i) = source { slots.remove(at: i) }
+        case .group(let groupId, let at):
+            guard case .app(let movedRef) = moved,
+                  let g = slots.firstIndex(where: { $0?.group?.id == groupId }), case .group(var group)? = slots[g],
+                  case .group(let entry) = row[g] else { return nil }
+            if case .member(let from, _) = source, from == groupId {
+                // A move inside one group: the position counts the shown
+                // apps without the moved one.
+                let shown = entry.members.compactMap(DockConfigEdits.appRef).filter { !$0.same(movedRef) }
+                var newShown = shown
+                newShown.insert(movedRef, at: min(max(0, at ?? shown.count), shown.count))
+                let merged = merge(old: group.apps + [movedRef], shownBefore: shown + [movedRef], shownAfter: newShown,
+                                   same: { $0.same($1) })
+                group.apps = merged
+            } else {
+                let shown = entry.members.compactMap(DockConfigEdits.appRef)
+                if let at, shown.indices.contains(at), let before = group.apps.firstIndex(where: { $0.same(shown[at]) }) {
+                    group.apps.insert(movedRef, at: before)
+                } else {
+                    group.apps.append(movedRef)
+                }
+            }
+            slots[g] = .group(group)
+            if case .row(let i) = source { slots.remove(at: i) }
+        }
+
+        let shownAfter = slots.compactMap { $0 }.map(DockGroups.normalized)
+        let merged = merge(old: workspace.items, shownBefore: shownBefore.compactMap { $0 }, shownAfter: shownAfter,
+                           same: { $0.same($1) })
+        guard merged != workspace.items else { return nil }
         var c = config
-        c.workspaces[w].folders = order(count: folders.count, moving: from, to: to).map { folders[$0] }
+        c.workspaces[w].items = merged
         return c
     }
 
-    /// The configuration after the link at `from` of the workspace's
-    /// `links` moved to `to` (every link is shown, in list order).
-    public static func movingLink(from: Int, to: Int, workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig? {
-        guard let w = config.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return nil }
-        let links = config.workspaces[w].links
-        guard links.indices.contains(from), links.indices.contains(to), from != to else { return nil }
-        var c = config
-        c.workspaces[w].links = order(count: links.count, moving: from, to: to).map { links[$0] }
-        return c
+    /// The configuration item that each row item shows; `nil` for a
+    /// running app that the workspace does not keep. A group is taken
+    /// from the configuration, so its hidden apps stay in it.
+    static func configItems(row: [DockRowItem], workspace: Workspace) -> [DockItem?] {
+        row.map { item in
+            switch item {
+            case .app(let a):
+                guard a.isPinned, let ref = DockConfigEdits.appRef(for: a) else { return nil }
+                // The configuration's own value, which may differ in case.
+                return workspace.items.first { $0.appRef?.same(ref) == true } ?? .app(ref)
+            case .group(let g):
+                return workspace.items.first { $0.group?.id == g.group.id } ?? .group(g.group)
+            case .widget(let id):
+                return .widget(id)
+            case .folder(let f):
+                if workspace.items.indices.contains(f.index), case .folder(let e) = workspace.items[f.index], e.path == f.path {
+                    return .folder(e)
+                }
+                return .folder(FolderEntry(path: f.path, label: f.label))
+            case .link(let l):
+                if workspace.items.indices.contains(l.index), case .link(let e) = workspace.items[l.index], e.url == l.url {
+                    return .link(e)
+                }
+                return .link(LinkEntry(url: l.url, label: l.label))
+            }
+        }
     }
 
-    /// Rebuilds a configuration list from its shown values in their new
-    /// order. A value of `old` that is not shown stays directly after the
-    /// shown value that came before it in `old` (at the start when no shown
-    /// value came before it). A shown value that `old` does not contain is
-    /// added at its new place.
-    static func merge(old: [String], shownInNewOrder shown: [String], same: (String, String) -> Bool) -> [String] {
-        var leading: [String] = []
-        var following: [[String]] = Array(repeating: [], count: shown.count)
-        var used = Array(repeating: false, count: shown.count)
+    /// Rebuilds a configuration list after a change to its shown values.
+    ///
+    /// `shownBefore` are the values that were shown, `shownAfter` the shown
+    /// values after the change. A value of `old` that is in `shownAfter`
+    /// takes that value and place; a value that was shown and is not in
+    /// `shownAfter` is removed; a value that was not shown stays directly
+    /// after the shown value that came before it in `old` (at the start
+    /// when no shown value came before it). Values are matched in order,
+    /// so repeated values pair up.
+    static func merge<T>(old: [T], shownBefore: [T], shownAfter: [T], same: (T, T) -> Bool) -> [T] {
+        var leading: [T] = []
+        var following: [[T]] = Array(repeating: [], count: shownAfter.count)
+        var usedAfter = Array(repeating: false, count: shownAfter.count)
+        var usedBefore = Array(repeating: false, count: shownBefore.count)
         var anchor: Int?
         for value in old {
-            // The first unused shown value equal to this one: duplicates in
-            // the list pair up in order.
-            if let i = shown.indices.first(where: { !used[$0] && same(shown[$0], value) }) {
-                used[i] = true
+            if let i = shownAfter.indices.first(where: { !usedAfter[$0] && same(shownAfter[$0], value) }) {
+                usedAfter[i] = true
+                if let b = shownBefore.indices.first(where: { !usedBefore[$0] && same(shownBefore[$0], value) }) { usedBefore[b] = true }
                 anchor = i
+            } else if let b = shownBefore.indices.first(where: { !usedBefore[$0] && same(shownBefore[$0], value) }) {
+                usedBefore[b] = true
             } else if let a = anchor {
                 following[a].append(value)
             } else {
@@ -171,7 +293,7 @@ public enum DockArrange {
             }
         }
         var result = leading
-        for (i, value) in shown.enumerated() {
+        for (i, value) in shownAfter.enumerated() {
             result.append(value)
             result += following[i]
         }

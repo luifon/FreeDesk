@@ -60,7 +60,8 @@ change from Settings.
 
 ### `schemaVersion`
 
-Required. This FreeDesk reads version 1.
+Required. This FreeDesk writes version 3 and reads versions 1 to 3; an older
+file is migrated at start (see the end of `workspaces` and of `notch`).
 
 ### `workspaces`
 
@@ -71,13 +72,42 @@ A list with at least one workspace, in the order of their tiles.
 | `id` | Stable id: `a-z`, `0-9`, `-`. Saved layouts and window records use it, so it does not change when the name changes. Unique. |
 | `name` | Shown on the workspace tile and in Settings. Not empty; unique (case-insensitive). |
 | `shortcut` | Hotkey that switches to the workspace, for example `cmd+opt+1`. |
-| `apps` | Pinned Dock apps in order: bundle ids, or `instance:<id>` for an entry of `dock.instances`. |
-| `widgets` | Widget tiles in order: built-in widget ids or ids of `widgets.custom` entries. |
-| `folders` | `{ "path": "~/…", "label": "…" }` entries. |
-| `links` | `{ "url": "https://…", "label": "…" }` entries; the URL needs a scheme. |
+| `items` | The workspace's Dock in order, one list of apps, instances, app groups, widget tiles, folders and links (below). |
+
+Each entry of `items` has exactly one of these keys:
+
+| Entry | Meaning |
+|---|---|
+| `{ "app": "<bundle id>" }` | An app, running or not. |
+| `{ "instance": "<id>" }` | An entry of `dock.instances`. |
+| `{ "group": "<id>", "name": "…", "apps": [ … ] }` | An app group: `apps` holds at least two `app` or `instance` entries. The id is unique in the workspace (`a-z`, `0-9`, `-`); the name is not empty. |
+| `{ "widget": "<id>" }` | A widget tile: a built-in widget id or the id of a `widgets.custom` entry. |
+| `{ "folder": "~/…", "label": "…" }` | A folder. |
+| `{ "link": "https://…", "label": "…" }` | A link; the URL needs a scheme. |
 
 Built-in widget ids: `calendar`, `system`, `clocks`, `focus`, `controls`,
 `screenshots`, `quick-note`, `actions`, `workspace`, `spotify`.
+
+Each app is in a workspace at most once (in the list or in one group), and
+each widget at most once. The Dock shows the list in order without
+separators. Running apps that the workspace does not keep follow the last
+app or group of the list. An app in a group shows only in its group's panel,
+also while it runs; the group tile shows the first four app icons, a running
+dot when any of its apps runs, and one badge with the total of its apps'
+badges.
+
+Drag to arrange works across all entries. In the Dock, an app dropped onto
+the middle of another app makes a new group (`group-<n>`, named
+"Group <n>"); an app dropped onto a group joins it. In a group's panel, an
+app dragged out of the panel leaves the group (to the place where it is
+dropped in the Dock, or after the group); a group left with one app becomes
+that app. Settings → Workspaces edits the same list.
+
+Schema version 3 replaced each workspace's `apps`, `widgets`, `folders` and
+`links` with `items`. A version 2 file is migrated at start: the apps come
+first, then the folders, the links and the widgets, each in its old order
+(the order in which version 2 showed them), and the old text is kept as
+`config.json.v2.bak`.
 
 ### Hotkeys
 

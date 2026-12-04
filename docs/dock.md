@@ -7,21 +7,33 @@ see [config.md](config.md)) and in Settings → Dock.
 
 ## What the Dock shows
 
-One row, in this order, with a separator between non-empty groups:
+One row without separators: the current workspace's `items` list
+(`docs/config.md`) in order, apps, app groups, widget tiles, folders and
+links mixed as arranged.
 
-1. **Apps.** The current workspace's pinned apps (`workspaces[].apps`) in
-   configuration order, running or not; then running apps that are not
-   pinned, in start order. An app that quits leaves the Dock unless it is
-   pinned. A dot below an icon means the app runs. Downloads and Trash are
-   never shown. Icons have no name below them; while the pointer is on an
-   icon its name shows in a small label above it (`DockHoverLabel`: the
-   `dock.appLabels` entry, else the app's name; `docs/config.md`). A window
-   preview panel opens above that label.
-2. **Folders and links** of the workspace (`folders`, `links`). A click opens
-   the folder in Finder or the link in the default browser.
-3. **Widget slots**: one tile per id in the workspace's `widgets`. The widget
-   host fills them (`DockWidgetSlots` in `FreeDeskApp/Dock/`); a slot without
-   a widget shows the id and "not available".
+- **Apps** show running or not. Running apps that the workspace does not
+  keep follow the last app or group of the list, in start order; an app
+  that quits leaves the Dock unless the workspace keeps it. A dot below an
+  icon means the app runs. Downloads and Trash are never shown. Icons have
+  no name below them; while the pointer is on an icon its name shows in a
+  small label above it (`DockHoverLabel`: the `dock.appLabels` entry, else
+  the app's name). A window preview panel opens above that label.
+- **App groups** show one tile the size of an app icon with the first four
+  app icons in a 2 × 2 grid, a running dot when any app of the group runs,
+  and one badge with the total of the apps' badges (numbers add up; a badge
+  that is not a number shows only when no app has a number). An app in a
+  group shows only in its group, also while it runs. A click on the tile
+  opens the group's panel above the Dock (`DockGroupPanel`): the group's
+  name, which can be edited there, and its apps, which behave as in the
+  Dock (click, window picker, hover previews, right-click menu; an app with
+  a widget tile shows the tile, with its click and double click). A click
+  outside the panel, Escape or a workspace switch closes it. The tile's
+  right-click menu opens, renames or ungroups the group.
+- **Folders and links**: a click opens the folder in Finder or the link in
+  the default browser.
+- **Widget slots**: the widget host fills them (`DockWidgetSlots` in
+  `FreeDeskApp/Dock/`); a slot without a widget shows the id and "not
+  available".
 
 Until workspaces exist (P5), the current workspace is the first one in
 `config.json`.
@@ -32,7 +44,7 @@ An instance rule (`dock.instances`) gives some processes of an app their own
 icon: a process whose bundle id matches and one of whose start arguments
 contains `argumentContains`. FreeDesk reads start arguments with `sysctl`
 `KERN_PROCARGS2` (no permission needed for the user's own processes). The
-instance is pinned as `instance:<id>`; a click on a pinned instance that does
+instance is kept as `{ "instance": "<id>" }`; a click on a pinned instance that does
 not run runs its `start.command` (program and arguments, started in its own
 session so it does not stop with FreeDesk). An instance without a start
 command is not started (opening the app normally would start the plain app);
@@ -59,6 +71,11 @@ processes of a path differ, the pairing is ambiguous: that path gets no
 badge until the next read, and New Window uses ⌘N sent to the entry's own
 process. FreeDesk reads them every 2
 seconds and when an app becomes active. Needs Accessibility.
+
+A badge has the size of the macOS Dock's badge at `tilesize` 62
+(`DockBadgeMetrics`): a 23.5-point red circle with a 13-point system font,
+its top at the icon tile's top edge and its right edge 1.5 points inside the
+tile; longer text makes a capsule that grows to the left.
 
 ### Clicks and the right-click menu
 
@@ -178,27 +195,34 @@ one starts and the last one ends 10 points from the bar's edges, and the
 items past the edges are hidden (`DockScroll.restLayout`). The next scroll
 event puts every item back at its normal place.
 
-### Drag to arrange
+### Drag to arrange and groups
 
-A press on an app icon, app tile, folder, link or widget tile that moves 4
-points becomes a drag (`DockArrange`); a press without movement stays a
-click, and widget tiles act on the release with the time of the press, so
-the double-click rules stay the same. The item follows the pointer inside
-its own list (apps, folders, links or widget tiles); the other items of the
-list move aside to show where it lands. Near an edge of the bar the row
-scrolls during the drag, and a swipe or wheel scroll also works. On release
-the new order is saved to `config.json` for the current workspace through
-the merging save (Settings shows it at once):
+A press on an app icon, app tile, group tile, folder, link or widget tile
+that moves 4 points becomes a drag (`DockArrange`); a press without
+movement stays a click, and widget tiles act on the release with the time
+of the press, so the double-click rules stay the same. The item follows the
+pointer along the whole row; the other items move aside to show where it
+lands. Near an edge of the bar the row scrolls during the drag, and a swipe
+or wheel scroll also works. On release the change is saved to `config.json`
+for the current workspace through the merging save (Settings shows it at
+once):
 
-- Widget tiles: the workspace's `widgets` list. A turned-off widget keeps
-  its place after the widget before it.
-- Apps: the workspace's `apps` list holds only pinned apps; running apps
-  that are not pinned follow them in start order, which the configuration
-  cannot store. So a moved app is pinned at its new place; an app that was
-  not pinned and is dropped among the other not-pinned apps becomes the last
-  pinned app. A pinned entry the Dock does not show keeps its place after
-  the entry before it. A process without a bundle id does not move.
-- Folders and links: the workspace's `folders` and `links` lists.
+- A moved item takes its new place in `items`. A running app that the
+  workspace does not keep is kept from then on, at the place where it is
+  dropped. An item that the Dock does not show (a hidden app, a turned-off
+  widget, an instance without a rule) keeps its place after the item before
+  it. A process without a bundle id does not move.
+- A dragged app whose center is over the middle half of another app or of a
+  group drops onto it: that item shows the accent border and the others do
+  not move aside. Onto an app, a new group with both apps takes the app's
+  place; onto a group, the app joins it at the end.
+- In a group's panel, an app moves inside the group when released in the
+  panel. Released on the Dock, it goes onto an app (a new group), onto a
+  group (it joins that group) or between items (an accent line shows the
+  place; it leaves the group there). Released anywhere else, it leaves the
+  group and follows the group in the Dock. A group left with one app
+  becomes that app.
+- The right-click menu of an app in a group has "Remove from group".
 
 ### Pointer
 

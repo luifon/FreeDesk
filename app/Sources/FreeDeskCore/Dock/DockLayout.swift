@@ -42,10 +42,45 @@ public enum DockMetrics {
     public static let separatorWidth: CGFloat = 1
     /// Space on each side of a separator, added to the gap.
     public static let separatorMargin: CGFloat = 2
+    /// Side of the app group tile's background square, and of the four
+    /// app icons in it (2 × 2) with the space around and between them.
+    public static let groupTileInset: CGFloat = 6
+    public static let groupTileGap: CGFloat = 4
     public static let cornerRadius: CGFloat = 18
     public static let borderWidth: CGFloat = 1
     /// Width of the fade at an edge where items are scrolled out of view.
     public static let fadeWidth: CGFloat = 40
+}
+
+/// The notification badge of an app icon, as the macOS Dock draws it at
+/// `tilesize` 62.
+///
+/// Measured on macOS 27.2 on 2026-12-04 from a screenshot of the macOS
+/// Dock on the built-in display (2 pixels per point): the WhatsApp badge
+/// "2" is a red circle 47 × 47 pixels (23.5 points); its top edge is the
+/// top edge of the 62-point icon tile and its right edge is 1.5 points
+/// inside the tile's right edge; the digit is 18 pixels (9 points) high
+/// and centered in the circle. A 13-point system font gives the same
+/// digit height in FreeDesk (checked against the capture). Longer text makes the circle a capsule that grows to the left.
+public enum DockBadgeMetrics {
+    public static let height: CGFloat = 23.5
+    public static let fontSize: CGFloat = 13
+    /// Space between the text and the capsule's ends.
+    public static let horizontalPadding: CGFloat = 7
+    public static let rightInset: CGFloat = 1.5
+    /// Upward correction of the text, measured: with it the digit's middle
+    /// is the circle's middle to within half a pixel.
+    public static let textRaise: CGFloat = 0.25
+    /// At most this many characters are shown.
+    public static let maxCharacters = 4
+
+    /// The badge's frame in an item whose icon tile starts at `iconTop`
+    /// (top-down coordinates) and is `itemWidth` wide, for text that is
+    /// `textWidth` points wide.
+    public static func frame(textWidth: CGFloat, itemWidth: CGFloat, iconTop: CGFloat) -> CGRect {
+        let width = max(height, (textWidth + 2 * horizontalPadding).rounded(.up))
+        return CGRect(x: itemWidth - rightInset - width, y: iconTop, width: width, height: height)
+    }
 }
 
 /// One element of the Dock row, with its width.

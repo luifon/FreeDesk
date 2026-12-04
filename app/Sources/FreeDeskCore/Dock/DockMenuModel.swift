@@ -15,6 +15,8 @@ public enum DockMenuItem: Equatable, Sendable {
     case open
     /// Moves the app's windows of the active workspace to another workspace.
     case moveWindows(workspaceId: String, workspaceName: String)
+    /// Takes the app out of its group; it follows the group in the Dock.
+    case removeFromGroup(groupName: String)
     case separator
 
     public var title: String {
@@ -28,6 +30,7 @@ public enum DockMenuItem: Equatable, Sendable {
         case .relaunch: return "Relaunch"
         case .open: return "Open"
         case .moveWindows(_, let name): return "Move windows to \(name)"
+        case .removeFromGroup(let name): return "Remove from group \(name)"
         case .separator: return "—"
         }
     }
@@ -39,8 +42,9 @@ public enum DockMenuModel {
     /// The menu for an app entry. `option` is true while the Option key is
     /// held. `moveTargets` are the other workspaces (id, name); they are
     /// offered when the app has windows in the active workspace.
+    /// `groupName` names the group that shows the app, if any.
     public static func items(for entry: DockAppEntry, workspaceName: String, option: Bool,
-                             moveTargets: [(id: String, name: String)] = []) -> [DockMenuItem] {
+                             moveTargets: [(id: String, name: String)] = [], groupName: String? = nil) -> [DockMenuItem] {
         var items: [DockMenuItem] = []
         let isFinder = entry.bundleId?.caseInsensitiveCompare(finderBundleId) == .orderedSame
         if entry.isRunning {
@@ -62,6 +66,7 @@ public enum DockMenuModel {
         case .process:
             break
         }
+        if let groupName { items.append(.removeFromGroup(groupName: groupName)) }
         if entry.isRunning && !moveTargets.isEmpty {
             items.append(.separator)
             items += moveTargets.map { .moveWindows(workspaceId: $0.id, workspaceName: $0.name) }

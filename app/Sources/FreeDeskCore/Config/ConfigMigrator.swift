@@ -29,7 +29,7 @@ public struct ConfigMigrator: Sendable {
     /// The migrator for this FreeDesk. A change to the schema adds a step here
     /// and raises `FreeDeskConfig.currentSchemaVersion`.
     public static let standard = ConfigMigrator(targetVersion: FreeDeskConfig.currentSchemaVersion,
-                                                steps: [.notchPagesBecomeWidgets])
+                                                steps: [.notchPagesBecomeWidgets, .workspaceItemsList])
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case notAnObject
@@ -183,4 +183,74 @@ extension ConfigMigration {
         actions.rename("dismiss", to: id)
         doc["actions"] = .object(actions)
     }
+
+    /// Version 2 → 3. Each workspace's `apps`, `folders`, `links` and
+    /// `widgets` lists become one `items` list in the order in which version
+    /// 2 showed them in the Dock: apps, then folders, then links, then
+    /// widgets, each in its own order. An app `instance:<id>` becomes
+    /// `{ "instance": "<id>" }`, any other app `{ "app": "<bundle id>" }`,
+    /// a folder `{ "folder": <path>, "label": … }`, a link `{ "link": <url>,
+    /// "label": … }` and a widget `{ "widget": "<id>" }`. `items` takes the
+    /// place of the first of the four keys; other keys keep their place. A
+    /// workspace without any of the four keys is not changed. A list or
+    /// entry of a wrong type, or a workspace that already has `items` next
+    /// to one of the four keys, stops the migration with its path.
+    public static let workspaceItemsList = ConfigMigration(
+        from: 2, summary: "each workspace's apps, folders, links and widgets become one items list"
+    ) { doc in
+        guard case .array(let workspaces)? = doc["workspaces"] else { return }
+        let oldKeys = ["apps", "folders", "links", "widgets"]
+        var migrated: [JSONValue] = []
+        for (n, value) in workspaces.enumerated() {
+            guard case .object(let w) = value else { migrated.append(value); continue }
+            let path = "workspaces[\(n)]"
+            func list(_ key: String) throws -> [JSONValue] {
+                switch w[key] {
+                case nil: return []
+                case .array(let a)?: return a
+                case let v?: throw MigrationError("\(path).\(key): expected a list, found \(v.typeName)")
+                }
+            }
+            guard oldKeys.contains(where: { w[$0] != nil }) else { migrated.append(value); continue }
+            if w["items"] != nil {
+                throw MigrationError("\(path): has both items and \(oldKeys.filter { w[$0] != nil }.joined(separator: ", ")); keep only items")
+            }
+            var items: [JSONValue] = []
+            for (i, app) in try list("apps").enumerated() {
+                guard case .string(let s) = app else { throw MigrationError("\(path).apps[\(i)]: expected a string, found \(app.typeName)") }
+                items.append(AppRef(value: s).json())
+            }
+            for (key, kind, valueKey) in [("folders", "folder", "path"), ("links", "link", "url")] {
+                for (i, entry) in try list(key).enumerated() {
+                    guard case .object(let o) = entry else {
+                        throw MigrationError("\(path).\(key)[\(i)]: expected an object, found \(entry.typeName)")
+                    }
+                    var out = JSONObject()
+                    for m in o.members { out[m.key == valueKey ? kind : m.key] = m.value }
+                    items.append(.object(out))
+                }
+            }
+            for (i, widget) in try list("widgets").enumerated() {
+                guard case .string = widget else { throw MigrationError("\(path).widgets[\(i)]: expected a string, found \(widget.typeName)") }
+                items.append(.object(JSONObject([("widget", widget)])))
+            }
+            var out = JSONObject()
+            var placed = false
+            for m in w.members {
+                if oldKeys.contains(m.key) {
+                    if !placed { out["items"] = .array(items); placed = true }
+                } else {
+                    out[m.key] = m.value
+                }
+            }
+            migrated.append(.object(out))
+        }
+        doc["workspaces"] = .array(migrated)
+    }
+}
+
+/// A migration step cannot convert the document; the text names the path.
+struct MigrationError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
 }

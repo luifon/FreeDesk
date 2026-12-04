@@ -494,7 +494,7 @@ struct NotchPagesMigrationTests {
         let r = DocumentLoader.load(FreeDeskConfig.self, text: v1)
         guard case .valid(let c, let from) = r else { Issue.record("\(r.issues)"); return }
         #expect(from == 1)
-        #expect(c.schemaVersion == 2)
+        #expect(c.schemaVersion == FreeDeskConfig.currentSchemaVersion)
         #expect(c.notch.pages == ["meetings", "news", "finance"])
         #expect(c.widgets.custom == [
             CustomWidget(id: "news", file: "news.widget.json", surfaces: [.dock, .notch]),

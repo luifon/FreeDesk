@@ -16,6 +16,8 @@ final class DockController {
     private let runningApps = RunningApps()
     private let reader = MacDockReader()
     private let keeper = WindowKeeper()
+    /// The panel of an open app group.
+    private(set) lazy var groupPanel = DockGroupPanel(controller: self)
     /// Window previews on hover (P4).
     let previews = WindowPreviewController()
     private var docks: [UInt32: DisplayDock] = [:]
@@ -39,7 +41,11 @@ final class DockController {
     /// The workspace whose apps the Dock shows; set by `WorkspaceManager`
     /// (the first workspace until it starts).
     var currentWorkspaceId: String? {
-        didSet { if currentWorkspaceId != oldValue { scheduleRefresh() } }
+        didSet {
+            guard currentWorkspaceId != oldValue else { return }
+            groupPanel.close()
+            scheduleRefresh()
+        }
     }
 
     /// Window membership (P5): hides apps whose windows are all in other
@@ -126,12 +132,13 @@ final class DockController {
         // Minimized windows of another workspace do not show in this
         // workspace's Dock: an app that is not pinned here and has windows
         // only in other workspaces is left out.
-        if let hidden = workspaces?.hiddenDockEntries(content.apps), !hidden.isEmpty {
-            content.apps.removeAll { hidden.contains($0.id) }
+        if let hidden = workspaces?.hiddenDockEntries(content.rowApps), !hidden.isEmpty {
+            content.removeApps(hidden)
         }
         launching = launching.filter { id in content.apps.first { $0.id == id }?.isRunning == false }
         recomputeBadges()
         layoutDisplays()
+        groupPanel.contentChanged()
         updateKeeper()
         previews.dockChanged(runningPids: Set(processes.map(\.pid)))
     }
@@ -244,64 +251,108 @@ final class DockController {
 
     private func elements(for dock: DisplayDock) -> [DockRowElement] {
         let ws = workspace
-        var groups: [[DockRowElement]] = [[], [], []]
-        for app in content.apps {
-            if let widget = app.widget, let tile = dock.appTile(for: app, widget: widget, workspaceId: ws.id) {
-                dock.watchHover(of: tile, key: app.id) { [weak self, weak tile] inside in
-                    guard let self, let tile else { return }
-                    // No preview over the tile's own open widget panel.
-                    if inside, (tile as? WidgetTileView)?.isOpen == true { return }
-                    self.previews.pointer(inside: inside, entryId: app.id, anchor: tile)
+        return content.items.map { item -> DockRowElement in
+            switch item {
+            case .app(let app):
+                let view = appView(app, in: dock, workspaceId: ws.id)
+                let width = view is DockItemView ? DockMetrics.appItemWidth : view.frame.width
+                let canGroup = DockConfigEdits.appRef(for: app) != nil
+                return DockRowElement(id: app.id, view: view, width: width, isApp: canGroup, acceptsApps: canGroup)
+            case .group(let group):
+                let view = dock.itemView(id: group.id, icon: { nil }, appearance: appearance(for: group))
+                view.setIcon(groupIcon(group), key: group.tileMembers.map(\.id).joined(separator: "|"))
+                view.onClick = { [weak self, weak view] in
+                    guard let self, let view else { return }
+                    self.groupPanel.toggle(groupId: group.group.id, anchor: view)
                 }
-                groups[0].append(DockRowElement(id: app.id, kind: .view(tile), width: tile.frame.width, dragGroup: .apps))
-                continue
+                view.onRightClick = { [weak self, weak view] event in
+                    guard let view else { return }
+                    self?.showGroupMenu(group.group.id, event: event, view: view)
+                }
+                view.onHoverChanged = nil
+                return DockRowElement(id: group.id, view: view, width: DockMetrics.appItemWidth, acceptsApps: true)
+            case .folder(let folder):
+                let path = (folder.path as NSString).expandingTildeInPath
+                let view = dock.itemView(id: folder.id, icon: { NSWorkspace.shared.icon(forFile: path) },
+                                         appearance: DockItemAppearance(label: folder.label, isRunning: false, badge: nil))
+                view.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) }
+                view.onRightClick = { [weak self, weak view] event in
+                    guard let view else { return }
+                    self?.showFolderMenu(folder, event: event, view: view)
+                }
+                return DockRowElement(id: folder.id, view: view, width: DockMetrics.appItemWidth)
+            case .link(let link):
+                let view = dock.itemView(id: link.id, icon: { Self.linkIcon }, appearance:
+                    DockItemAppearance(label: link.label, isRunning: false, badge: nil))
+                view.onClick = { if let url = URL(string: link.url) { NSWorkspace.shared.open(url) } }
+                view.onRightClick = { [weak self, weak view] event in
+                    guard let view else { return }
+                    self?.showLinkMenu(link, event: event, view: view)
+                }
+                return DockRowElement(id: link.id, view: view, width: DockMetrics.appItemWidth)
+            case .widget(let widget):
+                let tile = dock.widgetTile(widget, workspaceId: ws.id)
+                return DockRowElement(id: item.id, view: tile, width: tile.frame.width)
             }
-            let view = dock.itemView(id: app.id, icon: { icon(for: app) }, appearance: appearance(for: app))
-            view.onClick = { [weak self, weak view] in self?.click(app.id, anchor: view) }
-            view.onRightClick = { [weak self, weak view] event in
-                guard let view else { return }
-                self?.showAppMenu(app.id, event: event, view: view)
-            }
-            view.onHoverChanged = { [weak self, weak view] inside in
-                guard let self, let view else { return }
-                self.previews.pointer(inside: inside, entryId: app.id, anchor: view)
-            }
-            groups[0].append(DockRowElement(id: app.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .apps))
         }
-        for folder in content.folders {
-            let path = (folder.path as NSString).expandingTildeInPath
-            let view = dock.itemView(id: folder.id, icon: { NSWorkspace.shared.icon(forFile: path) },
-                                     appearance: DockItemAppearance(label: folder.label, isRunning: false, badge: nil))
-            view.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) }
-            view.onRightClick = { [weak self, weak view] event in
-                guard let view else { return }
-                self?.showFolderMenu(folder, event: event, view: view)
-            }
-            groups[1].append(DockRowElement(id: folder.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .folders))
-        }
-        for link in content.links {
-            let view = dock.itemView(id: link.id, icon: { Self.linkIcon }, appearance:
-                DockItemAppearance(label: link.label, isRunning: false, badge: nil))
-            view.onClick = { if let url = URL(string: link.url) { NSWorkspace.shared.open(url) } }
-            view.onRightClick = { [weak self, weak view] event in
-                guard let view else { return }
-                self?.showLinkMenu(link, event: event, view: view)
-            }
-            groups[1].append(DockRowElement(id: link.id, kind: .view(view), width: DockMetrics.appItemWidth, dragGroup: .links))
-        }
-        for widget in content.widgets {
-            let tile = dock.widgetTile(widget, workspaceId: ws.id)
-            groups[2].append(DockRowElement(id: "widget:" + widget, kind: .view(tile), width: tile.frame.width, dragGroup: .widgets))
-        }
-        var result: [DockRowElement] = []
-        for (i, group) in groups.enumerated() where !group.isEmpty {
-            if !result.isEmpty { result.append(DockRowElement(id: "separator:\(i)", kind: .separator, width: 1)) }
-            result += group
-        }
-        return result
     }
 
-    private func appearance(for app: DockAppEntry) -> DockItemAppearance {
+    /// The view of an app: its widget tile (`dock.appWidgets`) or its icon,
+    /// with click, right-click and hover (window previews). The Dock row
+    /// and a group's panel use the same views.
+    func appView(_ app: DockAppEntry, in dock: DisplayDock, workspaceId: String) -> NSView {
+        if let widget = app.widget, let tile = dock.appTile(for: app, widget: widget, workspaceId: workspaceId) {
+            dock.watchHover(of: tile, key: app.id) { [weak self, weak tile] inside in
+                guard let self, let tile else { return }
+                // No preview over the tile's own open widget panel.
+                if inside, (tile as? WidgetTileView)?.isOpen == true { return }
+                self.previews.pointer(inside: inside, entryId: app.id, anchor: tile)
+            }
+            return tile
+        }
+        let view = dock.itemView(id: app.id, icon: { icon(for: app) }, appearance: appearance(for: app))
+        view.onClick = { [weak self, weak view] in self?.click(app.id, anchor: view) }
+        view.onRightClick = { [weak self, weak view] event in
+            guard let view else { return }
+            self?.showAppMenu(app.id, event: event, view: view)
+        }
+        view.onHoverChanged = { [weak self, weak view] inside in
+            guard let self, let view else { return }
+            self.previews.pointer(inside: inside, entryId: app.id, anchor: view)
+        }
+        return view
+    }
+
+    private func appearance(for group: DockGroupEntry) -> DockItemAppearance {
+        DockItemAppearance(label: group.group.name, isRunning: group.isRunning,
+                           badge: DockGroups.badgeTotal(group.members.map { badges[$0.id] }))
+    }
+
+    /// The group tile's icon: a rounded square with the first four app
+    /// icons in a 2 × 2 grid.
+    private func groupIcon(_ group: DockGroupEntry) -> NSImage {
+        let side = DockMetrics.appIconSize
+        let inset = DockMetrics.groupTileInset, gap = DockMetrics.groupTileGap
+        let cell = (side - 2 * inset - gap) / 2
+        let images = group.tileMembers.map { icon(for: $0) }
+        return NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
+            let background = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: DockStyle.itemRadius + 2,
+                                          yRadius: DockStyle.itemRadius + 2)
+            DockStyle.item.mixed(with: .white, 0.06).setFill()
+            background.fill()
+            DockStyle.itemBorder.setStroke()
+            background.lineWidth = 1
+            background.stroke()
+            for (n, image) in images.enumerated() {
+                let x = inset + CGFloat(n % 2) * (cell + gap), y = inset + CGFloat(n / 2) * (cell + gap)
+                image?.draw(in: NSRect(x: x, y: y, width: cell, height: cell), from: .zero, operation: .sourceOver,
+                            fraction: 1, respectFlipped: true, hints: nil)
+            }
+            return true
+        }
+    }
+
+    func appearance(for app: DockAppEntry) -> DockItemAppearance {
         var name = app.shortLabel
         if case .instance(let rule) = app.kind { name = "\(rule.label) (\(SystemCatalog.appName(rule.bundleId)) instance)" }
         if launching.contains(app.id) { name += " — starting" }
@@ -350,6 +401,10 @@ final class DockController {
     }
 
     private func recomputeBadges() {
+        if RunMode.isDemo {
+            badges = DemoMode.badges(for: content.apps)
+            return
+        }
         guard let snapshot = macDockSnapshot else { badges = [:]; return }
         badges = MacDockItemMatcher.badges(items: snapshot.items, processes: processes, content: content)
     }
@@ -357,6 +412,9 @@ final class DockController {
     private func updateAppearances() {
         for app in content.apps {
             for dock in docks.values { dock.updateItem(app.id, appearance(for: app)) }
+        }
+        for group in content.groups {
+            for dock in docks.values { dock.updateItem(group.id, appearance(for: group)) }
         }
     }
 
@@ -367,7 +425,7 @@ final class DockController {
     /// A click on an app item. With an anchor (the item's view), a running
     /// app with several windows shows its window picker (P4 previews)
     /// instead of bringing every window forward.
-    private func click(_ id: String, anchor: NSView? = nil) {
+    func click(_ id: String, anchor: NSView? = nil) {
         guard let app = entry(id) else { return }
         if app.isRunning, let counts = workspaces?.windowCounts(pids: app.pids), counts.active == 0, counts.other > 0 {
             // Every window of the app is in another workspace. Activating
@@ -510,12 +568,13 @@ final class DockController {
 
     // MARK: menus
 
-    private func showAppMenu(_ id: String, event: NSEvent, view: NSView) {
+    fileprivate func showAppMenu(_ id: String, event: NSEvent, view: NSView) {
         guard let app = entry(id) else { return }
         let option = NSEvent.modifierFlags.contains(.option)
         let hasWindowsHere = (workspaces?.windowCounts(pids: app.pids).active ?? 0) > 0
         let items = DockMenuModel.items(for: app, workspaceName: workspace.name, option: option,
-                                        moveTargets: hasWindowsHere ? (workspaces?.moveTargets() ?? []) : [])
+                                        moveTargets: hasWindowsHere ? (workspaces?.moveTargets() ?? []) : [],
+                                        groupName: content.group(containing: id)?.group.name)
         let menu = NSMenu()
         menu.autoenablesItems = false
         for item in items {
@@ -562,6 +621,11 @@ final class DockController {
             relaunch(app)
         case .moveWindows(let workspaceId, _):
             workspaces?.moveWindows(pids: app.pids, to: workspaceId)
+        case .removeFromGroup:
+            let wsId = workspace.id
+            if let ref = DockConfigEdits.appRef(for: app) {
+                edit { DockConfigEdits.removeFromGroup(ref, workspaceId: wsId, in: $0) ?? $0 }
+            }
         case .separator:
             break
         }
@@ -681,44 +745,81 @@ final class DockController {
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
-    // MARK: drag to arrange
+    // MARK: drag to arrange and groups
 
-    /// Saves the order after a drag in the Dock: element `id` of `group`
-    /// moved from position `from` to `to` of its list in the current
-    /// workspace (`DockArrange`). The change goes through the merging save
-    /// of `config.json`, so Settings shows it. Returns true when it was
-    /// written.
-    fileprivate func reorder(_ group: DockDragGroup, id: String, from: Int, to: Int) -> Bool {
+    /// Saves a drop in the Dock or in a group's panel (`DockArrange.dropping`)
+    /// for the current workspace. `id` is the dragged element of a `row`
+    /// source; the row must still have it at that index. The change goes
+    /// through the merging save of `config.json`, so Settings shows it.
+    /// Returns true when it was written.
+    func drop(id: String, source: DockArrange.Source, destination: DockArrange.Destination) -> Bool {
         let base = config
         let wsId = workspace.id
-        let changed: FreeDeskConfig?
-        switch group {
-        case .apps:
-            guard content.apps.indices.contains(from), content.apps[from].id == id else { return false }
-            changed = DockArrange.movingApp(from: from, to: to, apps: content.apps, workspaceId: wsId, in: base)
-        case .folders:
-            guard content.folders.indices.contains(from), content.folders[from].id == id else { return false }
-            changed = DockArrange.movingFolder(from: content.folders[from].index, to: to, workspaceId: wsId, in: base)
-        case .links:
-            guard content.links.indices.contains(from), content.links[from].id == id else { return false }
-            changed = DockArrange.movingLink(from: content.links[from].index, to: to, workspaceId: wsId, in: base)
-        case .widgets:
-            guard content.widgets.indices.contains(from), "widget:" + content.widgets[from] == id else { return false }
-            changed = DockArrange.movingWidget(from: from, to: to, shown: content.widgets, workspaceId: wsId, in: base)
+        if case .row(let i) = source {
+            guard content.items.indices.contains(i), content.items[i].id == id else { return false }
         }
-        guard let changed else {
-            freedeskLog("dock: \(id) cannot move to position \(to + 1) (not pinnable or no change)")
+        guard let changed = DockArrange.dropping(source, at: destination, row: content.items, workspaceId: wsId, in: base) else {
+            freedeskLog("dock: \(id) cannot be dropped at \(destination) (not an app that can be kept, or no change)")
             return false
         }
         switch appConfig.save(changed, base: base) {
         case .saved, .merged:
-            freedeskLog("dock: moved \(id) to position \(to + 1) in workspace \(wsId)")
+            freedeskLog("dock: dropped \(id) at \(destination) in workspace \(wsId)")
+            // Show the new row at once, so the bar does not show the old
+            // order between the drop and the file watcher's reload.
+            scheduleRefresh()
             return true
         default:
-            freedeskLog("dock: the new order of \(id) was not written to config.json")
+            freedeskLog("dock: the drop of \(id) was not written to config.json")
             return false
         }
     }
+
+    /// Renames a group of the current workspace; an empty name is ignored.
+    func renameGroup(_ groupId: String, to name: String) {
+        let wsId = workspace.id
+        guard let changed = DockGroups.renaming(groupId: groupId, to: name, workspaceId: wsId, in: config) else { return }
+        let base = config
+        appConfig.save(changed, base: base)
+    }
+
+    private func showGroupMenu(_ groupId: String, event: NSEvent, view: NSView) {
+        guard let group = content.groups.first(where: { $0.group.id == groupId }) else { return }
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Open \(group.group.name)") { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.groupPanel.show(groupId: groupId, anchor: view)
+        })
+        menu.addItem(ClosureMenuItem(title: "Rename…") { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.groupPanel.show(groupId: groupId, anchor: view, editName: true)
+        })
+        menu.addItem(.separator())
+        let wsId = workspace.id
+        menu.addItem(ClosureMenuItem(title: "Ungroup (the apps stay in the Dock)") { [weak self] in
+            self?.groupPanel.close()
+            self?.edit { DockGroups.ungrouping(groupId: groupId, workspaceId: wsId, in: $0) ?? $0 }
+        })
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    var currentItems: [DockRowItem] { content.items }
+    var activeWorkspaceId: String { workspace.id }
+
+    /// The group of the current Dock content, if it is still shown.
+    func groupEntry(_ groupId: String) -> DockGroupEntry? {
+        content.groups.first { $0.group.id == groupId }
+    }
+
+    /// The Dock that shows a view (a group tile).
+    func dock(containing view: NSView) -> DisplayDock? {
+        docks.values.first { $0.contains(view) }
+    }
+
+    /// The Dock bars, for a drag from a group's panel.
+    var bars: [DockBarView] { docks.values.map(\.barView) }
+
+    func showMenu(forApp id: String, event: NSEvent, view: NSView) { showAppMenu(id, event: event, view: view) }
 
     // MARK: app tiles
 
@@ -764,13 +865,16 @@ final class DisplayDock {
             guard let self else { return }
             self.controller?.previews.dismiss(anchoredIn: self.window)
         }
-        bar.onReorder = { [weak self] group, id, from, to in
-            self?.controller?.reorder(group, id: id, from: from, to: to) ?? false
+        bar.onDrop = { [weak self] id, source, destination in
+            self?.controller?.drop(id: id, source: source, destination: destination) ?? false
         }
         bar.onPointerEnter = { [weak self] in self?.hideWork?.cancel() }
     }
 
     var frame: CGRect { window.frame }
+    var barView: DockBarView { bar }
+
+    func contains(_ view: NSView) -> Bool { view.window === window }
 
     func update(screen: NSScreen, elements: [DockRowElement], autoHide: Bool) {
         bar.setElements(elements)
@@ -908,6 +1012,7 @@ final class DisplayDock {
                 guard let self, self.autoHide, self.window.alphaValue > 0 else { timer.invalidate(); return }
                 let near = self.window.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
                     || self.controller?.previews.isPointerInPanel == true
+                    || self.controller?.groupPanel.isOpen == true
                 if near { awaySince = nil; return }
                 if awaySince == nil { awaySince = Date() }
                 if let since = awaySince, Date().timeIntervalSince(since) >= 0.6 {
@@ -930,6 +1035,7 @@ final class DisplayDock {
         guard autoHide else { return }
         if window.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { return }
         if controller?.previews.isPointerInPanel == true { return }
+        if controller?.groupPanel.isOpen == true { return }
         controller?.previews.dismiss(anchoredIn: window)
         window.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup { ctx in

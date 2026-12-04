@@ -480,11 +480,11 @@ struct ScreenshotConfigTests {
         c.workspaces = [Workspace(id: "w", name: "W", shortcut: "", widgets: ["calendar"])]
         c.dock.appWidgets = []
         #expect(!c.usesScreenshots)
-        c.workspaces[0].widgets.append("screenshots")
+        c.workspaces[0].items.append(.widget("screenshots"))
         #expect(c.usesScreenshots && c.managesMacOSScreenshots)
         c.widgets.screenshots.changeMacOSSettings = false
         #expect(c.usesScreenshots && !c.managesMacOSScreenshots)
-        c.workspaces[0].widgets = []
+        c.workspaces[0].items.removeAll { $0.widgetId != nil }
         c.dock.appWidgets = [AppWidget(bundleId: "com.example.app", widget: "screenshots")]
         #expect(c.usesScreenshots)
     }

@@ -12,7 +12,8 @@ func exampleText() throws -> String {
 }
 
 /// The example with `schemaVersion` 1, for tests of a migration from
-/// version 1. Its content is already in the version 2 shape.
+/// version 1. Its content is already in the current shape (the steps leave
+/// parts that are already new unchanged).
 func exampleV1Text() throws -> String {
     try exampleText().replacingOccurrences(of: #""schemaVersion": \#(FreeDeskConfig.currentSchemaVersion)"#,
                                            with: #""schemaVersion": 1"#)
@@ -36,10 +37,11 @@ struct ConfigModelTests {
     func decodeExample() throws {
         let result = load(try exampleText())
         let c = try #require(result.document, "issues: \(result.issues)")
-        #expect(c.schemaVersion == 2)
+        #expect(c.schemaVersion == 3)
         #expect(c.workspaces.map(\.name) == ["Work", "Personal"])
-        #expect(c.workspaces[0].apps.contains("instance:research"))
-        #expect(c.workspaces[0].folders == [FolderEntry(path: "~/Documents/Example", label: "Example")])
+        #expect(c.workspaces[0].allApps.contains(.instance("research")))
+        #expect(c.workspaces[0].groups.map(\.name) == ["Browsers"])
+        #expect(c.workspaces[0].folderEntries == [FolderEntry(path: "~/Documents/Example", label: "Example")])
         #expect(c.dock.hideApps == [HideRule(kind: .bundleId, value: "com.google.chrome.for.testing"),
                                     HideRule(kind: .namePattern, value: "Chromium")])
         #expect(c.dock.instances.first?.startCommand.first == "/usr/bin/open")
@@ -108,7 +110,7 @@ struct ConfigModelTests {
         #expect(c.widgets == FreeDeskConfig.defaults.widgets)
         #expect(c.notch == FreeDeskConfig.defaults.notch)
         #expect(c.dictation == DictationSettings())
-        #expect(c.workspaces[0].apps.isEmpty)
+        #expect(c.workspaces[0].items.isEmpty)
     }
 }
 
@@ -128,13 +130,23 @@ struct ConfigValidationTests {
          "workspaces[0].shortcut", "\"1\" needs at least one modifier (cmd, ctrl, opt or shift)"),
         ("shortcut used twice", { $0["workspaces"] = workspaces($0) { $0[1]["shortcut"] = .string("opt+cmd+1") } },
          "workspaces[1].shortcut", "⌥⌘1 is already used by workspaces[0].shortcut"),
-        ("unknown instance", { $0["workspaces"] = workspaces($0) { $0[0]["apps"] = .array([.string("instance:nope")]) } },
-         "workspaces[0].apps[0]", "\"instance:nope\": there is no instance rule \"nope\" in dock.instances"),
-        ("unknown widget", { $0["workspaces"] = workspaces($0) { $0[1]["widgets"] = .array([.string("weather-radar")]) } },
-         "workspaces[1].widgets[0]", ConfigValidator.unknownWidgetMessage("weather-radar", .defaults)),
+        ("unknown instance", { $0["workspaces"] = workspaces($0) {
+            $0[0]["items"] = .array([.object(JSONObject([("instance", .string("nope"))]))]) } },
+         "workspaces[0].items[0].instance", "there is no instance rule \"nope\" in dock.instances"),
+        ("unknown widget", { $0["workspaces"] = workspaces($0) {
+            $0[1]["items"] = .array([.object(JSONObject([("widget", .string("weather-radar"))]))]) } },
+         "workspaces[1].items[0].widget", ConfigValidator.unknownWidgetMessage("weather-radar", .defaults)),
         ("link without scheme", { $0["workspaces"] = workspaces($0) {
-            $0[0]["links"] = .array([.object(JSONObject([("url", .string("example.com")), ("label", .string("x"))]))]) } },
-         "workspaces[0].links[0].url", "\"example.com\" is not a URL with a scheme (for example https://example.com)"),
+            $0[0]["items"] = .array([.object(JSONObject([("link", .string("example.com")), ("label", .string("x"))]))]) } },
+         "workspaces[0].items[0].link", "\"example.com\" is not a URL with a scheme (for example https://example.com)"),
+        ("item with two kinds", { $0["workspaces"] = workspaces($0) {
+            $0[0]["items"] = .array([.object(JSONObject([("app", .string("com.example.a")), ("widget", .string("calendar"))]))]) } },
+         "workspaces[0].items[0]", "set only one of \"app\", \"widget\""),
+        ("widget in a group", { $0["workspaces"] = workspaces($0) {
+            $0[0]["items"] = .array([.object(JSONObject([("group", .string("g")), ("name", .string("G")), ("apps", .array([
+                .object(JSONObject([("app", .string("com.example.a"))])), .object(JSONObject([("widget", .string("calendar"))])),
+            ]))]))]) } },
+         "workspaces[0].items[0].apps[1]", "a group holds only apps and instances, not a widget"),
         ("unknown display", { $0["dock"]?["display"] = .string("left") },
          "dock.display", "\"left\" is not a display; use \"built-in\", \"main\" or \"uuid:<display UUID>\""),
         ("unknown visibility", { $0["dock"]?["visibility"] = .string("sometimes") },
@@ -271,10 +283,10 @@ struct ConfigMigrationTests {
 
     @Test("A newer version is refused with a message")
     func newer() throws {
-        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": 2"#, with: #""schemaVersion": 7"#)
+        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": 3"#, with: #""schemaVersion": 7"#)
         let issues = load(text).issues
         #expect(issues == [ConfigIssue(path: JSONPath("schemaVersion"),
-                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to 2",
+                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to 3",
                                        line: 2)])
     }
 
@@ -373,5 +385,103 @@ struct ConfigSchemaTests {
         let (example, _) = try JSONParser.parse(try exampleText())
         #expect(Self.undocumented(example, schema, schema, "") == [])
         #expect(Self.undocumented(FreeDeskConfig.defaults.json(), schema, schema, "") == [])
+    }
+}
+
+@Suite("Migration to one items list (version 2 → 3)")
+struct ItemsMigrationTests {
+    /// A version 2 file in the shape of a real one: apps with an instance,
+    /// widgets, empty folders and links, keys in their usual order.
+    static let v2 = """
+    {
+      "schemaVersion": 2,
+      "workspaces": [
+        {
+          "id": "work",
+          "name": "Work",
+          "shortcut": "cmd+opt+1",
+          "apps": ["com.apple.finder", "com.example.mail", "com.example.browser", "instance:research"],
+          "widgets": ["calendar", "system", "workspace"],
+          "folders": [{ "path": "~/Documents/Example", "label": "Example" }],
+          "links": [{ "url": "https://example.com", "label": "Example" }]
+        },
+        {
+          "id": "personal",
+          "name": "Personal",
+          "shortcut": "cmd+opt+2",
+          "apps": ["com.apple.finder"],
+          "widgets": ["calendar"],
+          "folders": [],
+          "links": []
+        }
+      ],
+      "dock": {
+        "instances": [
+          { "id": "research", "label": "Research", "bundleId": "com.example.browser", "argumentContains": "example-profile" }
+        ]
+      }
+    }
+    """
+
+    @Test("Apps, then folders, links and widgets, each in its order, become one list")
+    func order() throws {
+        let result = load(Self.v2)
+        guard case .valid(let c, let from) = result else { Issue.record("not valid: \(result.issues)"); return }
+        #expect(from == 2)
+        #expect(c.schemaVersion == 3)
+        #expect(c.workspaces[0].items == [
+            .app(.bundle("com.apple.finder")), .app(.bundle("com.example.mail")), .app(.bundle("com.example.browser")),
+            .app(.instance("research")),
+            .folder(FolderEntry(path: "~/Documents/Example", label: "Example")),
+            .link(LinkEntry(url: "https://example.com", label: "Example")),
+            .widget("calendar"), .widget("system"), .widget("workspace"),
+        ])
+        #expect(c.workspaces[1].items == [.app(.bundle("com.apple.finder")), .widget("calendar")])
+    }
+
+    @Test("The Dock shows the migrated list in the order version 2 showed")
+    func sameDockOrder() throws {
+        let c = try #require(load(Self.v2).document)
+        let row = DockModel.build(workspace: c.workspaces[0], settings: c.dock, processes: []).items.map(\.id)
+        #expect(row == ["app:com.apple.finder", "app:com.example.mail", "app:com.example.browser", "instance:research",
+                        "folder:4:~/Documents/Example", "link:5:https://example.com",
+                        "widget:calendar", "widget:system", "widget:workspace"])
+    }
+
+    @Test("items takes the place of apps; other keys keep their place and unknown keys stay")
+    func keyOrder() throws {
+        let text = Self.v2.replacingOccurrences(of: #""shortcut": "cmd+opt+2","#, with: #""shortcut": "cmd+opt+2", "note": "kept","#)
+        let (doc, _) = try JSONParser.parse(text)
+        let r = try ConfigMigrator.standard.migrate(doc)
+        guard case .object(let root) = r.document, case .array(let ws)? = root["workspaces"], case .object(let w1) = ws[1] else {
+            Issue.record("no workspaces"); return
+        }
+        #expect(w1.keys == ["id", "name", "shortcut", "note", "items"])
+        #expect(r.documentVersion == 3)
+    }
+
+    @Test("A wrong type stops the migration with its path")
+    func wrongType() throws {
+        let text = Self.v2.replacingOccurrences(of: #""widgets": ["calendar"],"#, with: #""widgets": "calendar","#)
+        let (doc, _) = try JSONParser.parse(text)
+        #expect(throws: ConfigMigrator.Failure.stepFailed(from: 2, message: "workspaces[1].widgets: expected a list, found a string")) {
+            try ConfigMigrator.standard.migrate(doc)
+        }
+    }
+
+    @Test("A workspace with both items and apps is refused")
+    func both() throws {
+        let text = Self.v2.replacingOccurrences(of: #""widgets": ["calendar"],"#, with: #""widgets": ["calendar"], "items": [],"#)
+        let (doc, _) = try JSONParser.parse(text)
+        #expect(throws: ConfigMigrator.Failure.self) { try ConfigMigrator.standard.migrate(doc) }
+    }
+
+    @Test("The migrated file is written in the version 3 format and reads back the same")
+    func roundTrip() throws {
+        let c = try #require(load(Self.v2).document)
+        let again = try #require(load(c.fileText()).document)
+        #expect(again == c)
+        #expect(c.fileText().contains(#""items": ["#))
+        #expect(!c.fileText().contains(#""apps": ["com"#))
     }
 }

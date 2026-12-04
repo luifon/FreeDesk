@@ -10,7 +10,7 @@ struct ConfigFeaturesTests {
         #expect(c.usesCalendar)
         c.notch.pages = ["finance"]
         #expect(c.usesCalendar)  // workspaces still list the calendar widget
-        for i in c.workspaces.indices { c.workspaces[i].widgets.removeAll { $0 == "calendar" } }
+        for i in c.workspaces.indices { c.workspaces[i].removeWidget("calendar") }
         #expect(!c.usesCalendar)
         c.notch.pages = ["meetings"]
         #expect(c.usesCalendar)
@@ -19,7 +19,7 @@ struct ConfigFeaturesTests {
     @Test("The calendar on an app tile alone turns calendar reading on; each surface is separate")
     func calendarOnAppTileOnly() {
         var c = FreeDeskConfig.defaults
-        for i in c.workspaces.indices { c.workspaces[i].widgets.removeAll { $0 == "calendar" } }
+        for i in c.workspaces.indices { c.workspaces[i].removeWidget("calendar") }
         c.notch.pages = ["finance"]
         #expect(!c.usesCalendar)
         c.dock.appWidgets = [AppWidget(bundleId: "com.apple.iCal", widget: "calendar")]

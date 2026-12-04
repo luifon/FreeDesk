@@ -228,7 +228,7 @@ private struct CustomWidgetRow: View {
                 IconButton(symbol: "minus", help: "Remove this widget", destructive: true) {
                     let id = c.wrappedValue.id
                     model.draft.widgets.custom.remove(at: index)
-                    for w in model.draft.workspaces.indices { model.draft.workspaces[w].widgets.removeAll { $0 == id } }
+                    for w in model.draft.workspaces.indices { model.draft.workspaces[w].removeWidget(id) }
                     model.draft.dock.appWidgets.removeAll { $0.widget == id }
                 }
             }

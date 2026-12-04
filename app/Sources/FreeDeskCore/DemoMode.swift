@@ -72,9 +72,30 @@ public enum DemoMode {
     )
 
     /// The bundle ids that a configuration names in its workspaces (plain
-    /// bundle ids; `instance:` entries are left out). In demo mode only these
+    /// bundle ids, also of group members; instances are left out). In demo mode only these
     /// apps are in the Dock and in workspaces.
     public static func namedApps(_ config: FreeDeskConfig) -> Set<String> {
-        Set(config.workspaces.flatMap(\.apps).filter { !$0.hasPrefix(Workspace.instancePrefix) })
+        Set(config.workspaces.flatMap(\.allApps).compactMap { if case .bundle(let id) = $0 { id } else { nil } })
+    }
+
+    /// Synthetic notification badges by bundle id. In demo mode the Dock
+    /// shows these in place of the macOS Dock's badges, whether the app
+    /// runs or not, so a recording shows badges and a group's total without
+    /// any real message count.
+    public static let badges: [String: String] = [
+        "com.apple.Notes": "3",
+        "com.apple.iCal": "1",
+        "com.apple.TextEdit": "12",
+    ]
+
+    /// The demo badges of the Dock's app entries, by entry id.
+    public static func badges(for apps: [DockAppEntry]) -> [String: String] {
+        var out: [String: String] = [:]
+        for app in apps {
+            guard let id = app.bundleId,
+                  let badge = badges.first(where: { $0.key.caseInsensitiveCompare(id) == .orderedSame })?.value else { continue }
+            out[app.id] = badge
+        }
+        return out
     }
 }

@@ -3,8 +3,9 @@ import FreeDeskCore
 
 /// Where widget tiles enter the Dock.
 ///
-/// The Dock reserves one slot per id in the workspace's `widgets` list (after
-/// the apps, folders and links), and one slot for each app named in
+/// The Dock reserves one slot per widget item of the workspace's `items`
+/// list (at its place among the apps, groups, folders and links), and one
+/// slot for each app named in
 /// `dock.appWidgets` (in place of the app's icon). The widget host (P2)
 /// fills them by setting `DockWidgetSlots.provider`. Until a provider returns
 /// a view for an id, the Dock shows a placeholder tile that says the widget

@@ -1,44 +1,46 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "workspaces": [
     {
       "id": "work",
       "name": "Work",
       "shortcut": "cmd+opt+1",
-      "apps": [
-        "com.apple.finder",
-        "com.apple.mail",
-        "com.google.Chrome",
-        "instance:research",
-        "com.spotify.client"
-      ],
-      "widgets": [
-        "calendar",
-        "tasks",
-        "system",
-        "clocks",
-        "focus",
-        "controls",
-        "screenshots",
-        "quick-note",
-        "actions",
-        "workspace"
-      ],
-      "folders": [
-        { "path": "~/Documents/Example", "label": "Example" }
-      ],
-      "links": [
-        { "url": "https://example.com", "label": "Example" }
+      "items": [
+        { "app": "com.apple.finder" },
+        { "app": "com.apple.mail" },
+        {
+          "group": "group-1",
+          "name": "Browsers",
+          "apps": [
+            { "app": "com.google.Chrome" },
+            { "instance": "research" }
+          ]
+        },
+        { "widget": "calendar" },
+        { "widget": "tasks" },
+        { "app": "com.spotify.client" },
+        { "widget": "system" },
+        { "widget": "clocks" },
+        { "widget": "focus" },
+        { "widget": "controls" },
+        { "widget": "screenshots" },
+        { "widget": "quick-note" },
+        { "folder": "~/Documents/Example", "label": "Example" },
+        { "link": "https://example.com", "label": "Example" },
+        { "widget": "actions" },
+        { "widget": "workspace" }
       ]
     },
     {
       "id": "personal",
       "name": "Personal",
       "shortcut": "cmd+opt+2",
-      "apps": ["com.apple.finder", "com.spotify.client"],
-      "widgets": ["calendar", "workspace"],
-      "folders": [],
-      "links": []
+      "items": [
+        { "app": "com.apple.finder" },
+        { "app": "com.spotify.client" },
+        { "widget": "calendar" },
+        { "widget": "workspace" }
+      ]
     }
   ],
   "dock": {

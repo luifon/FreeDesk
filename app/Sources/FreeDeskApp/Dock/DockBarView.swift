@@ -1,14 +1,16 @@
 import AppKit
 import FreeDeskCore
 
-/// One element of a Dock row, ready to lay out.
+/// One element of a Dock row, ready to lay out. Elements are the items of
+/// `DockContent.items`, in the same order.
 struct DockRowElement {
-    enum Kind { case view(NSView), separator }
     let id: String
-    let kind: Kind
+    let view: NSView
     let width: CGFloat
-    /// The list a drag can move this element in; `nil` for separators.
-    var dragGroup: DockDragGroup? = nil
+    /// An app (it can be dropped onto an app or a group).
+    var isApp = false
+    /// An app or a group: an app dropped onto it makes or joins a group.
+    var acceptsApps = false
 }
 
 /// The Dock bar: the rounded background and border, and the row of items
@@ -31,11 +33,17 @@ struct DockRowElement {
 /// event puts every item back at its normal place.
 ///
 /// Drag to arrange: a press on an item that moves `DockArrange.dragThreshold`
-/// points becomes a drag. The item follows the pointer inside its own list
-/// (apps, folders, links or widget tiles), the other items of the list move
-/// aside to show where it will land, and near an edge the row scrolls. On
-/// release `onReorder` saves the new order. A press without movement stays a
-/// click.
+/// points becomes a drag. The item follows the pointer along the whole row
+/// (apps, groups, widget tiles, folders and links in one list), the other
+/// items move aside to show where it will land, and near an edge the row
+/// scrolls. A dragged app whose center is over the middle of another app
+/// or a group (`DockArrange.ontoTarget`) drops onto it: that item shows
+/// the drop border and the others stay. On release `onDrop` saves the
+/// change. A press without movement stays a click.
+///
+/// An app dragged from a group's panel uses `externalDrag(at:)`: the bar
+/// shows the drop border on an app or group, or a marker where the app
+/// will be inserted.
 final class DockBarView: NSView {
     let scrollView = DockScrollView()
     private let row = DockRowDocumentView()
@@ -49,10 +57,11 @@ final class DockBarView: NSView {
     var onPointerExit: (() -> Void)?
     /// A drag started (the Dock closes window previews).
     var onDragBegan: (() -> Void)?
-    /// A drag ended with element `id` of `group` moved from position `from`
-    /// to position `to` of its list. Returns true when the new order was
-    /// saved; the bar then keeps it, otherwise it puts the item back.
-    var onReorder: ((_ group: DockDragGroup, _ id: String, _ from: Int, _ to: Int) -> Bool)?
+    /// A drag ended: element `id` at `source` dropped at `destination`
+    /// (indices of the row's elements). Returns true when the change was
+    /// saved; the bar then keeps a moved item at its new place until the
+    /// new row arrives, otherwise it puts the item back.
+    var onDrop: ((_ id: String, _ source: DockArrange.Source, _ destination: DockArrange.Destination) -> Bool)?
     private var hoverArea: NSTrackingArea?
     /// Fires when no scroll event came for `restDelay`.
     private var restTimer: Timer?
@@ -80,15 +89,16 @@ final class DockBarView: NSView {
     }
     private struct Drag {
         let element: Int
-        let group: DockDragGroup
-        /// Element indices of the group, in row order.
-        let members: [Int]
-        let dragged: Int
         let widths: [CGFloat]
         let startX: CGFloat
         let grabOffset: CGFloat
         var target: Int
+        /// The element the dragged app drops onto, if any.
+        var onto: Int?
     }
+    /// The element that shows the drop border during an external drag.
+    private var externalOnto: Int?
+    private let insertMarker = DockInsertMarker()
     private var press: Press?
     private var drag: Drag?
     private var mouseMonitor: Any?
@@ -170,12 +180,7 @@ final class DockBarView: NSView {
             deferredElements = elements
             return
         }
-        let slots: [DockSlot] = elements.map {
-            switch $0.kind {
-            case .view: return .item(id: $0.id, width: $0.width)
-            case .separator: return .separator
-            }
-        }
+        let slots: [DockSlot] = elements.map { .item(id: $0.id, width: $0.width) }
         let (xs, width) = DockLayout.positions(slots)
         contentWidth = width
         let innerHeight = DockMetrics.height - 2 * DockMetrics.borderWidth
@@ -183,17 +188,10 @@ final class DockBarView: NSView {
 
         clearRestLayout(animated: false)
         var keep = Set<ObjectIdentifier>()
-        var separators = row.subviews.compactMap { $0 as? DockSeparatorView }
         var views: [NSView] = []
         normalX = [:]
         for (element, x) in zip(elements, xs) {
-            let view: NSView
-            switch element.kind {
-            case .view(let v):
-                view = v
-            case .separator:
-                view = separators.popLast() ?? DockSeparatorView()
-            }
+            let view = element.view
             keep.insert(ObjectIdentifier(view))
             views.append(view)
             let rowX = x - DockMetrics.borderWidth
@@ -216,7 +214,6 @@ final class DockBarView: NSView {
     /// Height of a row view: an app, folder or link item spans the inner
     /// height (icon and running dot), a widget tile is `itemSize` high.
     private static func rowHeight(of view: NSView) -> CGFloat {
-        if view is DockSeparatorView { return DockMetrics.separatorHeight }
         if view is DockItemView { return DockMetrics.appItemHeight }
         return DockMetrics.itemSize
     }
@@ -224,7 +221,6 @@ final class DockBarView: NSView {
     /// The y position in the (not flipped) row: icons and tiles share the
     /// top `DockMetrics.itemTop`; separators are centered.
     private static func rowY(of view: NSView, innerHeight: CGFloat) -> CGFloat {
-        if view is DockSeparatorView { return ((innerHeight - DockMetrics.separatorHeight) / 2).rounded() }
         if view is DockItemView { return 0 }
         return innerHeight - DockMetrics.itemTop - DockMetrics.itemSize
     }
@@ -252,10 +248,9 @@ final class DockBarView: NSView {
         applyRestLayout(animated: false)
     }
 
-    /// The left edges of the items (separators excluded) without the rest
-    /// layout, left to right.
+    /// The left edges of the items without the rest layout, left to right.
     private var itemMinXs: [CGFloat] {
-        elementViews.filter { !($0 is DockSeparatorView) }.compactMap { normalX[ObjectIdentifier($0)] }.sorted()
+        elementViews.compactMap { normalX[ObjectIdentifier($0)] }.sorted()
     }
 
     // MARK: scrolling and rest
@@ -392,8 +387,7 @@ final class DockBarView: NSView {
             press = nil
             guard drag == nil, !event.modifierFlags.contains(.control) else { return event }
             let p = row.convert(event.locationInWindow, from: nil)
-            if let i = elements.indices.first(where: { elements[$0].dragGroup != nil && !elementViews[$0].isHidden
-                && elementViews[$0].frame.contains(p) }) {
+            if let i = elements.indices.first(where: { !elementViews[$0].isHidden && elementViews[$0].frame.contains(p) }) {
                 press = Press(element: i, start: event.locationInWindow)
             }
             return event
@@ -418,19 +412,16 @@ final class DockBarView: NSView {
 
     private func beginDrag(_ press: Press, pointer: NSPoint) {
         self.press = nil
-        guard let group = elements[press.element].dragGroup else { return }
+        guard elements.indices.contains(press.element), let first = elementViews.first else { return }
         restTimer?.invalidate()
         restTimer = nil
         isScrolling = false
         clearRestLayout(animated: false)
-        let members = elements.indices.filter { elements[$0].dragGroup == group }
-        guard let dragged = members.firstIndex(of: press.element), let first = members.first else { return }
         let view = elementViews[press.element]
         let startRowX = row.convert(press.start, from: nil).x
-        drag = Drag(element: press.element, group: group, members: members, dragged: dragged,
-                    widths: members.map { elementViews[$0].frame.width },
-                    startX: normalX[ObjectIdentifier(elementViews[first])] ?? elementViews[first].frame.minX,
-                    grabOffset: startRowX - view.frame.minX, target: dragged)
+        drag = Drag(element: press.element, widths: elementViews.map { $0.frame.width },
+                    startX: normalX[ObjectIdentifier(first)] ?? first.frame.minX,
+                    grabOffset: startRowX - view.frame.minX, target: press.element)
         (view as? DockControlView)?.cancelPress()
         (view as? WidgetTileView)?.cancelPress()
         (view as? DockItemView)?.isDragging = true
@@ -451,26 +442,36 @@ final class DockBarView: NSView {
         updateDrag(pointer: pointer)
     }
 
-    /// Moves the dragged view under the pointer (inside its list's range)
-    /// and the other views of the list to the places they take if the item
-    /// lands at the current target.
+    /// Moves the dragged view under the pointer (inside the row) and the
+    /// other views to the places they take if the item lands at the current
+    /// target. A dragged app over the middle of an app or a group drops onto
+    /// it; the other views then stay where they are.
     private func updateDrag(pointer: NSPoint) {
         guard var d = drag else { return }
         let view = elementViews[d.element]
         let rowX = row.convert(pointer, from: nil).x
-        let range = DockArrange.dragRange(widths: d.widths, dragged: d.dragged, startX: d.startX)
+        let range = DockArrange.dragRange(widths: d.widths, dragged: d.element, startX: d.startX)
         let minX = min(range.upperBound, max(range.lowerBound, rowX - d.grabOffset))
         view.setFrameOrigin(NSPoint(x: minX, y: view.frame.minY))
-        let target = DockArrange.targetIndex(widths: d.widths, dragged: d.dragged, centerX: minX + view.frame.width / 2,
-                                             startX: d.startX)
+        let centerX = minX + view.frame.width / 2
         NSCursor.closedHand.set()
+        let candidates = elements[d.element].isApp ? Set(elements.indices.filter { elements[$0].acceptsApps }) : []
+        let step = DockArrange.dragStep(widths: d.widths, dragged: d.element, target: d.target, centerX: centerX,
+                                        startX: d.startX, candidates: candidates)
+        if step.onto != d.onto {
+            if let old = d.onto { (elementViews[old] as? DockItemView)?.isDropTarget = false }
+            if let new = step.onto { (elementViews[new] as? DockItemView)?.isDropTarget = true }
+            d.onto = step.onto
+            drag = d
+        }
+        let target = step.target
         guard target != d.target else { return }
         d.target = target
         drag = d
-        let xs = DockArrange.positions(widths: d.widths, order: DockArrange.order(count: d.widths.count, moving: d.dragged, to: target),
+        let xs = DockArrange.positions(widths: d.widths, order: DockArrange.order(count: d.widths.count, moving: d.element, to: target),
                                        startX: d.startX)
-        let others = d.members.indices.filter { $0 != d.dragged }
-        move(others.map { elementViews[d.members[$0]] }, to: others.map { xs[$0] }, animated: true)
+        let others = elementViews.indices.filter { $0 != d.element }
+        move(others.map { elementViews[$0] }, to: others.map { xs[$0] }, animated: true)
     }
 
     /// Scrolls the row while the pointer is within the fade width of an
@@ -496,11 +497,16 @@ final class DockBarView: NSView {
         (view as? DockItemView)?.isDragging = false
         var reordered = elements
         var saved = false
-        if d.target != d.dragged {
-            saved = onReorder?(d.group, elements[d.element].id, d.dragged, d.target) ?? false
+        if let onto = d.onto {
+            (elementViews[onto] as? DockItemView)?.isDropTarget = false
+            saved = onDrop?(elements[d.element].id, .row(d.element), .onto(onto)) ?? false
+            // The dropped app leaves the row with the next row from the
+            // configuration; until then it shows at its old place.
+        } else if d.target != d.element {
+            saved = onDrop?(elements[d.element].id, .row(d.element), .position(d.target)) ?? false
             if saved {
-                let order = DockArrange.order(count: d.members.count, moving: d.dragged, to: d.target)
-                for (slot, source) in order.enumerated() { reordered[d.members[slot]] = elements[d.members[source]] }
+                let order = DockArrange.order(count: elements.count, moving: d.element, to: d.target)
+                reordered = order.map { elements[$0] }
             }
         }
         // Elements that arrived during the drag: without a saved change they
@@ -515,6 +521,53 @@ final class DockBarView: NSView {
         settle(animated: true)
         syncItemHover()
         (view.isPointerInside ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+
+    // MARK: drag from a group's panel
+
+    /// The drop at a screen point for an app dragged from a group's panel:
+    /// onto the app or group under the point's middle zone, or a position
+    /// in the row; `nil` when the point is not over the bar. Shows the drop
+    /// border or the insert marker.
+    func externalDrag(at screenPoint: NSPoint) -> DockArrange.Destination? {
+        guard let window, drag == nil, window.frame.insetBy(dx: 0, dy: -8).contains(screenPoint) else {
+            endExternalDrag()
+            return nil
+        }
+        let x = row.convert(window.convertPoint(fromScreen: screenPoint), from: nil).x
+        var onto: Int?
+        for i in elements.indices where elements[i].acceptsApps && !elementViews[i].isHidden {
+            let f = elementViews[i].frame
+            if abs(x - f.midX) <= f.width * DockArrange.ontoZone / 2 { onto = i; break }
+        }
+        if onto != externalOnto {
+            if let old = externalOnto, elementViews.indices.contains(old) { (elementViews[old] as? DockItemView)?.isDropTarget = false }
+            if let new = onto { (elementViews[new] as? DockItemView)?.isDropTarget = true }
+            externalOnto = onto
+        }
+        if let onto {
+            insertMarker.removeFromSuperview()
+            return .onto(onto)
+        }
+        let index = elementViews.filter { !$0.isHidden && $0.frame.midX < x }.count
+        let visible = elementViews.filter { !$0.isHidden }
+        let markerX: CGFloat
+        if index == 0 { markerX = (visible.first?.frame.minX ?? 0) - DockMetrics.gap / 2 }
+        else if index >= visible.count { markerX = (visible.last?.frame.maxX ?? 0) + DockMetrics.gap / 2 }
+        else { markerX = (visible[index - 1].frame.maxX + visible[index].frame.minX) / 2 }
+        let h = DockMetrics.separatorHeight
+        insertMarker.frame = NSRect(x: markerX - 1, y: ((row.bounds.height - h) / 2).rounded(), width: 2, height: h)
+        if insertMarker.superview !== row { row.addSubview(insertMarker) }
+        // Row positions count hidden items too.
+        let rowIndex = index < visible.count ? (elementViews.firstIndex(of: visible[index]) ?? elementViews.count) : elementViews.count
+        return .position(rowIndex)
+    }
+
+    /// Removes the drop border and the insert marker.
+    func endExternalDrag() {
+        if let old = externalOnto, elementViews.indices.contains(old) { (elementViews[old] as? DockItemView)?.isDropTarget = false }
+        externalOnto = nil
+        insertMarker.removeFromSuperview()
     }
 
     override func rightMouseDown(with event: NSEvent) { onBackgroundRightClick?(event) }

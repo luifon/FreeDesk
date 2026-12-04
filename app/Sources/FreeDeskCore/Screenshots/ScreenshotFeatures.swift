@@ -7,7 +7,7 @@ extension FreeDeskConfig {
     /// changes the macOS screenshot settings only then.
     public var usesScreenshots: Bool {
         let id = BuiltInWidget.screenshots.rawValue
-        return workspaces.contains { $0.widgets.contains(id) } || dock.appWidgets.contains { $0.widget == id }
+        return workspaces.contains { $0.widgetIds.contains(id) } || dock.appWidgets.contains { $0.widget == id }
     }
 
     /// FreeDesk keeps the macOS screenshot settings pointed at the folder.
