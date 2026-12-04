@@ -244,7 +244,13 @@ final class WidgetTileView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onClick?(self, event.timestamp) }
     override func rightMouseDown(with event: NSEvent) {
-        if let onRightClick { onRightClick(event, self) } else { super.rightMouseDown(with: event) }
+        guard let onRightClick else { super.rightMouseDown(with: event); return }
+        // The menu is open until `onRightClick` returns; set the hover state
+        // from the pointer position then (`isPointerInside`).
+        onRightClick(event, self)
+        hovering = isPointerInside
+        needsDisplay = true
+        if !hovering { NSCursor.arrow.set() }
     }
 }
 

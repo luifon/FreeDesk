@@ -314,7 +314,14 @@ final class PreviewCardView: NSView {
     }
     override func mouseDown(with event: NSEvent) {}
 
-    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
+    override func rightMouseDown(with event: NSEvent) {
+        // The menu is open until `onRightClick` returns; set the hover state
+        // from the pointer position then (`isPointerInside`).
+        onRightClick?(event)
+        guard selectable else { return }
+        isHovered = isPointerInside
+        (isHovered ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
 
     private func updateBorder() {
         box.layer?.borderColor = (isHovered ? PreviewStyle.hover : PreviewStyle.line).cgColor

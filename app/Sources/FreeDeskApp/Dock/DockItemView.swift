@@ -54,7 +54,7 @@ class DockControlView: NSView {
     override func mouseExited(with event: NSEvent) { isHovered = false; isPressed = false; NSCursor.arrow.set() }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) { onRightClick?(event); return }
+        if event.modifierFlags.contains(.control) { openMenu(event); return }
         isPressed = true
     }
 
@@ -64,7 +64,17 @@ class DockControlView: NSView {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
-    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
+    override func rightMouseDown(with event: NSEvent) { openMenu(event) }
+
+    /// `onRightClick` shows a context menu and returns when the menu closes.
+    /// The hover state is then set from the pointer position, because no
+    /// `mouseExited` arrives while the menu is open (`isPointerInside`).
+    private func openMenu(_ event: NSEvent) {
+        onRightClick?(event)
+        isPressed = false
+        isHovered = isPointerInside
+        (isHovered ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
 
     /// Subclasses redraw their border here.
     func hoverChanged() {}
