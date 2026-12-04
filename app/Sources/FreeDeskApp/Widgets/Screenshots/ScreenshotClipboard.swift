@@ -12,57 +12,90 @@ import FreeDeskCore
 ///   screenshot is many megabytes), for apps that read only TIFF;
 /// - the file URL, so Finder pastes the file itself.
 ///
-/// FreeDesk remembers the pasteboard's change count after it wrote, so it
-/// can show which screenshots are still on the clipboard.
+/// The file data is read on a background queue (`load`); only the write to
+/// the pasteboard runs on the main thread. FreeDesk remembers the change
+/// count after its write (`ClipboardOwnership`), so it shows which
+/// screenshots are still on the clipboard and never rewrites the clipboard
+/// after something else was copied.
 @MainActor
 final class ScreenshotClipboard: NSObject, NSPasteboardItemDataProvider {
+    /// One file, read and ready to write.
+    struct Payload: Sendable {
+        let file: ScreenshotFile
+        let url: URL
+        let data: Data
+    }
+
     private let pasteboard: NSPasteboard
-    /// What FreeDesk wrote last and the change count right after it.
-    private(set) var written: (changeCount: Int, ids: Set<ScreenshotIdentity>)?
+    private(set) var ownership = ClipboardOwnership()
     private var tiffSources: [NSPasteboardItem: URL] = [:]
+    private static let readQueue = DispatchQueue(label: "dev.freedesk.screenshot-clipboard", qos: .userInitiated)
 
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
 
-    /// Writes `files` (in `folder`). Returns false when no file could be
-    /// read (for example deleted in the meantime); the clipboard is then
-    /// left as it was.
-    @discardableResult
-    func copy(_ files: [ScreenshotFile], in folder: URL) -> Bool {
-        var items: [NSPasteboardItem] = []
-        var sources: [NSPasteboardItem: URL] = [:]
-        for f in files {
+    var changeCount: Int { pasteboard.changeCount }
+
+    /// Reads the files. Call off the main thread. Files that cannot be read
+    /// (deleted in the meantime) are left out.
+    nonisolated static func load(_ files: [ScreenshotFile], in folder: URL) -> [Payload] {
+        files.compactMap { f in
             let url = folder.appendingPathComponent(f.name)
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
                 freedeskLog("screenshots: cannot read \(f.name) for the clipboard")
-                continue
+                return nil
             }
+            return Payload(file: f, url: url, data: data)
+        }
+    }
+
+    /// Reads `files` on a background queue, then writes them on the main
+    /// thread when `stillWanted` (checked at that moment) is true.
+    func copyLater(_ files: [ScreenshotFile], in folder: URL, stillWanted: @escaping @MainActor () -> Bool = { true },
+                   done: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        Self.readQueue.async {
+            let payloads = Self.load(files, in: folder)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard stillWanted() else { done(false); return }
+                    done(self.write(payloads))
+                }
+            }
+        }
+    }
+
+    /// Writes read files. Returns false when there is nothing to write or
+    /// the pasteboard refused; the clipboard is then left as it was.
+    @discardableResult
+    func write(_ payloads: [Payload]) -> Bool {
+        guard !payloads.isEmpty else { return false }
+        var items: [NSPasteboardItem] = []
+        var sources: [NSPasteboardItem: URL] = [:]
+        for p in payloads {
             let item = NSPasteboardItem()
-            if let own = Self.ownType(url) { item.setData(data, forType: own) }
-            if Self.ownType(url) != .tiff {
+            let own = Self.ownType(p.url)
+            if let own { item.setData(p.data, forType: own) }
+            if own != .tiff {
                 item.setDataProvider(self, forTypes: [.tiff])
-                sources[item] = url
-            } else {
-                item.setData(data, forType: .tiff)
+                sources[item] = p.url
             }
-            item.setString(url.absoluteString, forType: .fileURL)
+            item.setString(p.url.absoluteString, forType: .fileURL)
             items.append(item)
         }
-        guard !items.isEmpty else { return false }
         pasteboard.clearContents()
         guard pasteboard.writeObjects(items) else {
             freedeskLog("screenshots: the pasteboard refused the screenshot")
             return false
         }
         tiffSources = sources
-        written = (pasteboard.changeCount, Set(files.map(\.identity)))
+        ownership.wrote(Set(payloads.map(\.file.identity)), changeCount: pasteboard.changeCount)
         return true
     }
 
     /// True while the pasteboard still holds what FreeDesk wrote for `id`.
-    func holds(_ id: ScreenshotIdentity) -> Bool {
-        guard let written, written.changeCount == pasteboard.changeCount else { return false }
-        return written.ids.contains(id)
-    }
+    func holds(_ id: ScreenshotIdentity) -> Bool { ownership.holds(id, currentChangeCount: pasteboard.changeCount) }
+
+    /// True while a late member of `group` may rewrite the clipboard.
+    func mayExtend(_ group: [ScreenshotFile]) -> Bool { ownership.mayExtend(group, currentChangeCount: pasteboard.changeCount) }
 
     /// The pasteboard type of the file's own data.
     static func ownType(_ url: URL) -> NSPasteboard.PasteboardType? {

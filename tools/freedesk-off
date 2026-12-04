@@ -155,6 +155,17 @@ restart_dock() {
 apply_backup() {
   local domain="$1" backup="$2"
   shift 2
+  # The JSON type of a key path (bool, integer, float, string, array,
+  # dictionary), empty when it is missing.
+  json_type() { plutil -type "$1" "$backup" 2>/dev/null; }
+  # Sets RAW to the raw value of a key path, exactly: plutil adds one
+  # newline, which is removed; other trailing newlines of a value are kept
+  # (a command substitution would remove them).
+  json_raw() {
+    RAW="$(plutil -extract "$1" raw -o - "$backup" 2>/dev/null; rc=$?; printf x; exit $rc)" || return 1
+    RAW="${RAW%x}"
+    RAW="${RAW%$'\n'}"
+  }
   local -a keys=("$@")
   local format count
   if ! format="$(plutil -extract format raw -o - "$backup" 2>/dev/null)"; then
@@ -174,14 +185,31 @@ apply_backup() {
   local -a ekey epresent etype evalue
   local i key present type value t
   for ((i = 0; i < count; i++)); do
-    key="$(plutil -extract "entries.$i.key" raw -o - "$backup" 2>/dev/null)" || { echo "error: entry $i has no key" >&2; return 4; }
+    [ "$(json_type "entries.$i.key")" = string ] || { echo "error: entry $i has no key (a string)" >&2; return 4; }
+    json_raw "entries.$i.key" || { echo "error: entry $i has no key" >&2; return 4; }
+    key="$RAW"
     if [ "$format" = 2 ]; then
-      present="$(plutil -extract "entries.$i.present" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no \"present\"" >&2; return 4; }
+      # Every field is checked before anything is written: a malformed
+      # entry stops the restore and the backup is kept.
+      [ "$(json_type "entries.$i.present")" = bool ] || { echo "error: $key: \"present\" is not true or false" >&2; return 4; }
+      json_raw "entries.$i.present" || { echo "error: $key has no \"present\"" >&2; return 4; }
+      present="$RAW"
       if [ "$present" = true ]; then
-        type="$(plutil -extract "entries.$i.type" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no type" >&2; return 4; }
-        value="$(plutil -extract "entries.$i.value" raw -o - "$backup" 2>/dev/null)" || { echo "error: $key has no value" >&2; return 4; }
-      else
+        [ "$(json_type "entries.$i.type")" = string ] || { echo "error: $key has no type" >&2; return 4; }
+        json_raw "entries.$i.type" || { echo "error: $key has no type" >&2; return 4; }
+        type="$RAW"
+        t="$(json_type "entries.$i.value")"
+        case "$type:$t" in
+          bool:bool|int:integer|float:float|float:integer|string:string) ;;
+          *) echo "error: $key: a value of JSON type ${t:-none} does not match type $type" >&2; return 4 ;;
+        esac
+        json_raw "entries.$i.value" || { echo "error: $key has no value" >&2; return 4; }
+        value="$RAW"
+      elif [ "$present" = false ]; then
+        [ -z "$(json_type "entries.$i.value")" ] || { echo "error: $key: a value for a key that was not set" >&2; return 4; }
         type=""; value=""
+      else
+        echo "error: $key: \"present\" is $present" >&2; return 4
       fi
     else
       # Format 1: {"key": k} or {"key": k, "value": {"<type>": {"_0": v}}}.
@@ -224,9 +252,21 @@ apply_backup() {
   local actual
   for ((j = 0; j < ${#ekey[@]}; j++)); do
     key="${ekey[$j]}"
-    if actual="$(defaults read "$domain" "$key" 2>/dev/null)"; then
+    if actual="$(defaults read "$domain" "$key" 2>/dev/null; rc=$?; printf x; exit $rc)"; then
+      actual="${actual%x}"
+      actual="${actual%$'\n'}"
       if [ "${epresent[$j]}" != true ]; then
         echo "error: $domain $key is $actual after deleting it" >&2; return 5
+      fi
+      local want_type
+      case "${etype[$j]}" in
+        bool) want_type="Type is boolean" ;;
+        int) want_type="Type is integer" ;;
+        float) want_type="Type is float" ;;
+        string) want_type="Type is string" ;;
+      esac
+      if [ -n "${etype[$j]}" ] && [ "$(defaults read-type "$domain" "$key" 2>/dev/null)" != "$want_type" ]; then
+        echo "error: $domain $key has $(defaults read-type "$domain" "$key" 2>/dev/null), expected ${want_type#Type is }" >&2; return 5
       fi
       case "${etype[$j]}" in
         bool)

@@ -21,9 +21,34 @@ private func tempFolder() throws -> URL {
 private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
 private func file(_ name: String, inode: UInt64, created: TimeInterval = 0, size: Int64 = 100,
-                  modified: TimeInterval? = nil) -> ScreenshotFile {
+                  modified: TimeInterval? = nil, capture: Bool = true) -> ScreenshotFile {
     ScreenshotFile(name: name, identity: ScreenshotIdentity(inode: inode, created: t0.timeIntervalSince1970 + created),
-                   size: size, modified: Date(timeIntervalSince1970: t0.timeIntervalSince1970 + (modified ?? created)))
+                   size: size, modified: Date(timeIntervalSince1970: t0.timeIntervalSince1970 + (modified ?? created)),
+                   isScreenCapture: capture)
+}
+
+/// Runs a tracker through listings at given times (seconds after `t0`) and
+/// records what it decides.
+private struct Run {
+    var tracker: ScreenshotTracker
+    var clips: [[String]] = []
+    var lates: [[String]] = []
+    var ready: [String] = []
+    var gaveUp: [String] = []
+    var waiting = false
+
+    init(existing: [ScreenshotFile] = []) { tracker = ScreenshotTracker(existing: existing, startedAt: t0) }
+
+    mutating func list(_ time: TimeInterval, _ listing: [ScreenshotFile]) { record(tracker.update(listing, now: t0 + time)) }
+    mutating func recheck(_ time: TimeInterval, _ files: [ScreenshotFile]) { record(tracker.recheck(files, now: t0 + time)) }
+
+    private mutating func record(_ u: ScreenshotTracker.Update) {
+        if let c = u.clipboard { clips.append(c.map(\.name)) }
+        if let l = u.late { lates.append(l.map(\.name)) }
+        ready += u.ready.map(\.name)
+        gaveUp += u.gaveUp.map(\.name)
+        waiting = u.waiting
+    }
 }
 
 @Suite("Screenshots: macOS settings backup and restore")
@@ -158,149 +183,279 @@ struct ScreenshotTrackerTests {
         #expect(files[0].size == 3)
         #expect(files[0].identity.inode > 0)
         #expect(abs(files[0].created.timeIntervalSinceNow) < 60)
+        #expect(files[0].isScreenCapture == false)
+
+        // The mark macOS writes on screenshots.
+        let marked = dir.appendingPathComponent("a.png").path
+        let plist = try PropertyListSerialization.data(fromPropertyList: true, format: .binary, options: 0)
+        let rc = plist.withUnsafeBytes { setxattr(marked, ScreenshotFolder.screenCaptureAttribute, $0.baseAddress, plist.count, 0, 0) }
+        #expect(rc == 0)
+        #expect(ScreenshotFolder.file(named: "a.png", in: dir)?.isScreenCapture == true)
+        #expect(ScreenshotFolder.files(named: ["a.png", "missing.png", "c.txt"], in: dir).map(\.name) == ["a.png"])
+        #expect(ScreenshotFolder.sameListing(files, try ScreenshotFolder.scan(dir)))
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("e.png").path, contents: Data([1]))
+        #expect(!ScreenshotFolder.sameListing(files, try ScreenshotFolder.scan(dir)))
     }
 
-    @Test("A new file is copied once it is completely written, exactly once")
+    @Test("A new screenshot goes to the clipboard once, when written and settled")
     func copiedOnceWhenStable() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
+        var r = Run()
         let growing = file("s.png", inode: 1, created: 10, size: 10, modified: 10)
-        var u = t.update([growing], now: t0 + 10.0)
-        #expect(u.ready.isEmpty && u.waiting)
         let grown = file("s.png", inode: 1, created: 10, size: 900, modified: 10.05)
-        u = t.update([grown], now: t0 + 10.15)
-        #expect(u.ready.isEmpty && u.waiting)
-        u = t.update([grown], now: t0 + 10.3)
-        #expect(u.ready == [grown])
-        #expect(u.clipboard == [grown])
-        #expect(!u.waiting)
-        u = t.update([grown], now: t0 + 11)
-        #expect(u.ready.isEmpty && u.clipboard == nil)
+        r.list(10.0, [growing])
+        r.list(10.15, [grown])
+        #expect(r.clips.isEmpty && r.waiting)
+        r.list(10.32, [grown])
+        #expect(r.clips == [["s.png"]])
+        #expect(!r.waiting)
+        r.list(11, [grown])
+        r.list(20, [grown])
+        #expect(r.clips == [["s.png"]] && r.ready == ["s.png"])
     }
 
     @Test("An empty file is not copied until it has content")
     func emptyFileWaits() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
+        var r = Run()
         let empty = file("s.png", inode: 1, created: 1, size: 0)
-        _ = t.update([empty], now: t0 + 1)
-        let u = t.update([empty], now: t0 + 2)
-        #expect(u.ready.isEmpty && u.waiting)
+        r.list(1, [empty])
+        r.list(2, [empty])
+        #expect(r.clips.isEmpty && r.waiting)
     }
 
-    @Test("Files present when watching starts, and old files moved in, are never copied")
+    @Test("Files present at start, and old screenshots moved in, are never copied")
     func existingNotCopied() {
         let old = file("old.png", inode: 1, created: -100)
-        var t = ScreenshotTracker(existing: [old], startedAt: t0)
+        var r = Run(existing: [old])
         let movedIn = file("moved.png", inode: 2, created: -3600)
-        _ = t.update([old, movedIn], now: t0 + 5)
-        let u = t.update([old, movedIn], now: t0 + 6)
-        #expect(u.ready.isEmpty && u.clipboard == nil && !u.waiting)
+        r.list(5, [old, movedIn])
+        r.list(6, [old, movedIn])
+        #expect(r.clips.isEmpty && !r.waiting)
+    }
+
+    @Test("An image without the macOS screen-capture mark (exported or saved by an app) is listed, never copied")
+    func manualFileNotCopied() {
+        var r = Run()
+        let exported = file("Screenshot 2026-12-04 at 05.56.25.png", inode: 3, created: 1, capture: false)
+        r.list(1, [exported])
+        r.list(2, [exported])
+        r.list(3, [exported])
+        #expect(r.clips.isEmpty && r.ready.isEmpty && !r.waiting)
+    }
+
+    @Test("A copy of a screenshot (same size and content as a file in the folder) is listed, not copied")
+    func duplicateNotCopied() {
+        var r = Run()
+        let original = file("Screenshot A.png", inode: 1, created: 1, size: 4321)
+        r.list(1, [original])
+        r.list(1.4, [original])
+        let copy = file("Screenshot A copy.png", inode: 2, created: 5, size: 4321)
+        let other = file("Screenshot B.png", inode: 3, created: 5.1, size: 4321)
+        var t = r.tracker
+        // Same size: the content decides (the copy has the original's bytes).
+        let same: (ScreenshotFile, ScreenshotFile) -> Bool = { a, b in
+            Set([a.identity.inode, b.identity.inode]) == [1, 2]
+        }
+        _ = t.update([original, copy, other], now: t0 + 5.2, sameContent: same)
+        let u = t.update([original, copy, other], now: t0 + 5.6, sameContent: same)
+        #expect(u.duplicates.map(\.name) == ["Screenshot A copy.png"])
+        #expect(u.clipboard?.map(\.name) == ["Screenshot B.png"])
+    }
+
+    @Test("A screenshot moved out of the folder and back is not copied again")
+    func movedOutAndBack() {
+        var r = Run()
+        let s = file("s.png", inode: 4, created: 1)
+        r.list(1, [s])
+        r.list(1.4, [s])
+        #expect(r.clips == [["s.png"]])
+        r.list(2, [])
+        r.list(3, [s])
+        r.list(4, [s])
+        #expect(r.clips == [["s.png"]])
     }
 
     @Test("A rename (the hidden temporary file becoming the screenshot, or a rename in Finder) does not copy again")
     func renameKeepsIdentity() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
-        // The hidden file is not listed; the final name appears.
+        var r = Run()
         let shot = file("Screenshot 1.png", inode: 5, created: 1)
-        _ = t.update([shot], now: t0 + 1)
-        #expect(t.update([shot], now: t0 + 1.2).ready == [shot])
+        r.list(1, [shot])
+        r.list(1.4, [shot])
         let renamed = file("Renamed.png", inode: 5, created: 1)
-        let u = t.update([renamed], now: t0 + 5)
-        #expect(u.ready.isEmpty && u.clipboard == nil)
+        r.list(5, [renamed])
+        r.list(6, [renamed])
+        #expect(r.clips == [["Screenshot 1.png"]])
     }
 
     @Test("A deleted file and a new file that gets the same inode number are told apart")
     func inodeReuse() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
+        var r = Run()
         let a = file("a.png", inode: 9, created: 1)
-        _ = t.update([a], now: t0 + 1)
-        _ = t.update([a], now: t0 + 1.2)
-        _ = t.update([], now: t0 + 2)
+        r.list(1, [a])
+        r.list(1.4, [a])
+        r.list(2, [])
         let b = file("b.png", inode: 9, created: 3)
-        _ = t.update([b], now: t0 + 3)
-        #expect(t.update([b], now: t0 + 3.2).ready == [b])
+        r.list(3, [b])
+        r.list(3.4, [b])
+        #expect(r.clips == [["a.png"], ["b.png"]])
     }
 
-    @Test("⇧⌘3 on four displays: the clipboard holds all four, also when they finish in different updates")
-    func multiDisplayGroup() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
-        let d1 = file("S.png", inode: 1, created: 1.00)
-        let d2 = file("S (2).png", inode: 2, created: 1.05)
-        let d3 = file("S (3).png", inode: 3, created: 1.06)
-        let d4 = file("S (4).png", inode: 4, created: 1.07)
-        _ = t.update([d1, d2], now: t0 + 1.1)
-        var u = t.update([d1, d2, d3, d4], now: t0 + 1.25)
-        #expect(u.ready == [d1, d2])
-        #expect(u.clipboard == [d1, d2])
-        u = t.update([d1, d2, d3, d4], now: t0 + 1.4)
-        #expect(u.ready == [d3, d4])
-        #expect(u.clipboard == [d1, d2, d3, d4])
+    private static let d1 = file("S.png", inode: 1, created: 1.00)
+    private static let d2 = file("S (2).png", inode: 2, created: 1.05)
+    private static let d3 = file("S (3).png", inode: 3, created: 1.10)
+    private static let d4 = file("S (4).png", inode: 4, created: 1.19)
+
+    @Test("⇧⌘3 on four displays, members finishing in different updates: one clipboard write with all four")
+    func multiDisplayOneWrite() {
+        var r = Run()
+        let (d1, d2, d3, d4) = (Self.d1, Self.d2, Self.d3, Self.d4)
+        r.list(1.10, [d1, d2])
+        r.list(1.25, [d1, d2, d3, d4])
+        #expect(r.clips.isEmpty)
+        r.list(1.40, [d1, d2, d3, d4])
+        r.recheck(1.55, [d1, d2, d3, d4])
+        #expect(r.clips == [["S.png", "S (2).png", "S (3).png", "S (4).png"]])
+        r.list(3, [d1, d2, d3, d4])
+        #expect(r.clips.count == 1 && r.lates.isEmpty)
     }
 
-    @Test("Ten screenshots 0.3 s apart (the live test): each copied once, each alone on the clipboard")
+    @Test("A member still being written holds the capture back; then one write with every member")
+    func delayedMember() {
+        var r = Run()
+        let (d1, d2, d3) = (Self.d1, Self.d2, Self.d3)
+        let d4a = file("S (4).png", inode: 4, created: 1.19, size: 10, modified: 1.2)
+        let d4m = file("S (4).png", inode: 4, created: 1.19, size: 200, modified: 1.35)
+        let d4b = file("S (4).png", inode: 4, created: 1.19, size: 500, modified: 1.6)
+        r.list(1.2, [d1, d2, d3, d4a])
+        r.list(1.4, [d1, d2, d3, d4m])
+        r.recheck(1.6, [d4b])
+        #expect(r.clips.isEmpty && r.waiting)
+        r.recheck(1.8, [d4b])
+        #expect(r.clips == [["S.png", "S (2).png", "S (3).png", "S (4).png"]])
+        #expect(r.lates.isEmpty)
+    }
+
+    @Test("The earliest member finishing last still joins its capture")
+    func earliestFinishesLast() {
+        var r = Run()
+        let (d2, d3, d4) = (Self.d2, Self.d3, Self.d4)
+        let d1a = file("S.png", inode: 1, created: 1.00, size: 10, modified: 1.0)
+        let d1b = file("S.png", inode: 1, created: 1.00, size: 800, modified: 1.5)
+        r.list(1.2, [d1a, d2, d3, d4])
+        r.list(1.5, [d1b, d2, d3, d4])
+        #expect(r.clips.isEmpty)
+        r.recheck(1.7, [d1b])
+        #expect(r.clips == [["S.png", "S (2).png", "S (3).png", "S (4).png"]])
+    }
+
+    @Test("A member that appears after the capture went to the clipboard is reported as late, with the whole group")
+    func lateMember() {
+        var r = Run()
+        let (d1, d2, d3, d4) = (Self.d1, Self.d2, Self.d3, Self.d4)
+        r.list(1.2, [d1, d2, d3])
+        r.list(1.5, [d1, d2, d3])
+        #expect(r.clips == [["S.png", "S (2).png", "S (3).png"]])
+        r.list(1.6, [d1, d2, d3, d4])
+        r.recheck(1.8, [d4])
+        #expect(r.clips.count == 1)
+        #expect(r.lates == [["S.png", "S (2).png", "S (3).png", "S (4).png"]])
+    }
+
+    @Test("Clipboard ownership: a late member may rewrite only while FreeDesk's write of that capture is on the clipboard")
+    func ownership() {
+        var o = ClipboardOwnership()
+        let group = [Self.d1, Self.d2, Self.d3]
+        #expect(!o.mayExtend(group, currentChangeCount: 5))
+        o.wrote(Set(group.map(\.identity)), changeCount: 7)
+        #expect(o.mayExtend(group + [Self.d4], currentChangeCount: 7))
+        #expect(o.holds(Self.d1.identity, currentChangeCount: 7))
+        // He copied text, or took a clipboard-only screenshot.
+        #expect(!o.mayExtend(group + [Self.d4], currentChangeCount: 8))
+        #expect(!o.holds(Self.d1.identity, currentChangeCount: 8))
+        // FreeDesk's last write was another screenshot.
+        o.wrote([file("x.png", inode: 77, created: 9).identity], changeCount: 9)
+        #expect(!o.mayExtend(group + [Self.d4], currentChangeCount: 9))
+    }
+
+    @Test("Ten screenshots 0.3 s apart (the live test): each goes to the clipboard alone, once")
     func tenFastInARow() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
+        var r = Run()
         var listing: [ScreenshotFile] = []
-        var copied: [String] = []
         for i in 0..<10 {
             let created = Double(i) * 0.3 + 1
-            let f = file("W10 test \(i).png", inode: UInt64(200 + i), created: created)
-            listing.append(f)
-            copied += t.update(listing, now: t0 + created + 0.02).ready.map(\.name)
-            let u = t.update(listing, now: t0 + created + 0.17)
-            copied += u.ready.map(\.name)
-            #expect(u.clipboard == [f])
+            listing.append(file("W10 test \(i).png", inode: UInt64(200 + i), created: created))
+            r.list(created + 0.02, listing)
+            r.recheck(created + 0.16, listing)
         }
-        #expect(copied == (0..<10).map { "W10 test \($0).png" })
+        r.recheck(5, listing)
+        #expect(r.clips == (0..<10).map { ["W10 test \($0).png"] })
     }
 
-    @Test("Two separate files becoming ready in one update: only the newer capture goes to the clipboard")
+    @Test("Two captures ready together: only the newer one goes to the clipboard")
     func twoCapturesOneUpdate() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
+        var r = Run()
         let a = file("a.png", inode: 1, created: 1.0)
         let b = file("b.png", inode: 2, created: 1.1)
-        _ = t.update([a, b], now: t0 + 2)
-        let u = t.update([a, b], now: t0 + 2.2)
-        #expect(u.ready == [a, b])
-        #expect(u.clipboard == [b])
+        r.list(2, [a, b])
+        r.list(2.2, [a, b])
+        #expect(r.clips == [["b.png"]])
+        #expect(r.ready == ["a.png", "b.png"])
     }
 
-    @Test("Ten screenshots in a row: each copied once, and each starts a new clipboard group")
-    func tenInARow() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
-        var listing: [ScreenshotFile] = []
-        var copied: [String] = []
-        for i in 0..<10 {
-            let created = Double(i) * 3 + 1
-            let f = file("shot \(i).png", inode: UInt64(100 + i), created: created)
-            listing.append(f)
-            let first = t.update(listing, now: t0 + created + 0.05)
-            copied += first.ready.map(\.name)
-            let u = t.update(listing, now: t0 + created + 0.3)
-            copied += u.ready.map(\.name)
-            #expect(u.clipboard == [f])
-        }
-        #expect(copied == (0..<10).map { "shot \($0).png" })
+    @Test("Separate captures in the same second (X.png, then X (2).png 0.6 s later) are separate writes")
+    func sameSecondSeparateCaptures() {
+        var r = Run()
+        let a = file("Screenshot 2026-12-04 at 05.56.25.png", inode: 1, created: 1.0)
+        let b = file("Screenshot 2026-12-04 at 05.56.25 (2).png", inode: 2, created: 1.6)
+        r.list(1.05, [a])
+        r.list(1.35, [a])
+        r.list(1.65, [a, b])
+        r.list(1.95, [a, b])
+        #expect(r.clips == [["Screenshot 2026-12-04 at 05.56.25.png"], ["Screenshot 2026-12-04 at 05.56.25 (2).png"]])
     }
 
-    @Test("Capture names: the ` (n)` suffix of one capture is removed, other parentheses stay")
+    @Test("Localized names group the same way")
+    func localizedCapture() {
+        var r = Run()
+        let a = file("Captura de pantalla 2026-12-04 a las 05.56.25.png", inode: 1, created: 1.0)
+        let b = file("Captura de pantalla 2026-12-04 a las 05.56.25 (2).png", inode: 2, created: 1.05)
+        r.list(1.1, [a, b])
+        r.list(1.4, [a, b])
+        #expect(r.clips == [[a.name, b.name]])
+    }
+
+    @Test("Capture names: only an ASCII ` (2)` to ` (999)` suffix is removed")
     func captureNames() {
         #expect(ScreenshotTracker.captureName("Screenshot 2026-12-04 at 05.56.25 (3).png") == "Screenshot 2026-12-04 at 05.56.25")
         #expect(ScreenshotTracker.captureName("Screenshot 2026-12-04 at 05.56.25.png") == "Screenshot 2026-12-04 at 05.56.25")
         #expect(ScreenshotTracker.captureName("Plan (draft).png") == "Plan (draft)")
+        #expect(ScreenshotTracker.captureName("Shot (1).png") == "Shot (1)")
+        #expect(ScreenshotTracker.captureName("Shot (1000).png") == "Shot (1000)")
+        #expect(ScreenshotTracker.captureName("Shot (٢).png") == "Shot (٢)")
         #expect(ScreenshotTracker.captureName("W10 test 06.png") == "W10 test 06")
+    }
+
+    @Test("While a file is written, rechecks read only that file; other entries stay as they are")
+    func partialRecheck() {
+        var r = Run(existing: (0..<500).map { file("old \($0).png", inode: UInt64(1000 + $0), created: -1000) })
+        let a = file("new.png", inode: 1, created: 1, size: 10, modified: 1)
+        let done = file("new.png", inode: 1, created: 1, size: 99, modified: 1.1)
+        r.list(1.05, [a])
+        #expect(r.tracker.pendingNames == ["new.png"])
+        r.recheck(1.2, [done])
+        r.recheck(1.35, [done])
+        #expect(r.clips == [["new.png"]])
+        #expect(r.tracker.pendingNames.isEmpty && !r.waiting)
     }
 
     @Test("A file that never stops growing is given up after 30 seconds and only listed")
     func givesUp() {
-        var t = ScreenshotTracker(existing: [], startedAt: t0)
-        var u = ScreenshotTracker.Update()
+        var r = Run()
         for step in 0...40 {
-            let f = file("big.png", inode: 1, created: 1, size: Int64(step + 1), modified: 1 + Double(step))
-            u = t.update([f], now: t0 + 1 + Double(step))
-            if !u.gaveUp.isEmpty { break }
+            r.list(1 + Double(step), [file("big.png", inode: 1, created: 1, size: Int64(step + 1), modified: 1 + Double(step))])
+            if !r.gaveUp.isEmpty { break }
         }
-        #expect(u.gaveUp.map(\.name) == ["big.png"])
-        #expect(u.ready.isEmpty)
+        #expect(r.gaveUp == ["big.png"])
+        #expect(r.clips.isEmpty)
     }
 
     @Test("Recent list: newest first, ties by name descending, limited to keep; today's count")

@@ -98,7 +98,8 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
             showMock()
             return
         }
-        applyMacOSSettings(manage: config.managesMacOSScreenshots, folder: s.folder)
+        // The watch starts (with its first listing done) before macOS is
+        // told to save to the folder, so no screenshot falls between them.
         if isActive {
             let path = ScreenCaptureSettings.expand(s.folder)
             if folderURL?.path != path || watcher == nil { startWatching(s.folder) } else { republish() }
@@ -108,49 +109,89 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
             allFiles = []
             republish()
         }
+        wantedMacOS = (config.managesMacOSScreenshots, ScreenCaptureSettings.expand(s.folder), s.folder)
+        applyMacOSSettings()
     }
 
-    /// Sets or restores the macOS screenshot settings when what FreeDesk
-    /// should do changed, and at the first call.
-    private func applyMacOSSettings(manage: Bool, folder: String) {
-        let absolute = ScreenCaptureSettings.expand(folder)
-        if let a = appliedMacOS, a.manage == manage, a.folder == absolute, settingsProblem == nil { return }
-        settingsProblem = nil
+    /// What the macOS settings should be: managed or restored, for which
+    /// folder (absolute and as configured).
+    private var wantedMacOS: (manage: Bool, folder: String, text: String)?
+    private var retryTimer: Timer?
+    /// A failed change or restore is tried again this often while it is
+    /// still wanted (a busy lock or a failed preference write).
+    static let retryInterval: TimeInterval = 15
+
+    /// Brings the macOS screenshot settings to `wantedMacOS` when they were
+    /// not brought there yet or the last try failed. On failure the problem
+    /// shows in the tile, the panel and Settings, and FreeDesk tries again
+    /// every `retryInterval` seconds, also when no Dock shows the tile.
+    private func applyMacOSSettings() {
+        guard let want = wantedMacOS else { return }
+        if let a = appliedMacOS, a.manage == want.manage, a.folder == want.folder, settingsProblem == nil { return }
         let settings = ScreenCaptureSettings(supportDirectory: FreeDeskPaths.standard.supportDirectory,
                                              store: CFPreferenceStore(domain: ScreenCaptureSettings.domain),
                                              log: { freedeskLog($0) })
         let lock = FileLock(url: settings.lockURL)
-        guard lock.lock(timeout: 2) else {
-            settingsProblem = "Another process changes the macOS screenshot settings (\(ScreenCaptureSettings.lockFileName)); FreeDesk did not change them."
-            freedeskLog("screenshots: another process holds \(ScreenCaptureSettings.lockFileName); macOS settings not changed")
+        if lock.lock(timeout: 2) {
+            defer { lock.unlock() }
+            do {
+                if want.manage {
+                    let path = try ScreenCaptureSettings.prepareFolder(want.text)
+                    try settings.apply(folder: path, ownerPid: getpid())
+                } else if try settings.restore() {
+                    freedeskLog("screenshots: macOS screenshot settings restored (the setting is off or no workspace shows the widget)")
+                }
+                appliedMacOS = (want.manage, want.folder)
+                settingsProblem = nil
+            } catch {
+                settingsProblem = "macOS screenshot settings: \(error)."
+                freedeskLog("screenshots: \(error); trying again in \(Int(Self.retryInterval)) s")
+            }
+        } else {
+            settingsProblem = "Another process changes the macOS screenshot settings (\(ScreenCaptureSettings.lockFileName)); FreeDesk tries again in \(Int(Self.retryInterval)) s."
+            freedeskLog("screenshots: another process holds \(ScreenCaptureSettings.lockFileName); trying again in \(Int(Self.retryInterval)) s")
+        }
+        scheduleRetry()
+        publishStatus()
+        tileSubject.send()
+        stateChanged.send()
+    }
+
+    private func scheduleRetry() {
+        retryTimer?.invalidate()
+        retryTimer = nil
+        guard settingsProblem != nil else { return }
+        let t = Timer(timeInterval: Self.retryInterval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyMacOSSettings() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        retryTimer = t
+    }
+
+    private func publishStatus() {
+        let status = ScreenshotSettingsStatus.shared
+        status.problem = settingsProblem
+        guard let want = wantedMacOS, appliedMacOS != nil, settingsProblem == nil else {
+            status.summary = settingsProblem == nil ? "" : (wantedMacOS?.manage == true
+                ? "macOS screenshot settings not changed yet."
+                : "macOS screenshot settings not restored yet; FreeDesk keeps trying.")
             return
         }
-        defer { lock.unlock() }
-        do {
-            if manage {
-                let path = try ScreenCaptureSettings.prepareFolder(folder)
-                try settings.apply(folder: path, ownerPid: getpid())
-            } else if try settings.restore() {
-                freedeskLog("screenshots: macOS screenshot settings restored (the setting is off or no workspace shows the widget)")
-            }
-            appliedMacOS = (manage, absolute)
-        } catch {
-            settingsProblem = "macOS screenshot settings: \(error)."
-            freedeskLog("screenshots: \(error)")
-        }
+        status.summary = want.manage
+            ? "macOS saves screenshots to \(want.text); floating preview off. Earlier values are kept in \(ScreenCaptureSettings.backupFileName)."
+            : "FreeDesk does not change the macOS screenshot settings."
     }
 
     /// Sets the macOS settings again when something else changed them (the
     /// Options menu of ⇧⌘5, `defaults write`). Called when the panel opens.
     func reapplyIfChanged() {
-        guard !mock, isActive, changesMacOSSettings, let a = appliedMacOS, a.manage else { return }
+        guard !mock, let want = wantedMacOS, want.manage, let a = appliedMacOS, a.manage else { return }
         let settings = ScreenCaptureSettings(supportDirectory: FreeDeskPaths.standard.supportDirectory,
                                              store: CFPreferenceStore(domain: ScreenCaptureSettings.domain))
         guard !settings.isApplied(folder: a.folder) else { return }
         freedeskLog("screenshots: the macOS screenshot settings were changed outside FreeDesk; setting them again")
         appliedMacOS = nil
-        applyMacOSSettings(manage: true, folder: folderText)
-        stateChanged.send()
+        applyMacOSSettings()
     }
 
     // MARK: Watching
@@ -159,10 +200,16 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
     private final class ScanSession: @unchecked Sendable {
         let url: URL
         var tracker: ScreenshotTracker?
+        var fullScanPending = false
         var recheckPending = false
         var stopped = false
+        /// The last complete listing sent to the main thread.
+        var lastListing: [ScreenshotFile] = []
         init(url: URL) { self.url = url }
     }
+
+    /// Folder events within this time are handled with one listing.
+    static let eventCoalescing: TimeInterval = 0.05
 
     private func startWatching(_ folder: String) {
         stopWatching()
@@ -180,15 +227,13 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
         session = s
         let w = FolderWatcher(url: url, queue: scanQueue) { [weak self] event in
             switch event {
-            case .changed: self?.scan(s)
+            case .changed: self?.scheduleFullScan(s)
             case .folderGone:
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.folderGone(s) }
                 }
             }
         }
-        // The watch starts before the first listing, so no file written in
-        // between is missed; both run on `scanQueue` in this order.
         guard w.start() else {
             folderProblem = "The folder \(path) cannot be watched."
             freedeskLog("screenshots: cannot open \(path) to watch it")
@@ -196,11 +241,16 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
             return
         }
         watcher = w
-        scanQueue.async {
-            let existing = (try? ScreenshotFolder.scan(url)) ?? []
-            s.tracker = ScreenshotTracker(existing: existing, startedAt: Date())
-            self.scan(s)
+        // The first listing is done before this returns: the watch runs
+        // already, and the macOS settings are changed after it (configure).
+        let existing = scanQueue.sync { () -> [ScreenshotFile] in
+            let files = (try? ScreenshotFolder.scan(url)) ?? []
+            s.tracker = ScreenshotTracker(existing: files, startedAt: Date())
+            s.lastListing = files
+            return files
         }
+        allFiles = existing
+        republish()
         freedeskLog("screenshots: watching \(path)")
     }
 
@@ -218,9 +268,20 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
         startWatching(folderText)
     }
 
-    /// Lists the folder and gives the listing to the tracker. Runs on
+    /// One complete listing for a burst of folder events. Runs on
     /// `scanQueue`.
-    private nonisolated func scan(_ s: ScanSession) {
+    private nonisolated func scheduleFullScan(_ s: ScanSession) {
+        guard !s.fullScanPending else { return }
+        s.fullScanPending = true
+        scanQueue.asyncAfter(deadline: .now() + Self.eventCoalescing) { [weak self] in
+            s.fullScanPending = false
+            self?.fullScan(s)
+        }
+    }
+
+    /// Lists the whole folder and gives the listing to the tracker. Runs on
+    /// `scanQueue`.
+    private nonisolated func fullScan(_ s: ScanSession) {
         guard !s.stopped, var tracker = s.tracker else { return }
         let listing: [ScreenshotFile]
         do { listing = try ScreenshotFolder.scan(s.url) } catch {
@@ -230,17 +291,40 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
             }
             return
         }
-        let update = tracker.update(listing, now: Date())
+        let update = tracker.update(listing, now: Date(), sameContent: { ScreenshotFolder.sameContent($0, $1, in: s.url) })
         s.tracker = tracker
+        let changed = !ScreenshotFolder.sameListing(listing, s.lastListing)
+        if changed { s.lastListing = listing }
+        deliver(s, update, listing: changed ? listing : nil)
+    }
+
+    /// Reads only the files that are still being written. Runs on
+    /// `scanQueue`.
+    private nonisolated func recheck(_ s: ScanSession) {
+        guard !s.stopped, var tracker = s.tracker else { return }
+        let files = ScreenshotFolder.files(named: tracker.pendingNames, in: s.url)
+        let update = tracker.recheck(files, now: Date(), sameContent: { ScreenshotFolder.sameContent($0, $1, in: s.url) })
+        s.tracker = tracker
+        deliver(s, update, listing: nil)
+    }
+
+    /// Schedules the next recheck, reads the files that go to the clipboard
+    /// (off the main thread) and hands everything to the main thread.
+    private nonisolated func deliver(_ s: ScanSession, _ update: ScreenshotTracker.Update, listing: [ScreenshotFile]?) {
         if update.waiting && !s.recheckPending {
             s.recheckPending = true
             scanQueue.asyncAfter(deadline: .now() + ScreenshotTracker.recheckAfter) { [weak self] in
                 s.recheckPending = false
-                self?.scan(s)
+                self?.recheck(s)
             }
         }
+        let clip = update.clipboard.map { ScreenshotClipboard.load($0, in: s.url) }
+        let late = update.late.map { ScreenshotClipboard.load($0, in: s.url) }
+        guard listing != nil || clip != nil || late != nil || !update.gaveUp.isEmpty || !update.duplicates.isEmpty else { return }
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { [weak self] in self?.received(listing, update, from: s) }
+            MainActor.assumeIsolated { [weak self] in
+                self?.received(listing, update, clip: clip, late: late, from: s)
+            }
         }
     }
 
@@ -253,17 +337,28 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
 
     private var allFiles: [ScreenshotFile] = []
 
-    private func received(_ listing: [ScreenshotFile], _ update: ScreenshotTracker.Update, from s: ScanSession) {
+    private func received(_ listing: [ScreenshotFile]?, _ update: ScreenshotTracker.Update,
+                          clip: [ScreenshotClipboard.Payload]?, late: [ScreenshotClipboard.Payload]?, from s: ScanSession) {
         guard session === s else { return }
-        folderProblem = nil
-        allFiles = listing
         for f in update.gaveUp { freedeskLog("screenshots: \(f.name) kept changing for 30 s; listed, not copied") }
-        if let files = update.clipboard, copiesToClipboard {
-            if clipboard.copy(files, in: s.url) {
-                freedeskLog("screenshots: copied to the clipboard: \(files.map(\.name).joined(separator: ", "))")
+        for f in update.duplicates { freedeskLog("screenshots: \(f.name) has the content of another file in the folder; listed, not copied") }
+        if let clip, copiesToClipboard, clipboard.write(clip) {
+            freedeskLog("screenshots: copied to the clipboard: \(clip.map(\.file.name).joined(separator: ", "))")
+        }
+        if let late, let group = update.late, copiesToClipboard {
+            if clipboard.mayExtend(group), clipboard.write(late) {
+                freedeskLog("screenshots: late member of the last capture; clipboard now holds \(late.map(\.file.name).joined(separator: ", "))")
+            } else {
+                freedeskLog("screenshots: late member of an earlier capture not copied; the clipboard holds something newer")
             }
         }
-        republish()
+        if let listing {
+            if folderProblem != nil { folderProblem = nil; tileSubject.send() }
+            allFiles = listing
+            republish()
+        } else if clip != nil || late != nil {
+            stateChanged.send()
+        }
     }
 
     /// Recomputes the list from the last listing and tells the tile and
@@ -285,13 +380,17 @@ final class ScreenshotsWidget: BuiltInWidgetProvider {
 
     func url(of f: ScreenshotFile) -> URL? { folderURL?.appendingPathComponent(f.name) }
 
+    /// The listed file with `id`, by identity (not by position, which
+    /// changes when a new screenshot arrives).
+    func file(_ id: ScreenshotIdentity) -> ScreenshotFile? { recent.first { $0.identity == id } }
+
     /// A click on a thumbnail.
     func copyAgain(_ f: ScreenshotFile) {
         guard let folderURL else { return }
-        if clipboard.copy([f], in: folderURL) {
-            freedeskLog("screenshots: copied again: \(f.name)")
+        clipboard.copyLater([f], in: folderURL) { [weak self] ok in
+            if ok { freedeskLog("screenshots: copied again: \(f.name)") }
+            self?.stateChanged.send()
         }
-        stateChanged.send()
     }
 
     func isOnClipboard(_ f: ScreenshotFile) -> Bool { clipboard.holds(f.identity) }

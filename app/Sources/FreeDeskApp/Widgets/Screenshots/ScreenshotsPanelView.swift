@@ -83,10 +83,19 @@ final class ScreenshotsPanelView: NSView, WidgetPanelContent {
         timer = t
     }
 
-    private static let note = "Each new screenshot (⇧⌘4) is saved to this folder at once and copied to the clipboard, so ⌘V works right away. Click a thumbnail to copy it again; drag it into any app."
-    private static let noteNoClipboard = "Each new screenshot (⇧⌘4) is saved to this folder at once. Click a thumbnail to copy it; drag it into any app."
-
-    @MainActor private var noteText: String { widget.copiesToClipboard ? Self.note : Self.noteNoClipboard }
+    /// The note follows the two settings: with the macOS setting off, macOS
+    /// saves screenshots where its own settings say, and this panel lists
+    /// only what is in the folder.
+    @MainActor private var noteText: String {
+        let saved = widget.changesMacOSSettings
+            ? "Each new screenshot (⇧⌘4) is saved to this folder at once"
+            : "macOS saves screenshots where its own settings say; new screenshots that land in this folder are listed here"
+        let copied = widget.copiesToClipboard
+            ? (widget.changesMacOSSettings ? " and copied to the clipboard, so ⌘V works right away." : " and copied to the clipboard.")
+            : "."
+        let click = widget.copiesToClipboard ? " Click a thumbnail to copy it again; drag it into any app." : " Click a thumbnail to copy it; drag it into any app."
+        return saved + copied + click
+    }
 
     @MainActor private func problemLines(width: CGFloat) -> [String] {
         guard let p = widget.problem else { return [] }
@@ -137,7 +146,10 @@ final class ScreenshotGridView: NSView, NSDraggingSource {
 
     private var hover: Int?
     private var trackingArea: NSTrackingArea?
-    private var down: (index: Int, point: NSPoint)?
+    /// The file under the pointer at mouse-down, by identity: the grid can
+    /// change (a new screenshot arrives first) before the drag or the
+    /// mouse-up.
+    private var down: (id: ScreenshotIdentity, point: NSPoint)?
 
     init(widget: ScreenshotsWidget) {
         self.widget = widget
@@ -180,9 +192,9 @@ final class ScreenshotGridView: NSView, NSDraggingSource {
     @MainActor private func drawContent() {
         let files = widget.recent
         if files.isEmpty {
-            let text = widget.problem == nil
-                ? "No screenshots in this folder yet. ⇧⌘4 saves one here."
-                : "No screenshots to show."
+            let text = widget.problem != nil ? "No screenshots to show."
+                : widget.changesMacOSSettings ? "No screenshots in this folder yet. ⇧⌘4 saves one here."
+                : "No screenshots in this folder yet."
             var y: CGFloat = 8
             for line in PanelDrawing.wrapped(text, width: bounds.width, font: Self.emptyFont, maxLines: 3) {
                 PanelDrawing.text(line, NSPoint(x: 0, y: y), Self.emptyFont, Theme.faint)
@@ -286,7 +298,7 @@ final class ScreenshotGridView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        down = MainActor.assumeIsolated { index(at: p) }.map { ($0, p) }
+        down = MainActor.assumeIsolated { index(at: p).map { (widget.recent[$0].identity, p) } }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -295,12 +307,12 @@ final class ScreenshotGridView: NSView, NSDraggingSource {
         guard hypot(p.x - d.point.x, p.y - d.point.y) > 4 else { return }
         down = nil
         MainActor.assumeIsolated {
-            guard d.index < widget.recent.count else { return }
-            let f = widget.recent[d.index]
-            guard let url = widget.url(of: f) else { return }
+            guard let f = widget.file(d.id), let url = widget.url(of: f) else { return }
             let item = NSDraggingItem(pasteboardWriter: url as NSURL)
             let image = widget.thumbnails.image(for: f) ?? NSWorkspace.shared.icon(forFile: url.path)
-            item.setDraggingFrame(cellRect(d.index), contents: image)
+            let frame = widget.recent.firstIndex { $0.identity == d.id }.map { cellRect($0) }
+                ?? NSRect(x: p.x - 40, y: p.y - 25, width: 80, height: 50)
+            item.setDraggingFrame(frame, contents: image)
             beginDraggingSession(with: [item], event: event, source: self)
             freedeskLog("screenshots: drag started: \(f.name)")
         }
@@ -311,8 +323,10 @@ final class ScreenshotGridView: NSView, NSDraggingSource {
         down = nil
         let p = convert(event.locationInWindow, from: nil)
         MainActor.assumeIsolated {
-            guard index(at: p) == d.index, d.index < widget.recent.count else { return }
-            widget.copyAgain(widget.recent[d.index])
+            // The click copies the file pressed, also when the grid moved;
+            // a release over another thumbnail copies nothing.
+            guard let f = widget.file(d.id), let i = index(at: p), widget.recent[i].identity == d.id else { return }
+            widget.copyAgain(f)
         }
         needsDisplay = true
     }
