@@ -8,12 +8,18 @@ enum Theme {
     static let border = NSColor(hex: 0x2a2a2a)
     static let ink = NSColor(hex: 0xe5e5e5)
     static let faint = NSColor(hex: 0x707070)
+    /// The one accent of the app (Nucleus amber): hover and open borders,
+    /// panel titles, selected buttons, links on hover, app icons in the
+    /// Dock included. It never means a state (docs/style.md).
     static let amber = NSColor(hex: 0xe6b450)
     static let claude = NSColor(hex: 0xd97757)
     static let ok = NSColor(hex: 0x2fa96b)
     static let down = NSColor(hex: 0xd24b3b)
     static let blue = NSColor(hex: 0x4d9fff)
-    static let warn = NSColor(hex: 0xe6b450)
+    /// The warning state color: a value past its first threshold, stale
+    /// data, a permission or setup problem, a meeting in 15 minutes or less.
+    /// Used only for warning states, never as an accent (docs/style.md).
+    static let warn = NSColor(hex: 0xe6b72e)
 
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         NSFont(name: "JetBrains Mono", size: size) ?? .monospacedSystemFont(ofSize: size, weight: weight)

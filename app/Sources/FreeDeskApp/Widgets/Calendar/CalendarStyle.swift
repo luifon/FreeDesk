@@ -18,8 +18,9 @@ enum CalendarStyle {
     /// approved mock used #ffca68; FreeDesk keeps one accent per app.
     static let amber = Theme.amber
     /// Urgency backgrounds: amber at 15 minutes or less, red at 5 minutes or
-    /// less and while live.
-    static let urgentAmber = NSColor(hex: 0xe6b72e)
+    /// less and while live. The amber is the warning state color
+    /// (`Theme.warn`), not the accent.
+    static let urgentAmber = Theme.warn
     static let red = NSColor(hex: 0xd24b3b)
     static let link = NSColor(hex: 0x62dcff)
     /// Text on the amber background, and the darker secondary text there.

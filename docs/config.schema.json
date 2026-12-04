@@ -159,6 +159,11 @@
           "type": "object",
           "description": "Bundle id → widget id: the app's Dock icon is replaced by the widget tile.",
           "additionalProperties": { "type": "string" }
+        },
+        "appLabels": {
+          "type": "object",
+          "description": "Bundle id → the short label under the app's Dock icon (9 characters fit).",
+          "additionalProperties": { "type": "string", "minLength": 1 }
         }
       }
     },

@@ -29,6 +29,9 @@ public struct DockAppEntry: Equatable, Sendable, Identifiable {
     public var isPinned: Bool
     /// The widget whose tile replaces the icon (`dock.appWidgets`).
     public var widget: String?
+    /// The label under the icon (`DockLabels`); `label` when not set.
+    public var dockLabel: String? = nil
+    public var shortLabel: String { dockLabel ?? label }
 
     public var isRunning: Bool { !pids.isEmpty }
 }
@@ -138,9 +141,11 @@ public enum DockModel {
             let first = procs.first
             switch kind {
             case .app(let bundleId):
-                return DockAppEntry(id: key, kind: kind, label: first?.name ?? appName(bundleId) ?? bundleId, bundleId: bundleId,
+                let name = first?.name ?? appName(bundleId) ?? bundleId
+                return DockAppEntry(id: key, kind: kind, label: name, bundleId: bundleId,
                                     bundlePath: first?.bundlePath, iconPath: nil, pids: procs.map(\.pid),
-                                    isPinned: pinned, widget: widgetByBundle[bundleId.lowercased()])
+                                    isPinned: pinned, widget: widgetByBundle[bundleId.lowercased()],
+                                    dockLabel: DockLabels.label(name: name, bundleId: bundleId, configured: settings.appLabels))
             case .instance(let rule):
                 return DockAppEntry(id: key, kind: kind, label: rule.label, bundleId: rule.bundleId,
                                     bundlePath: first?.bundlePath, iconPath: rule.icon, pids: procs.map(\.pid),

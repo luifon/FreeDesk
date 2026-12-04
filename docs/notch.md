@@ -8,7 +8,10 @@ one page per entry of
 file-fed widget with the `notch` surface).
 
 The look follows the Nucleus terminal and tiles style of the approved mock:
-JetBrains Mono, a near-black panel, amber header tags and amber page dots.
+JetBrains Mono, a near-black panel, amber page dots, and the header of the
+panels above the Dock (`┌── TITLE` in the accent amber, the header text at
+the right, a divider below; `PanelDrawing.dockHeader`). Colors follow
+`docs/style.md`.
 
 ## Bar
 
@@ -55,9 +58,10 @@ The flash timer (two steps per second) runs only while a flash is on the
 screen: the bar's meeting flashes, or the panel shows the meetings page with
 a flashing card. Each step redraws only the bar or the flashing cards.
 
-The meetings page is 566 points wide (the mock's width) with cards 14 points
-from each side and no page arrows. The other pages keep the 470-point width
-and the arrows they had before. On every page the dots at the bottom select a
+Every page is 566 points wide (the mock's width), so the panel and the bar
+do not change width when the page changes. The meetings page has cards 14
+points from each side and no page arrows; the other pages have the page
+arrows at the sides. On every page the dots at the bottom select a
 page (hover state and pointer cursor).
 
 ## Calendar colors

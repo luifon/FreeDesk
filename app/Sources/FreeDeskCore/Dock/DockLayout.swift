@@ -97,6 +97,33 @@ public enum DockScroll {
         return (offset > 2, offset < contentWidth - viewWidth - 2)
     }
 
+    /// The offset at rest: the nearest position where the left edge of the
+    /// visible area is at the start of the row, at its end, or one
+    /// `horizontalPadding` before the left edge of an item. `itemMinXs` are
+    /// the items' left edges inside the row (separators excluded).
+    public static func restingOffset(current: CGFloat, itemMinXs: [CGFloat], contentWidth: CGFloat,
+                                     viewWidth: CGFloat) -> CGFloat {
+        let maxOffset = max(0, contentWidth - viewWidth)
+        guard maxOffset > 0 else { return 0 }
+        var candidates: [CGFloat] = [0, maxOffset]
+        for x in itemMinXs {
+            let c = x - DockMetrics.horizontalPadding
+            if c > 0, c < maxOffset { candidates.append(c) }
+        }
+        let clamped = min(maxOffset, max(0, current))
+        return candidates.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+    }
+
+    /// For each item (x range inside the row), whether it is hidden at rest
+    /// because a part of it is outside the visible area
+    /// `offset ..< offset + viewWidth`. The Dock never shows an item cut at
+    /// an edge; the fade on that edge shows that more items are there.
+    public static func cutItems(_ items: [(minX: CGFloat, maxX: CGFloat)], offset: CGFloat,
+                                viewWidth: CGFloat) -> [Bool] {
+        let tolerance: CGFloat = 0.5
+        return items.map { $0.minX < offset - tolerance || $0.maxX > offset + viewWidth + tolerance }
+    }
+
     /// The offset that shows `item` (x range inside the row) completely, or
     /// the current offset when it is already visible.
     public static func reveal(itemMinX: CGFloat, itemMaxX: CGFloat, current: CGFloat, viewWidth: CGFloat,

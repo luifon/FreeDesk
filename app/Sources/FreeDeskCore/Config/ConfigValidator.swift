@@ -138,6 +138,13 @@ public enum ConfigValidator {
             if !seen.insert(a.bundleId).inserted { v.add(p, "\"\(a.bundleId)\" is listed twice") }
             if !widgetIds.contains(a.widget) { v.add(p, unknownWidgetMessage(a.widget, c)) }
         }
+        var seenLabels = Set<String>()
+        for a in d.appLabels {
+            let p = JSONPath([.key("dock"), .key("appLabels"), .key(a.bundleId)])
+            if isBlank(a.bundleId) { v.add("dock.appLabels", "a bundle id must not be empty") }
+            if !seenLabels.insert(a.bundleId.lowercased()).inserted { v.add(p, "\"\(a.bundleId)\" is listed twice") }
+            if isBlank(a.label) { v.add(p, "the label must not be empty; remove the entry to use the default label") }
+        }
     }
 
     public static func isValidDisplay(_ s: String) -> Bool {

@@ -205,7 +205,7 @@ struct PermissionsTab: View {
     private func color(_ s: Permission.State?) -> Color {
         switch s {
         case .granted: return SettingsStyle.ok
-        case .notAsked: return SettingsStyle.amber
+        case .notAsked: return SettingsStyle.warn
         case .denied: return SettingsStyle.bad
         default: return SettingsStyle.faint
         }

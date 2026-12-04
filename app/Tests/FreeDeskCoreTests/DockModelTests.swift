@@ -350,6 +350,29 @@ struct DockLayoutTests {
         #expect(DockScroll.fadedEdges(offset: 0, contentWidth: 900, viewWidth: 900) == (false, false))
     }
 
+    @Test("At rest the offset snaps to the row ends or to just before an item")
+    func restingOffset() {
+        // Items start at 8, 59, 110, ...; the snap positions are 1, 52, 103, ...
+        let xs: [CGFloat] = (0..<30).map { 8 + CGFloat($0) * 51 }
+        #expect(DockScroll.restingOffset(current: 0, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 0)
+        #expect(DockScroll.restingOffset(current: 30, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 52)
+        #expect(DockScroll.restingOffset(current: 20, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 1)
+        // The right end of the row is a snap position too.
+        #expect(DockScroll.restingOffset(current: 75, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 78)
+        #expect(DockScroll.restingOffset(current: 500, itemMinXs: xs, contentWidth: 1574, viewWidth: 1496) == 78)
+        // A row that fits rests at 0.
+        #expect(DockScroll.restingOffset(current: 12, itemMinXs: xs, contentWidth: 900, viewWidth: 1496) == 0)
+    }
+
+    @Test("At rest an item that crosses an edge of the visible area is hidden")
+    func cutItems() {
+        let items: [(minX: CGFloat, maxX: CGFloat)] = [(8, 54), (59, 105), (1400, 1450), (1455, 1540)]
+        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: 1496) == [false, false, false, true])
+        #expect(DockScroll.cutItems(items, offset: 52, viewWidth: 1496) == [true, false, false, false])
+        #expect(DockScroll.cutItems(items, offset: 30, viewWidth: 1496) == [true, false, false, true])
+        #expect(DockScroll.cutItems(items, offset: 0, viewWidth: 1600) == [false, false, false, false])
+    }
+
     @Test("Reveal scrolls just enough to show an item past the fade")
     func reveal() {
         #expect(DockScroll.reveal(itemMinX: 1500, itemMaxX: 1546, current: 0, viewWidth: 1496, contentWidth: 1574) == 78)
@@ -490,6 +513,28 @@ struct DockModelNameTests {
         let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail", "com.example.gone"])
         let c = DockModel.build(workspace: ws, settings: settings(), processes: [], appName: names)
         #expect(c.apps.map(\.label) == ["Mail", "com.example.gone"])
+    }
+
+    @Test("The Dock label: a configured label, else the name without a vendor or product word")
+    func shortLabels() {
+        #expect(DockLabels.defaultLabel(for: "Google Chrome") == "Chrome")
+        #expect(DockLabels.defaultLabel(for: "Docker Desktop") == "Docker")
+        #expect(DockLabels.defaultLabel(for: "WhatsApp Web") == "WhatsApp")
+        #expect(DockLabels.defaultLabel(for: "Microsoft Teams") == "Teams")
+        #expect(DockLabels.defaultLabel(for: "Google") == "Google")
+        #expect(DockLabels.defaultLabel(for: "Mail") == "Mail")
+        #expect(DockLabels.fit("Obsidian") == "Obsidian")
+        #expect(DockLabels.fit("Visual Studio Code") == "Visual S…")
+        #expect(DockLabels.fit("123456789") == "123456789")
+
+        let ws = Workspace(id: "w", name: "W", shortcut: "cmd+opt+1", apps: ["com.example.mail", "org.example.browserweb"])
+        var s = settings()
+        s.appLabels = [AppLabel(bundleId: "COM.EXAMPLE.MAIL", label: "Inbox")]
+        let c = DockModel.build(workspace: ws, settings: s,
+                                processes: [proc(1, "org.example.browserweb", "Example Browser Web", at: 1)], appName: names)
+        #expect(c.apps.map(\.shortLabel) == ["Inbox", "Example Browser"])
+        // The full name stays the label of menus, previews and the tooltip.
+        #expect(c.apps.map(\.label) == ["Mail", "Example Browser Web"])
     }
 
     @Test("A name rule hides a pinned app whether it runs or not")

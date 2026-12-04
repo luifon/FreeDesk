@@ -192,6 +192,20 @@ extension DockSettings {
                 r.sink.add(r.path.appending("appWidgets"), "expected an object (bundle id → widget id), found \(v.typeName)")
             }
         }
+        if let v = r.raw("appLabels") {
+            if case .object(let o) = v {
+                d.appLabels = o.members.compactMap { m in
+                    guard case .string(let l) = m.value else {
+                        r.sink.add(r.path.appending("appLabels").appending(m.key),
+                                   "expected a label (a string), found \(m.value.typeName)")
+                        return nil
+                    }
+                    return AppLabel(bundleId: m.key, label: l)
+                }
+            } else {
+                r.sink.add(r.path.appending("appLabels"), "expected an object (bundle id → label), found \(v.typeName)")
+            }
+        }
         r.finish()
         return d
     }
@@ -199,7 +213,7 @@ extension DockSettings {
     func json() -> JSONValue {
         var appWidgetObject = JSONObject()
         for a in appWidgets { appWidgetObject[a.bundleId] = .string(a.widget) }
-        return .object(JSONObject([
+        var members: [(key: String, value: JSONValue)] = [
             ("displays", .string(displays.rawValue)),
             ("display", .string(display)),
             ("visibility", .string(visibility.rawValue)),
@@ -207,7 +221,14 @@ extension DockSettings {
             ("hideApps", .array(hideApps.map { .object(JSONObject([($0.kind.rawValue, .string($0.value))])) })),
             ("instances", .array(instances.map { $0.json() })),
             ("appWidgets", .object(appWidgetObject)),
-        ]))
+        ]
+        // Written only when set, so a file without labels stays unchanged.
+        if !appLabels.isEmpty {
+            var labelObject = JSONObject()
+            for a in appLabels { labelObject[a.bundleId] = .string(a.label) }
+            members.append((key: "appLabels", value: .object(labelObject)))
+        }
+        return .object(JSONObject(members))
     }
 }
 

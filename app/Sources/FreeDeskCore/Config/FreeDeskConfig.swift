@@ -139,11 +139,13 @@ public struct DockSettings: Equatable, Sendable {
     public var instances: [InstanceRule]
     /// Apps whose Dock icon is replaced by a widget tile.
     public var appWidgets: [AppWidget]
+    /// Short labels under app icons, by bundle id (`DockLabels`).
+    public var appLabels: [AppLabel]
 
     public init(displays: Displays = .one, display: String = "built-in",
                 visibility: Visibility = .alwaysHiddenInFullScreen, keepWindowsOffDock: Bool = true,
                 hideApps: [HideRule] = [HideRule(kind: .bundleId, value: "com.google.chrome.for.testing")],
-                instances: [InstanceRule] = [], appWidgets: [AppWidget] = []) {
+                instances: [InstanceRule] = [], appWidgets: [AppWidget] = [], appLabels: [AppLabel] = []) {
         self.displays = displays
         self.display = display
         self.visibility = visibility
@@ -151,6 +153,7 @@ public struct DockSettings: Equatable, Sendable {
         self.hideApps = hideApps
         self.instances = instances
         self.appWidgets = appWidgets
+        self.appLabels = appLabels
     }
 }
 
@@ -193,6 +196,13 @@ public struct AppWidget: Equatable, Sendable {
     public var bundleId: String
     public var widget: String
     public init(bundleId: String, widget: String) { self.bundleId = bundleId; self.widget = widget }
+}
+
+/// The short label under an app's Dock icon (`dock.appLabels`).
+public struct AppLabel: Equatable, Sendable {
+    public var bundleId: String
+    public var label: String
+    public init(bundleId: String, label: String) { self.bundleId = bundleId; self.label = label }
 }
 
 // MARK: - Widgets

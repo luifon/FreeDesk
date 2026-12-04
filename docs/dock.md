@@ -13,7 +13,10 @@ One row, in this order, with a separator between non-empty groups:
    configuration order, running or not; then running apps that are not
    pinned, in start order. An app that quits leaves the Dock unless it is
    pinned. A dot below an icon means the app runs. Downloads and Trash are
-   never shown.
+   never shown. The label under an icon is the app's short label
+   (`dock.appLabels`, else the name without a vendor word, such as
+   "Chrome"; `docs/config.md`); a label longer than 9 characters ends
+   with "…".
 2. **Folders and links** of the workspace (`folders`, `links`). A click opens
    the folder in Finder or the link in the default browser.
 3. **Widget slots**: one tile per id in the workspace's `widgets`. The widget
@@ -150,6 +153,25 @@ The Dock is at most the display width minus 16 points. When the row is
 wider, it scrolls sideways: a two-finger swipe in any direction or a mouse
 wheel moves it. A fade on an edge shows that items are hidden past it. The
 Dock posts `DockWidgetSlots.dockDidScroll` so panels can follow their tile.
+
+At rest the Dock never shows an item cut at an edge. When the scrolling
+stops (a trackpad gesture and its momentum end, or 0.25 seconds after the
+last mouse-wheel step) and after every change of the row, the scroll
+position moves to the nearest item boundary: the start of the row, its end,
+or 7 points before an item. An item that still crosses an edge is hidden
+until the next scroll; the fade stays on that edge
+(`DockScroll.restingOffset`, `DockScroll.cutItems`).
+
+### Pointer
+
+Every app icon and widget tile shows the pointing-hand cursor on hover,
+also while another app is active (FreeDesk almost never is). The window
+server applies cursor changes only from the active app unless the app's
+connection has the `SetsCursorInBackground` property; FreeDesk sets it at
+start (`BackgroundCursor.swift`, from codenotch, MIT). The views use
+tracking areas with `.activeAlways` and `.mouseMoved`, because AppKit sends
+cursor-update events and applies cursor rectangles only for the active
+app.
 
 ### Displays, full screen, auto-hide
 

@@ -305,7 +305,7 @@ final class DockController {
         var help = app.label
         if case .instance(let rule) = app.kind { help = "\(rule.label) (\(SystemCatalog.appName(rule.bundleId)) instance)" }
         if launching.contains(app.id) { help += " — starting" }
-        return DockItemAppearance(label: app.label, help: help, isRunning: app.isRunning, badge: badges[app.id])
+        return DockItemAppearance(label: app.shortLabel, help: help, isRunning: app.isRunning, badge: badges[app.id])
     }
 
     private func icon(for app: DockAppEntry) -> NSImage? {

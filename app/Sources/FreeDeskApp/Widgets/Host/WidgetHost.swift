@@ -322,6 +322,17 @@ final class WidgetPanelWindow: NSPanel {
     }
 
     static let maxHeight: CGFloat = 560
+
+    /// The highest panel for a widget: the approved mock's panel height for
+    /// the list panels (needs-me 420, agents 380), `maxHeight` for others.
+    /// A longer list scrolls inside the panel.
+    static func maxHeight(widgetId: String) -> CGFloat {
+        switch widgetId {
+        case "needs-me": return 420
+        case "agents": return 380
+        default: return maxHeight
+        }
+    }
     static let gapAboveDock: CGFloat = 12
 
     init(binder: WidgetPanelSource, anchor: WidgetTileView) {
@@ -412,7 +423,7 @@ final class WidgetPanelWindow: NSPanel {
         let screen = tileWindow.screen ?? NSScreen.main
         let visible = screen?.frame ?? tileRect
         let bottom = max(tileWindow.frame.maxY, tileRect.maxY) + Self.gapAboveDock
-        let h = min(max(120, wanted), binder.fixedSize?.height ?? Self.maxHeight, visible.maxY - bottom - 40)
+        let h = min(max(120, wanted), binder.fixedSize?.height ?? Self.maxHeight(widgetId: binder.widgetId), visible.maxY - bottom - 40)
         var x = tileRect.midX - w / 2
         x = max(visible.minX + 8, min(visible.maxX - w - 8, x))
         let frame = NSRect(x: x, y: bottom, width: w, height: h)

@@ -12,7 +12,10 @@ enum SettingsStyle {
     static let ink = Color(hex: 0xe5e5e5)
     static let muted = Color(hex: 0xababab)
     static let faint = Color(hex: 0x707070)
-    static let amber = Color(hex: 0xffca68)
+    /// The app's one accent (`Theme.amber`).
+    static let amber = Color(hex: 0xe6b450)
+    /// The warning state color (`Theme.warn`).
+    static let warn = Color(hex: 0xe6b72e)
     static let bad = Color(hex: 0xd24b3b)
     static let ok = Color(hex: 0x4d9fff)
     static let json = Color(hex: 0x9fd3a0)

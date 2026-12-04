@@ -238,11 +238,15 @@ final class FocusWidget: BuiltInWidgetProvider {
         return state.isUntouched ? "waits for Start" : "paused"
     }
 
-    /// The color of the phase name: Home's colors, red for a focus phase and
-    /// green for a break.
-    static func color(_ phase: FocusPhase) -> NSColor {
-        phase.isBreak ? NSColor(hex: 0x73e9ac) : NSColor(hex: 0xff8386)
-    }
+    /// The color of the phase name: the faint gray of every tile label. The
+    /// phase has no color code: red means a problem in FreeDesk, and a
+    /// focus phase or a break is not one. The clock color shows whether the
+    /// timer runs (`clockColor`).
+    static let labelColor = Theme.faint
+
+    /// The color of the flash after a phase end (the next phase waits for
+    /// Start): the ink color, an event that is not a warning or a problem.
+    static let flashColor = Theme.ink
 
     /// The color of the remaining time: bright while the timer runs, faint
     /// while it is stopped.
@@ -412,17 +416,17 @@ final class FocusTileFace: TileFace {
         let phase = widget.state.phase
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
         Theme.surface.setFill(); shape.fill()
-        // After a phase end the tile flashes in the color of the phase that
-        // waits for Start, until the panel opens or 30 seconds pass.
+        // After a phase end the tile flashes until the panel opens or 30
+        // seconds pass; the next phase waits for Start.
         if widget.flashOn {
-            FocusWidget.color(phase).withAlphaComponent(0.25).setFill(); shape.fill()
+            FocusWidget.flashColor.withAlphaComponent(0.18).setFill(); shape.fill()
         }
         shape.lineWidth = open || widget.flashOn ? 2 : 1
-        (widget.flashOn ? FocusWidget.color(phase) : open || hovering ? Theme.amber : Theme.border).setStroke()
+        (widget.flashOn ? FocusWidget.flashColor : open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
 
         PanelDrawing.text(phase.name.uppercased(), NSPoint(x: 8, y: bounds.midY + 2), Self.labelFont,
-                          FocusWidget.color(phase), kern: 0.7)
+                          FocusWidget.labelColor, kern: 0.7)
         PanelDrawing.text(widget.clockText, NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, widget.clockColor)
     }
 }
@@ -540,9 +544,9 @@ final class FocusPanelView: NSView, WidgetPanelContent {
         for b in buttons { drawButton(b, hover: hover == b.control && b.enabled) }
         var y = buttonsY + Self.buttonH + 12
 
-        // "<Phase> · <state>", the phase name in its color; then the count.
+        // "<Phase> · <state>", the phase name in ink; then the count.
         let status = NSMutableAttributedString(string: s.phase.name, attributes: [
-            .font: Self.statusFont, .foregroundColor: FocusWidget.color(s.phase)])
+            .font: Self.statusFont, .foregroundColor: Theme.ink])
         status.append(NSAttributedString(string: " · \(widget.statusText)", attributes: [
             .font: Self.statusFont, .foregroundColor: Theme.muted]))
         let ss = status.size()

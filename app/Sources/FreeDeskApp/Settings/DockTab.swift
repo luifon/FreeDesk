@@ -88,6 +88,33 @@ struct DockTab: View {
             }
             .buttonStyle(FDButtonStyle())
 
+            SectionTitle(text: "App labels")
+            Note(text: "The short label under an app's icon; 9 characters fit. Without an entry the label is the app's name without a vendor word (\"Google Chrome\" shows \"Chrome\").")
+            ForEach(dock.wrappedValue.appLabels.indices, id: \.self) { i in
+                let entry = dock.appLabels.element(i, fallback: AppLabel(bundleId: "", label: ""))
+                let path = JSONPath([.key("dock"), .key("appLabels"), .key(entry.wrappedValue.bundleId)])
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        FDTextField("com.example.app", text: entry.bundleId, width: 220)
+                        Text(SystemCatalog.appName(entry.wrappedValue.bundleId)).foregroundStyle(SettingsStyle.muted)
+                            .frame(width: 100, alignment: .leading).lineLimit(1)
+                        Text("label").foregroundStyle(SettingsStyle.muted)
+                        FDTextField("Label", text: entry.label, width: 120)
+                        IconButton(symbol: "minus", help: "Use the default label", destructive: true) {
+                            dock.wrappedValue.appLabels.remove(at: i)
+                        }
+                    }
+                    ForEach(model.issues(path), id: \.self) { FieldMessage(text: $0.message) }
+                }
+            }
+            Button("Add app…") {
+                if let id = SystemCatalog.chooseApp() {
+                    let name = SystemCatalog.appName(id)
+                    dock.wrappedValue.appLabels.append(AppLabel(bundleId: id, label: DockLabels.defaultLabel(for: name)))
+                }
+            }
+            .buttonStyle(FDButtonStyle())
+
             Note(text: "Apps that quit leave the Dock unless they are pinned in the workspace. Downloads and Trash are not shown.")
 
             SectionTitle(text: "macOS Dock")

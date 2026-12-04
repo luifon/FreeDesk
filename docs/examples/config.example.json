@@ -68,7 +68,8 @@
         }
       }
     ],
-    "appWidgets": { "com.spotify.client": "spotify" }
+    "appWidgets": { "com.spotify.client": "spotify" },
+    "appLabels": { "com.example.mail": "Inbox" }
   },
   "widgets": {
     "system": { "cpu": [70, 90], "memory": "macos-pressure", "storageFreeGB": [100, 50] },

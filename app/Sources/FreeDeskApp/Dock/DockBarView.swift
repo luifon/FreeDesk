@@ -16,6 +16,11 @@ struct DockRowElement {
 /// minus 16 points), the row scrolls sideways: a two-finger sideways swipe,
 /// a vertical swipe or a mouse wheel all move it (`DockScroll`). A fade
 /// shows on each edge past which items are hidden.
+///
+/// At rest the Dock never shows an item cut at an edge: when the scrolling
+/// stops (and after every relayout) the offset snaps to the nearest item
+/// boundary (`DockScroll.restingOffset`) and an item that still crosses an
+/// edge is hidden until the next scroll (`DockScroll.cutItems`).
 final class DockBarView: NSView {
     let scrollView = DockScrollView()
     private let row = DockRowDocumentView()
@@ -28,6 +33,12 @@ final class DockBarView: NSView {
     var onPointerEnter: (() -> Void)?
     var onPointerExit: (() -> Void)?
     private var hoverArea: NSTrackingArea?
+    /// Fires when no scroll event came for `restDelay` (mouse wheels send no
+    /// end phase).
+    private var restTimer: Timer?
+    private static let restDelay: TimeInterval = 0.25
+    /// Items hidden because they cross an edge at rest.
+    private var cutViews: [NSView] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -46,6 +57,7 @@ final class DockBarView: NSView {
         scrollView.documentView = row
         scrollView.wantsLayer = true
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.onScrollEvent = { [weak self] event in self?.scrollEvent(event) }
         addSubview(scrollView)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
@@ -71,8 +83,11 @@ final class DockBarView: NSView {
     override func layout() {
         super.layout()
         let inset = DockMetrics.borderWidth
-        scrollView.frame = bounds.insetBy(dx: inset, dy: inset)
+        let frame = bounds.insetBy(dx: inset, dy: inset)
+        let resized = scrollView.frame.size != frame.size
+        scrollView.frame = frame
         updateFade()
+        if resized { settle(animated: false) }
     }
 
     /// Replaces the row's elements. Views that stay keep their state; the
@@ -109,6 +124,7 @@ final class DockBarView: NSView {
         let offset = scrollView.contentView.bounds.origin.x
         row.frame = NSRect(x: 0, y: 0, width: rowWidth, height: innerHeight)
         scrollTo(offset)
+        settle(animated: false)
         updateFade()
         syncItemHover()
     }
@@ -127,6 +143,75 @@ final class DockBarView: NSView {
         let target = DockScroll.reveal(itemMinX: view.frame.minX, itemMaxX: view.frame.maxX, current: scrollOffset,
                                        viewWidth: scrollView.contentView.bounds.width, contentWidth: row.frame.width)
         if target != scrollOffset { scrollTo(target) }
+        hideCutItems()
+    }
+
+    /// The items of the row (separators excluded), left to right.
+    private var itemViews: [NSView] {
+        row.subviews.filter { !($0 is DockSeparatorView) }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    /// A scroll event arrived: show every item while the row moves, and
+    /// settle when the gesture (with its momentum) ends or, for a mouse
+    /// wheel, when no event came for `restDelay`.
+    private func scrollEvent(_ event: NSEvent) {
+        showCutItems()
+        restTimer?.invalidate()
+        restTimer = nil
+        let gestureEnded = event.momentumPhase == .ended || event.momentumPhase == .cancelled
+            || (event.momentumPhase == [] && (event.phase == .ended || event.phase == .cancelled))
+        if gestureEnded { settle(animated: true); return }
+        // Fingers on the trackpad (`.began`, `.changed`, `.stationary`) or a
+        // momentum in progress: the end phase settles. A mouse wheel has no
+        // phase: settle after the pause.
+        if event.phase == [] && event.momentumPhase == [] {
+            restTimer = Timer.scheduledTimer(withTimeInterval: Self.restDelay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.settle(animated: true) }
+            }
+        }
+    }
+
+    /// Snaps the offset to the nearest item boundary and hides an item that
+    /// still crosses an edge.
+    private func settle(animated: Bool) {
+        restTimer?.invalidate()
+        restTimer = nil
+        let viewWidth = scrollView.contentView.bounds.width
+        guard viewWidth > 0 else { return }
+        let target = DockScroll.restingOffset(current: scrollOffset, itemMinXs: itemViews.map(\.frame.minX),
+                                              contentWidth: row.frame.width, viewWidth: viewWidth)
+        if abs(target - scrollOffset) > 0.5 {
+            if animated {
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.15
+                    scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: target, y: 0))
+                }, completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+                        self.hideCutItems()
+                    }
+                })
+                return
+            }
+            scrollTo(target)
+        }
+        hideCutItems()
+    }
+
+    private func hideCutItems() {
+        showCutItems()
+        let views = itemViews
+        let cut = DockScroll.cutItems(views.map { (minX: $0.frame.minX, maxX: $0.frame.maxX) }, offset: scrollOffset,
+                                      viewWidth: scrollView.contentView.bounds.width)
+        cutViews = zip(views, cut).filter(\.1).map(\.0)
+        for v in cutViews { v.isHidden = true }
+        syncItemHover()
+    }
+
+    private func showCutItems() {
+        for v in cutViews { v.isHidden = false }
+        cutViews = []
     }
 
     @objc private func scrolled() {
@@ -176,7 +261,12 @@ final class DockRowDocumentView: NSView {
 
 /// A scroll view that turns every scroll gesture into sideways movement.
 final class DockScrollView: NSScrollView {
+    /// Every scroll event, also one that does not move the row (the bar
+    /// uses the phases to find when scrolling stops).
+    var onScrollEvent: ((NSEvent) -> Void)?
+
     override func scrollWheel(with event: NSEvent) {
+        onScrollEvent?(event)
         guard let row = documentView else { return }
         let current = contentView.bounds.origin.x
         let next = DockScroll.offset(current: current, contentWidth: row.frame.width,

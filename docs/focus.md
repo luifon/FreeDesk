@@ -13,8 +13,8 @@ The same cycle as the Home focus timer:
   (15 minutes) instead of the break.
 - After any break, a focus phase.
 - When a phase ends, FreeDesk shows a notification, plays the macOS sound
-  "Glass", and flashes the tile in the color of the next phase (every half
-  second, for 30 seconds or until the panel opens). The next phase is set
+  "Glass", and flashes the tile in the ink color (every half second, for 30
+  seconds or until the panel opens). The next phase is set
   up at its full length and waits for Start.
 - A button pressed after the end time of the running phase, before
   FreeDesk handled the end, is ignored: the end is reported and counted
@@ -40,8 +40,9 @@ new one.
 
 ## Tile
 
-The phase name in the phase color (red for focus, green for a break, the
-colors of the Home timer) and the remaining time. The time is bright while
+The phase name in the faint gray of every tile label and the remaining
+time. The phase has no color: red means a problem in FreeDesk
+(`docs/style.md`), and a focus phase or a break is not one. The time is bright while
 the timer runs and faint while it is stopped (paused, or waiting for
 Start). The tile width fits "LONG BREAK", so the Dock row does not move when
 the phase changes. The tooltip gives the phase, its state and the count of

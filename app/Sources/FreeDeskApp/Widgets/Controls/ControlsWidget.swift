@@ -255,15 +255,21 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         return parts.isEmpty ? "No dictation keys" : parts.joined(separator: " · ")
     }
 
+    /// A line only when a configured dictation key has no working path
+    /// (neither a hotkey nor the event tap). Which path a key uses is an
+    /// implementation detail and is not shown; the reasons of a failure are
+    /// in `center.keys.problems` (red lines above).
     @MainActor
     private func pathLine() -> String? {
         guard !center.isMock else { return nil }
-        let paths = center.keys.paths
-        guard !paths.isEmpty else { return nil }
-        let kinds = Set(paths.values)
-        if kinds == [.hotkey] { return "Keys: Carbon hotkeys" }
-        if kinds == [.eventTap] { return "Keys: event tap" }
-        return "Keys: " + paths.sorted { $0.key.rawValue > $1.key.rawValue }.map { "\($0.key.rawValue) \($0.value.rawValue)" }.joined(separator: ", ")
+        let s = center.dictationSettings
+        let configured = DictationLanguage.allCases.filter { language in
+            let text = language == .pt ? s.pt : s.en
+            return (try? Hotkey.parse(text)) != nil
+        }
+        let missing = configured.filter { center.keys.paths[$0] == nil }
+        guard !missing.isEmpty else { return nil }
+        return "Keys not registered: " + missing.map(\.rawValue).joined(separator: ", ")
     }
 
     func preferredHeight(width: CGFloat) -> CGFloat {
@@ -300,7 +306,7 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         let micRect = buttonRect(micLabel, right: w, y: y, symbol: true)
         let incomplete = center.micStatus.muted && !center.micStatus.fullyMuted
         drawButton(micRect, label: micLabel, symbol: muted ? "mic.slash.fill" : "mic.fill",
-                   style: muted ? (incomplete ? .amber : .red) : .plain, hover: hover == .mic)
+                   style: muted ? (incomplete ? .warn : .red) : .plain, hover: hover == .mic)
         rects.append((.mic, micRect))
         y += Self.rowHeight
         y = notice(center.micNoticeVisible(), y)
@@ -362,7 +368,7 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
             y += Self.rowHeight
         }
         if let p = pathLine() {
-            PanelDrawing.text(p, NSPoint(x: 0, y: y), Self.smallFont, Theme.faint)
+            PanelDrawing.text(p, NSPoint(x: 0, y: y), Self.smallFont, Theme.down)
         }
     }
 
@@ -389,7 +395,10 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         return y + 22
     }
 
-    private enum ButtonStyle { case plain, selected, red, amber }
+    /// `amber`: the accent (a dictation in progress in that language);
+    /// `warn`: the warning state (the microphone is muted on some devices
+    /// only).
+    private enum ButtonStyle { case plain, selected, red, amber, warn }
 
     private func buttonRect(_ label: String, right: CGFloat, y: CGFloat, symbol: Bool, minWidth: CGFloat = 0) -> NSRect {
         let w = max(minWidth, ceil(PanelDrawing.width(label, Self.smallFont)) + 16 + (symbol ? 14 : 0))
@@ -403,6 +412,7 @@ final class ControlsPanelView: NSView, WidgetPanelContent {
         case .selected: (fill, ink, border) = (Theme.amber.withAlphaComponent(0.08), Theme.amber, Theme.amber)
         case .red: (fill, ink, border) = (Theme.down, NSColor(hex: 0x0a0a0a), Theme.down)
         case .amber: (fill, ink, border) = (Theme.amber, NSColor(hex: 0x0a0a0a), Theme.amber)
+        case .warn: (fill, ink, border) = (Theme.warn, NSColor(hex: 0x0a0a0a), Theme.warn)
         }
         fill.setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
         let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)

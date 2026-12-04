@@ -106,24 +106,27 @@ enum PanelDrawing {
         }
     }
 
-    /// The panel header used above the Dock: `┌── TITLE` in amber at the left,
-    /// optional text at the right, a divider below. Height `dockHeaderHeight`.
+    /// The panel header of every FreeDesk panel (the Dock panels and the
+    /// notch pages): `┌── TITLE` in amber at the left, optional text at the
+    /// right, a divider below across the whole width. Height
+    /// `dockHeaderHeight`. `inset` is the distance of the title and the
+    /// right text from the sides of `bounds`.
     static let dockHeaderHeight: CGFloat = 34
 
-    static func dockHeader(_ title: String, right: String?, in bounds: NSRect) {
+    static func dockHeader(_ title: String, right: String?, in bounds: NSRect, inset: CGFloat = 10) {
         let top = bounds.maxY
         let tagFont = Theme.mono(11, .semibold)
         let tag = NSAttributedString(string: "┌── " + title.uppercased(),
                                      attributes: [.font: tagFont, .foregroundColor: Theme.amber, .kern: 1.1])
         let ts = tag.size()
         let midY = top - dockHeaderHeight / 2
-        tag.draw(at: NSPoint(x: bounds.minX + 10, y: midY - ts.height / 2))
+        tag.draw(at: NSPoint(x: bounds.minX + inset, y: midY - ts.height / 2))
         if let right, !right.isEmpty {
             let f = Theme.mono(11)
-            let avail = bounds.width - 30 - ts.width
+            let avail = bounds.width - 2 * inset - 10 - ts.width
             let s = NSAttributedString(string: truncate(right, avail, f), attributes: [.font: f, .foregroundColor: Theme.muted])
             let z = s.size()
-            s.draw(at: NSPoint(x: bounds.maxX - 10 - z.width, y: midY - z.height / 2))
+            s.draw(at: NSPoint(x: bounds.maxX - inset - z.width, y: midY - z.height / 2))
         }
         let d = NSBezierPath()
         d.move(to: NSPoint(x: bounds.minX, y: top - dockHeaderHeight + 0.5))

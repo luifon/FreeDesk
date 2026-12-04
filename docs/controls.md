@@ -102,8 +102,9 @@ own session so the recorder does not keep running; the text is not pasted.
    that removes the key's events, so the focused app does not also get them.
    This needs Accessibility.
 
-The log (`dictation: pt key ⌥Space via hotkey`) and the panel ("Keys: Carbon
-hotkeys" or "Keys: event tap") say which path is active.
+The log (`dictation: pt key ⌥Space via hotkey`) says which path is active.
+The panel does not show the path; it shows a red line "Keys not registered:
+pt" only when a configured key has neither path.
 `FREEDESK_DICTATION_KEYS=tap` uses the event tap for both keys. When the
 event tap cannot start (no Accessibility), FreeDesk checks the permission
 every 3 seconds and starts the tap once it is granted.

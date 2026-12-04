@@ -85,6 +85,7 @@ struct ConfigModelTests {
         var c = c
         c.actions.sort { $0.id < $1.id }
         c.dock.appWidgets.sort { $0.bundleId < $1.bundleId }
+        c.dock.appLabels.sort { $0.bundleId < $1.bundleId }
         c.widgets.calendar.calendars.sort { $0.title < $1.title }
         return c
     }
@@ -147,6 +148,8 @@ struct ConfigValidationTests {
          "must not be empty: it is the only way to tell the instance from the app's other processes"),
         ("app widget unknown", { $0["dock"]?["appWidgets"] = .object(JSONObject([("com.spotify.client", .string("radio"))])) },
          "dock.appWidgets.com.spotify.client", ConfigValidator.unknownWidgetMessage("radio", .defaults)),
+        ("app label empty", { $0["dock"]?["appLabels"] = .object(JSONObject([("com.example.mail", .string(" "))])) },
+         "dock.appLabels.com.example.mail", "the label must not be empty; remove the entry to use the default label"),
         ("cpu amber above red", { $0["widgets"]?["system"]?["cpu"] = .array([.int(95), .int(90)]) },
          "widgets.system.cpu", "amber (95) must be lower than red (90)"),
         ("cpu one value", { $0["widgets"]?["system"]?["cpu"] = .array([.int(95)]) },

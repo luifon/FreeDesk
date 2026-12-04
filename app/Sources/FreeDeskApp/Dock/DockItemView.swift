@@ -1,4 +1,5 @@
 import AppKit
+import FreeDeskCore
 
 /// What one Dock item shows.
 struct DockItemAppearance: Equatable {
@@ -157,7 +158,7 @@ final class DockItemView: DockControlView {
         itemAppearance = a
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        labelLayer.string = String(a.label.prefix(9))
+        labelLayer.string = DockLabels.fit(a.label)
         toolTip = a.help
         dot.isHidden = !a.isRunning
         if let badge = a.badge, !badge.isEmpty {

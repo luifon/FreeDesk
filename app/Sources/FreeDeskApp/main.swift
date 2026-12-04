@@ -43,8 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The meetings page uses the approved mock's width; the other pages
     /// keep the width they had before P6, so their layout does not change.
-    private let meetingsPageWidth: CGFloat = 566
-    private let otherPageWidth: CGFloat = 470
+    /// The width of the open notch panel, the same for every page (the
+    /// approved mock's 566 points), so the panel and the bar do not change
+    /// width when the page changes.
+    private let pageWidth: CGFloat = 566
     private let barExtra: CGFloat = 2            // bottom edge hangs below the notch
     private var bandHeight: CGFloat { geo.topInset + barExtra }
 
@@ -70,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var collapsePending = false     // the pointer left mid-gesture
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        BackgroundCursor.enable()
         migrateSupportFolder()
         startConfiguration()
         guard let g = NotchGeometry.current() else {
@@ -541,7 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pageHeight(_ page: PageContent) -> CGFloat {
         switch page {
         case .meetings(let cards): return CarouselPanelView.panelHeight(meetingCards: cards.count)
-        case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: otherPageWidth)
+        case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: pageWidth)
         case .simple: return CarouselPanelView.panelHeight(meetingCards: 1)
         }
     }
@@ -555,7 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The panel width of the page shown now.
     private func currentPanelWidth() -> CGFloat {
-        carousel.showsMeetings ? meetingsPageWidth : otherPageWidth
+        pageWidth
     }
 
     /// Grow or shrink the open panel to the page the user just navigated to.

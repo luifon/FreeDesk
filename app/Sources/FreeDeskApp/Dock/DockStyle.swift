@@ -13,8 +13,9 @@ enum DockStyle {
     static let itemBorder = NSColor(hex: 0x2a2a2a)
     /// Widget tile background (`--panel`).
     static let tile = NSColor(hex: 0x141414)
-    /// Hover border: the pointer is on a control that a click acts on (`--amber`).
-    static let hover = NSColor(hex: 0xffca68)
+    /// Hover border: the pointer is on a control that a click acts on. The
+    /// app's one accent (`Theme.amber`), the same as the widget tiles.
+    static let hover = Theme.amber
     /// Running dot: the app has a process (`--muted`).
     static let running = NSColor(hex: 0xababab)
     /// Item labels (`--faint`).

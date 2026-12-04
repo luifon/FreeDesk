@@ -282,7 +282,7 @@ private struct FilePane: View {
 
     private func lineBackground(_ line: Int) -> Color {
         if problemLines.contains(line) { return SettingsStyle.bad.opacity(0.35) }
-        if warningLines.contains(line) { return SettingsStyle.amber.opacity(0.22) }
+        if warningLines.contains(line) { return SettingsStyle.warn.opacity(0.22) }
         return .clear
     }
 }

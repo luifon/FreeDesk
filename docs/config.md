@@ -100,6 +100,7 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 | `hideApps` | Entries with exactly one of `bundleId` (exact) or `namePattern` (contained in the app name, case-insensitive). |
 | `instances` | Separate Dock entries for processes of one app: `id`, `label`, optional `icon` (PNG or ICNS path), `bundleId`, `argumentContains` (text that one start argument contains), optional `start.command`. |
 | `appWidgets` | Object: bundle id → widget id. The app's icon is replaced by the widget tile. |
+| `appLabels` | Object: bundle id → the short label under the app's icon, for example `{ "com.google.Chrome": "Chrome" }`. 9 characters fit; a longer label shows 8 characters and "…". Without an entry the label is the app's name without a leading vendor word (Google, Microsoft, Apple, Adobe, Amazon, Meta, Mozilla, JetBrains) and without a trailing "Desktop", "Web" or "App" word. Optional; written only when it has entries. |
 
 ### `widgets`
 

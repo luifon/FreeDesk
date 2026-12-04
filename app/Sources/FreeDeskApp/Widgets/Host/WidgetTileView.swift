@@ -203,7 +203,7 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
     static func metricColors(_ level: WidgetLevel?) -> (NSColor, NSColor, NSColor) {
         switch level {
         case .ok?: return (NSColor(hex: 0x4d9fff, alpha: 0x22 / 255), Theme.blue, NSColor(hex: 0x4d9fff, alpha: 0x66 / 255))
-        case .warn?: return (NSColor(hex: 0xe6b72e, alpha: 0x2a / 255), NSColor(hex: 0xe6b72e), NSColor(hex: 0xe6b72e, alpha: 0x88 / 255))
+        case .warn?: return (Theme.warn.withAlphaComponent(0x2a / 255), Theme.warn, Theme.warn.withAlphaComponent(0x88 / 255))
         case .bad?: return (NSColor(hex: 0xd24b3b, alpha: 0x30 / 255), NSColor(hex: 0xff7b6e), NSColor(hex: 0xd24b3b))
         case nil: return (Theme.surface2, Theme.ink, Theme.border2)
         }
@@ -233,12 +233,17 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let t = trackingArea { removeTrackingArea(t) }
-        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways], owner: self, userInfo: nil)
+        // `.mouseMoved` as well as `.cursorUpdate`: AppKit sends cursor
+        // updates only to the active app, and FreeDesk is almost never the
+        // active app. `BackgroundCursor` makes the `set()` calls take effect.
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
         addTrackingArea(t)
         trackingArea = t
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true; NSCursor.pointingHand.set() }
+    override func mouseMoved(with event: NSEvent) { NSCursor.pointingHand.set() }
     override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true; NSCursor.arrow.set() }
     override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

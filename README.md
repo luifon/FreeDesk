@@ -13,7 +13,7 @@ more widgets (for example a task list or a list of waiting agents) through
 files in the `freedesk.widget/1` format. A workspace switch (Work,
 Personal, …) minimizes the windows of the other workspace and restores the
 windows of the new one on every display.
-Details: `docs/dock.md`, `docs/workspaces.md`, `docs/widgets.md` and one file
+Details: `docs/dock.md`, `docs/workspaces.md`, `docs/widgets.md`, `docs/style.md` (colors) and one file
 per widget in `docs/`.
 
 The notch bar sits in the menu bar around the camera cutout. It shows the
