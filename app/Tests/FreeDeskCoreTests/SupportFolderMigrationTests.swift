@@ -63,7 +63,7 @@ struct SupportFolderMigrationTests {
         #expect(try home.read(home.paths.weatherConfig) == #"{"latitude":1,"longitude":2,"place":"Example"}"#)
         #expect(FileManager.default.fileExists(atPath: legacy.path))
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: home.paths.supportDirectory.path)
-        #expect(leftovers == ["weather-config.json"])
+        #expect(Set(leftovers) == ["weather-config.json", SupportFolderMigration.recordFileName])
     }
 
     @Test("FreeDesk file already present: never overwritten")
@@ -87,8 +87,46 @@ struct SupportFolderMigrationTests {
 
         let outcome = try SupportFolderMigration.run(paths: home.paths)
 
-        #expect(outcome == .init(alreadyPresent: ["weather-config.json"]))
+        #expect(outcome == .init(alreadyMigrated: ["weather-config.json"]))
         #expect(try home.read(home.paths.weatherConfig) == "edited in FreeDesk")
+    }
+
+    @Test("Migrated file deleted by the operator: not copied back")
+    func deletedTargetStaysDeleted() throws {
+        let home = try TemporaryHome()
+        try home.write("legacy", to: home.paths.legacyDirectory.appendingPathComponent("weather-config.json"))
+        try SupportFolderMigration.run(paths: home.paths)
+        try FileManager.default.removeItem(at: home.paths.weatherConfig)
+
+        let outcome = try SupportFolderMigration.run(paths: home.paths)
+
+        #expect(outcome == .init(alreadyMigrated: ["weather-config.json"]))
+        #expect(!FileManager.default.fileExists(atPath: home.paths.weatherConfig.path))
+    }
+
+    @Test("File present before the record existed: recorded, then not copied back after deletion")
+    func presentFileIsRecorded() throws {
+        let home = try TemporaryHome()
+        try home.write("legacy", to: home.paths.legacyDirectory.appendingPathComponent("weather-config.json"))
+        try home.write("current", to: home.paths.weatherConfig)
+        #expect(try SupportFolderMigration.run(paths: home.paths) == .init(alreadyPresent: ["weather-config.json"]))
+        try FileManager.default.removeItem(at: home.paths.weatherConfig)
+
+        #expect(try SupportFolderMigration.run(paths: home.paths) == .init(alreadyMigrated: ["weather-config.json"]))
+        #expect(!FileManager.default.fileExists(atPath: home.paths.weatherConfig.path))
+    }
+
+    @Test("Unreadable record: counts as empty, still never overwrites, and is rewritten")
+    func unreadableRecord() throws {
+        let home = try TemporaryHome()
+        let record = home.paths.supportDirectory.appendingPathComponent(SupportFolderMigration.recordFileName)
+        try home.write("legacy", to: home.paths.legacyDirectory.appendingPathComponent("weather-config.json"))
+        try home.write("current", to: home.paths.weatherConfig)
+        try home.write("not json", to: record)
+
+        #expect(try SupportFolderMigration.run(paths: home.paths) == .init(alreadyPresent: ["weather-config.json"]))
+        #expect(try home.read(home.paths.weatherConfig) == "current")
+        #expect(SupportFolderMigration.readRecord(at: record).migrated == ["weather-config.json"])
     }
 
     @Test("Producer-owned legacy files are not copied")
