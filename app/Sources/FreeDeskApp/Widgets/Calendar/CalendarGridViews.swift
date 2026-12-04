@@ -172,7 +172,7 @@ final class CalendarTimeGridView: CalendarCanvas {
         if state == .past { ctx.setAlpha(0.45) }
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         var fill = urgent?.fill ?? CalendarStyle.blockFill(c)
-        if state == .now && model.flashBright { fill = CalendarStyle.flashed(fill) }
+        if model.brightStep(e) { fill = CalendarStyle.flashed(fill) }
         CalendarDraw.fill(r, fill, radius: 3)
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).addClip()

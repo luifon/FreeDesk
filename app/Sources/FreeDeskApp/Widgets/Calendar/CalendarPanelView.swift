@@ -15,11 +15,16 @@ struct CalendarPanelModel {
     var colors: [String: NSColor]
     var rules: MeetingUrgencyRules
     var flashBright: Bool
+    /// The shared acknowledgements: an acknowledged meeting stays red but
+    /// does not flash.
+    var acknowledged = MeetingAcknowledgements()
 
     func color(_ calendar: String) -> NSColor { colors[calendar] ?? CalendarStyle.color(appearance.color(calendar)) }
     /// The shown name of a calendar title.
     func name(_ calendar: String) -> String { appearance.name(calendar) }
     func state(_ e: CalendarEvent) -> EventTimeState { EventTimeState.of(e, now: now, rules: rules) }
+    /// The bright flash step applies to `e` now.
+    func brightStep(_ e: CalendarEvent) -> Bool { flashBright && acknowledged.flashes(e, now: now, rules: rules) }
 }
 
 /// The calendar panel of the approved mock (640 × 580 points): header with
@@ -130,7 +135,10 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
         reload()
     }
 
+    /// A click on a meeting shows its details; on a flashing meeting it
+    /// also acknowledges it on every surface.
     private func showDetails(_ e: CalendarEvent) {
+        widget.acknowledgements.acknowledge(e)
         details.show(e, model: model)
         details.isHidden = false
         needsLayout = true
@@ -158,7 +166,7 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
 
         model = CalendarPanelModel(now: now, days: days, nav: nav, selection: CalendarSelection(events: events, hidden: hidden),
                                    legend: legendList, appearance: look, colors: colors, rules: service.rules,
-                                   flashBright: widget.flashBright)
+                                   flashBright: widget.flashBright, acknowledged: widget.acknowledgements.state)
 
         header.show(nav: nav, title: nav.title(days: days))
         legend.show(legendList, hidden: hidden)
@@ -190,6 +198,7 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
 
     private func flash() {
         model.flashBright = widget.flashBright
+        model.acknowledged = widget.acknowledgements.state
         grid.flash(model)
         agenda.flash(model)
     }

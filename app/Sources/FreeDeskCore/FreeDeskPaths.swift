@@ -63,4 +63,8 @@ public struct FreeDeskPaths: Sendable, Equatable {
 
     /// Items hidden by "dismiss until changed" (`WidgetDismissals`).
     public var widgetDismissals: URL { supportDirectory.appendingPathComponent(WidgetDismissals.fileName) }
+    /// Meetings whose flash the operator stopped (`MeetingAcknowledgementStore`).
+    public var meetingAcknowledgements: URL {
+        supportDirectory.appendingPathComponent(MeetingAcknowledgementStore.fileName)
+    }
 }

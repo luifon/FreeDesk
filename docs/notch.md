@@ -54,6 +54,15 @@ border and the pointer cursor on hover. An acknowledgement belongs to the
 occurrence (one per calendar copy) and lasts until that occurrence ends, also
 while the meeting is not among the four cards shown.
 
+Acknowledgement is one state for the whole app. A click on a flashing notch
+card, on a flashing Dock calendar tile (the panel still opens) or on a red
+row or block in the calendar panel stops the flash on the notch bar, the
+notch cards, every Dock calendar tile on every display and the panel. The
+red or amber background stays. The state is saved in
+`meeting-acknowledgements.json` in the support folder after each change, so
+it is kept across a FreeDesk restart; entries are removed when their
+occurrence ends. Mock mode uses `meeting-acknowledgements.mock.json`.
+
 The flash timer (two steps per second) runs only while a flash is on the
 screen: the bar's meeting flashes, or the panel shows the meetings page with
 a flashing card. Each step redraws only the bar or the flashing cards.

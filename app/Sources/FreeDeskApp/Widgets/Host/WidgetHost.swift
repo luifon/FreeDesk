@@ -237,6 +237,7 @@ final class WidgetHost {
     /// `time` is the mouse event's timestamp (the same clock as
     /// `systemUptime`).
     private func clicked(_ t: WidgetTileView, at time: TimeInterval) {
+        (builtIns[t.widgetId] as? TileClickAware)?.tileClicked()
         let effects = machine.click(tile: key(t), hasApp: t.appBundleId != nil,
                                     at: time,
                                     doubleClickInterval: NSEvent.doubleClickInterval)

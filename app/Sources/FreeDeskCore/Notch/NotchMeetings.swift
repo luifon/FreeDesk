@@ -326,41 +326,6 @@ public struct NotchBarState: Equatable, Sendable {
 
 // MARK: Acknowledgements and the flash
 
-/// Meetings whose red flash the operator stopped with a click on the card.
-///
-/// - Only a red card (5 minutes or less before the start, or live) can be
-///   acknowledged. A click on an amber or calm card records nothing, so the
-///   flash still starts at 5 minutes.
-/// - An acknowledgement is keyed by the occurrence id (one per calendar
-///   copy) and kept until the occurrence ends, also while the meeting is not
-///   among the cards shown (an earlier meeting pushed it out of the first
-///   four).
-public struct MeetingAcknowledgements: Equatable, Sendable {
-    /// Occurrence id → end of the occurrence.
-    public private(set) var entries: [String: Date] = [:]
-
-    public init() {}
-
-    /// Records `card` when it is red; returns true when it was recorded.
-    @discardableResult
-    public mutating func acknowledge(_ card: NotchMeetingCard) -> Bool {
-        guard card.urgency == .now else { return false }
-        entries[card.id] = card.end
-        return true
-    }
-
-    public func contains(_ id: String) -> Bool { entries[id] != nil }
-
-    /// A card flashes while it is red and not acknowledged.
-    public func flashes(_ card: NotchMeetingCard) -> Bool { card.flashes && !contains(card.id) }
-
-    /// Drops the acknowledgements of occurrences that ended at or before
-    /// `now`.
-    public mutating func prune(now: Date) {
-        entries = entries.filter { $0.value > now }
-    }
-}
-
 /// When the 2-per-second flash timer runs: only while a flash is on the
 /// screen. The bar is always on the screen; the cards only while the panel
 /// is open on the meetings page, and only the first `NotchMeetings.maxCards`

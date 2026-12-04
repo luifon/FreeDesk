@@ -27,6 +27,14 @@ protocol HostAwareWidget: AnyObject {
     var host: WidgetHost? { get set }
 }
 
+/// A built-in widget that reacts to a click on its tile before the host
+/// opens or closes the panel (the calendar tile acknowledges a flashing
+/// meeting; the panel still opens).
+@MainActor
+protocol TileClickAware: AnyObject {
+    func tileClicked()
+}
+
 /// The drawing of a built-in widget's tile. `WidgetTileView` keeps the
 /// click, hover and open-panel handling and calls the face to draw.
 @MainActor

@@ -6,7 +6,7 @@ import FreeDeskCore
 /// a 640 × 580 panel with the Day, Week and Month views and the picked day's
 /// meeting list, as in the approved mock.
 @MainActor
-final class CalendarWidget: BuiltInWidgetProvider {
+final class CalendarWidget: BuiltInWidgetProvider, TileClickAware {
     let id = BuiltInWidget.calendar.rawValue
     static let tileWidth: CGFloat = 150
     static let panelSize = NSSize(width: 640, height: 580)
@@ -26,6 +26,9 @@ final class CalendarWidget: BuiltInWidgetProvider {
     private(set) var flashBright = false
     private var flashTimer: Timer?
     private var subscription: AnyCancellable?
+    private var acknowledgementSubscription: AnyCancellable?
+    /// The shared acknowledgements (notch, every Dock tile, the panel).
+    let acknowledgements = MeetingAcknowledgementCenter.shared
 
     /// The view chosen last (Day, Week or Month); the panel opens on it.
     var lastMode: CalendarViewMode = .week
@@ -45,7 +48,18 @@ final class CalendarWidget: BuiltInWidgetProvider {
         subscription = service.changes.sink { [weak self] in
             MainActor.assumeIsolated { self?.recompute() }
         }
+        // An acknowledgement on any surface stops this widget's flash on
+        // every display and in the panel.
+        acknowledgementSubscription = acknowledgements.changed.sink { [weak self] in
+            MainActor.assumeIsolated { self?.recompute() }
+        }
         recompute()
+    }
+
+    /// A click on the tile while it flashes acknowledges every flashing
+    /// meeting (the host still opens the panel).
+    func tileClicked() {
+        acknowledgements.acknowledgeFlashing(nearEvents(now: service.now()))
     }
 
     func configure(_ config: FreeDeskConfig, mock: Bool) {
@@ -80,8 +94,9 @@ final class CalendarWidget: BuiltInWidgetProvider {
         let candidates = events + (service.meetingAfterWindow.map { [$0] } ?? [])
         tile = CalendarTileModel.make(events: candidates, now: now, days: service.days, rules: service.rules, name: look.name)
         if let e = tile.event { tileColor = look.color(e.calendar) }
-        let anyRed = events.contains { EventTimeState.of($0, now: now, rules: service.rules) == .now }
-        setFlashing(anyRed)
+        // The tile and the panel flash while a red meeting is not
+        // acknowledged; the red background stays after an acknowledgement.
+        setFlashing(acknowledgements.state.anyFlashes(events, now: now, rules: service.rules))
         tileSubject.send()
         dataChanged.send()
     }

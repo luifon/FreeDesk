@@ -22,9 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dictationSubscription: AnyCancellable?
     /// Updates the elapsed time in the bar once a second while recording.
     private var recordingTimer: Timer?
-    /// Red meetings whose flash was stopped by a click, kept until each
-    /// occurrence ends (`MeetingAcknowledgements`).
-    private var acknowledged = MeetingAcknowledgements()
+    /// Red meetings whose flash was stopped by a click on any surface (the
+    /// app's one state, `MeetingAcknowledgementCenter`).
+    private var acknowledged: MeetingAcknowledgements {
+        MainActor.assumeIsolated { MeetingAcknowledgementCenter.shared.state }
+    }
+    private var acknowledgementSubscription: AnyCancellable?
     private var flashTimer: Timer?
     private var flashBright = false
 
@@ -114,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openSettingsFromEnvironment()
 
         startDictationState()
+        followAcknowledgements()
 
         if RunMode.usesSyntheticData {
             mockMode = true
@@ -333,9 +337,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             barMessage = notchShowsMeetings && access == .denied ? "No calendar access" : nil
         }
         meetingCount = lastCards.count
-        // An acknowledgement stays until its occurrence ends, also while the
-        // meeting is not among the cards shown.
-        acknowledged.prune(now: service.now())
         carousel.acknowledged = acknowledged
         rebuildPages()
         updateBar()
@@ -456,9 +457,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A click on a red card: only a red meeting can be acknowledged, so a
     /// click while it is amber does not stop the flash at 5 minutes.
     private func acknowledge(_ id: String) {
-        guard let card = lastCards.first(where: { $0.id == id }), acknowledged.acknowledge(card) else { return }
-        carousel.acknowledged = acknowledged
-        updateFlash()
+        guard let card = lastCards.first(where: { $0.id == id }) else { return }
+        MainActor.assumeIsolated { MeetingAcknowledgementCenter.shared.acknowledge(card) }
+    }
+
+    /// An acknowledgement from any surface (here, a Dock calendar tile, the
+    /// calendar panel) stops the notch's flash.
+    private func followAcknowledgements() {
+        MainActor.assumeIsolated {
+            acknowledgementSubscription = MeetingAcknowledgementCenter.shared.changed.sink { [weak self] in
+                guard let self, self.carousel != nil else { return }
+                self.carousel.acknowledged = self.acknowledged
+                self.updateFlash()
+            }
+        }
     }
 
     /// The bar and the red cards flash (the mock's brightness step, 1-second

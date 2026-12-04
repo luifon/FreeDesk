@@ -99,7 +99,7 @@ final class CalendarAgendaView: CalendarCanvas {
             let rowRect = NSRect(x: 4, y: y, width: bounds.width - 8, height: h)
             if i > 0 && urgent == nil { CalendarDraw.hLine(y: y, x0: 10, x1: bounds.width - 10, CalendarStyle.line2) }
             if var fill = urgent?.fill {
-                if state == .now && model.flashBright { fill = CalendarStyle.flashed(fill) }
+                if model.brightStep(e) { fill = CalendarStyle.flashed(fill) }
                 CalendarDraw.fill(rowRect, fill)
             }
             let alpha: CGFloat = state == .past ? 0.5 : 1
