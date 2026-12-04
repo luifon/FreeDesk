@@ -30,7 +30,7 @@ enum TileContent: Equatable {
 
 /// One widget tile in the Dock row (46 points high, as in the approved mock).
 /// A click is reported through `onClick`; `WidgetHost` decides what it does.
-final class WidgetTileView: NSView {
+final class WidgetTileView: NSView, PointerHoverSyncing {
     let widgetId: String
     /// The app this tile stands for (`dock.appWidgets`), if any.
     let appBundleId: String?
@@ -248,9 +248,15 @@ final class WidgetTileView: NSView {
         // The menu is open until `onRightClick` returns; set the hover state
         // from the pointer position then (`isPointerInside`).
         onRightClick(event, self)
-        hovering = isPointerInside
-        needsDisplay = true
+        syncHoverWithPointer()
         if !hovering { NSCursor.arrow.set() }
+    }
+
+    func syncHoverWithPointer() {
+        let inside = isPointerInside
+        guard inside != hovering else { return }
+        hovering = inside
+        needsDisplay = true
     }
 }
 

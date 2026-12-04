@@ -11,6 +11,21 @@ extension NSView {
     var isPointerInside: Bool {
         guard let window, !isHiddenOrHasHiddenAncestor else { return false }
         let inWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
-        return visibleRect.contains(convert(inWindow, from: nil))
+        // `visibleRect` is not limited to `bounds` when the view does not
+        // clip to its bounds (`clipsToBounds = false`, as Dock items are).
+        return bounds.intersection(visibleRect).contains(convert(inWindow, from: nil))
     }
+}
+
+/// A view whose hover state follows the pointer.
+///
+/// AppKit sends `mouseEntered` and `mouseExited` only when the pointer moves.
+/// When the Dock row scrolls or is laid out again under a pointer that does
+/// not move, a tile that moved away keeps its hover state and the tile that
+/// is now under the pointer does not get it. The Dock calls
+/// `syncHoverWithPointer()` on each of its items after such a change.
+@MainActor
+protocol PointerHoverSyncing: NSView {
+    /// Sets the hover state from the pointer position (`isPointerInside`).
+    func syncHoverWithPointer()
 }

@@ -110,6 +110,7 @@ final class DockBarView: NSView {
         row.frame = NSRect(x: 0, y: 0, width: rowWidth, height: innerHeight)
         scrollTo(offset)
         updateFade()
+        syncItemHover()
     }
 
     var scrollOffset: CGFloat { scrollView.contentView.bounds.origin.x }
@@ -132,6 +133,13 @@ final class DockBarView: NSView {
         updateFade()
         onScroll?()
         NotificationCenter.default.post(name: DockWidgetSlots.dockDidScroll, object: row)
+        syncItemHover()
+    }
+
+    /// The items moved under a pointer that may not have moved; AppKit sends
+    /// no enter or exit events for that (`PointerHoverSyncing`).
+    private func syncItemHover() {
+        for case let item as PointerHoverSyncing in row.subviews { item.syncHoverWithPointer() }
     }
 
     private func updateFade() {

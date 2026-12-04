@@ -14,7 +14,7 @@ struct DockItemAppearance: Equatable {
 ///
 /// Tracking areas use `.activeAlways` because FreeDesk is never the active
 /// app while the pointer is on its Dock.
-class DockControlView: NSView {
+class DockControlView: NSView, PointerHoverSyncing {
     var onClick: (() -> Void)?
     var onRightClick: ((NSEvent) -> Void)?
     /// Pointer entered (true) or left (false) the control; the Dock uses it
@@ -72,8 +72,14 @@ class DockControlView: NSView {
     private func openMenu(_ event: NSEvent) {
         onRightClick?(event)
         isPressed = false
-        isHovered = isPointerInside
+        syncHoverWithPointer()
         (isHovered ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+
+    func syncHoverWithPointer() {
+        let inside = isPointerInside
+        if !inside { isPressed = false }
+        isHovered = inside
     }
 
     /// Subclasses redraw their border here.
