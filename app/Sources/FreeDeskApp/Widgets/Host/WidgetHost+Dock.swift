@@ -9,18 +9,20 @@ import FreeDeskCore
 extension WidgetHost: DockWidgetTileProvider {
     func dockTile(for widgetId: String, context: DockTileContext) -> NSView? {
         guard servesDock(widgetId) else { return nil }
-        return makeTile(widgetId: widgetId)
+        return makeTile(widgetId: widgetId, displayId: context.displayId)
     }
 
     func dockAppTile(for widgetId: String, app: DockAppTileState, context: DockTileContext) -> NSView? {
         guard servesDock(widgetId) else { return nil }
-        let t = makeTile(widgetId: widgetId, appBundleId: app.bundleId, activate: app.activate, showMenu: app.showMenu)
+        let t = makeTile(widgetId: widgetId, appBundleId: app.bundleId, displayId: context.displayId,
+                         activate: app.activate, showMenu: app.showMenu)
         t.isAppRunning = app.isRunning
         return t
     }
 
-    /// Starts filling the Dock's slots; a tile width change makes the Dock
-    /// ask for its tiles again.
+    /// Starts filling the Dock's slots. When a placed tile's width changes,
+    /// the Dock asks for its tiles again (the slot API has no relayout that
+    /// keeps the views).
     func attachToDock() {
         onTileWidthChanged = { NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil) }
         DockWidgetSlots.provider = self

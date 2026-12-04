@@ -22,8 +22,12 @@ final class WidgetHost {
     /// How an app tile brings its app forward; set by the Dock. Without it
     /// the host uses `NSWorkspace`.
     private var activators: [ObjectIdentifier: () -> Void] = [:]
-    /// Called when a tile's width changes (the Dock lays its row out again).
+    /// Called when the width of a tile that is already in a Dock row
+    /// changes (the Dock lays its row out again). A new tile gets its width
+    /// before the Dock places it and does not trigger this.
     var onTileWidthChanged: (() -> Void)?
+    /// One width notice per run loop pass, however many tiles changed.
+    private var widthChangePending = false
 
     /// Built-in widgets (`WidgetRegistry`), made when a tile first asks for
     /// one, and their subscriptions.
@@ -71,9 +75,12 @@ final class WidgetHost {
 
     /// A tile for `widgetId`. `appBundleId` makes it an app tile: a double
     /// click brings that app forward (and starts it when it is not running).
-    func makeTile(widgetId: String, appBundleId: String? = nil, activate: (() -> Void)? = nil,
-                  showMenu: ((NSEvent, NSView) -> Void)? = nil) -> WidgetTileView {
+    /// `displayId` is the display of the Dock that shows the tile; tiles of
+    /// the same widget on different displays are different tiles.
+    func makeTile(widgetId: String, appBundleId: String? = nil, displayId: UInt32? = nil,
+                  activate: (() -> Void)? = nil, showMenu: ((NSEvent, NSView) -> Void)? = nil) -> WidgetTileView {
         let t = WidgetTileView(widgetId: widgetId, appBundleId: appBundleId)
+        t.displayId = displayId
         t.onClick = { [weak self] tile in self?.clicked(tile) }
         t.onRightClick = showMenu
         // A tile that leaves its window takes its open panel with it; the
@@ -89,8 +96,7 @@ final class WidgetHost {
         tiles[ObjectIdentifier(t)] = WeakTile(view: t)
         activators[ObjectIdentifier(t)] = activate
         t.face = builtIn(widgetId)?.tileFace
-        update(t)
-        t.setFrameSize(NSSize(width: t.preferredWidth, height: WidgetTileView.height))
+        update(t)   // also sets the width; the tile is not in a window yet
         return t
     }
 
@@ -138,7 +144,23 @@ final class WidgetHost {
         t.isOpen = machine.openTile == key(t)
         if abs(t.frame.width - t.preferredWidth) > 0.5 {
             t.setFrameSize(NSSize(width: t.preferredWidth, height: WidgetTileView.height))
-            onTileWidthChanged?()
+            // Only a tile that is already in a Dock row needs a new layout.
+            if t.window != nil { widthChanged() }
+        }
+    }
+
+    /// Tells the Dock once, after the current run loop pass, that tile widths
+    /// changed. The Dock then asks for new tiles, which are created with
+    /// their final width and do not notify again.
+    private func widthChanged() {
+        guard !widthChangePending else { return }
+        widthChangePending = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.widthChangePending = false
+                self.onTileWidthChanged?()
+            }
         }
     }
 
@@ -170,9 +192,15 @@ final class WidgetHost {
 
     // MARK: Clicks
 
-    /// The machine's key for a tile: app tiles by bundle id, so a widget
-    /// shown both as an app tile and as a plain tile counts as two tiles.
-    private func key(_ t: WidgetTileView) -> String { t.appBundleId.map { "app:\($0)" } ?? t.widgetId }
+    /// The machine's key for a tile: its display and its slot (app tiles by
+    /// bundle id, so a widget shown both as an app tile and as a plain tile
+    /// counts as two tiles; the same widget on two displays is two tiles).
+    /// A tile that replaces another (the Dock rebuilt its row) has the same
+    /// key, so the open panel moves to it.
+    private func key(_ t: WidgetTileView) -> String {
+        let slot = t.appBundleId.map { "app:\($0)" } ?? t.widgetId
+        return t.displayId.map { "\($0)/\(slot)" } ?? slot
+    }
 
     private func clicked(_ t: WidgetTileView) {
         let effects = machine.click(tile: key(t), hasApp: t.appBundleId != nil,

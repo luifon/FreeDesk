@@ -44,6 +44,8 @@ final class WidgetTileView: NSView {
     var isOpen = false { didSet { if isOpen != oldValue { needsDisplay = true } } }
     /// The app of an app tile is running (a dot under the tile).
     var isAppRunning = false { didSet { if isAppRunning != oldValue { needsDisplay = true } } }
+    /// The display of the Dock that shows the tile (`CGDirectDisplayID`).
+    var displayId: UInt32?
     /// A built-in widget draws the tile itself; `content` is not used then.
     var face: TileFace? { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
 
@@ -124,8 +126,10 @@ final class WidgetTileView: NSView {
             drawText(label: label, value: value, valueColor: isError ? Theme.down : Theme.faint)
         case .metrics(let cells):
             drawMetrics(cells)
+            drawCornerAge()
         case .icon(let glyph, let label, let level):
             drawIcon(glyph: glyph, label: label, color: PanelDrawing.color(level))
+            drawCornerAge()
         }
 
         drawRunningDot()
@@ -147,6 +151,15 @@ final class WidgetTileView: NSView {
         }
         labelAttr.draw(at: NSPoint(x: 8, y: bounds.midY + 2))
         PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), NSPoint(x: 8, y: bounds.midY - 15), Self.valueFont, valueColor)
+    }
+
+    /// The data age of an icon or metrics tile (they have no label line):
+    /// small amber text in the top right corner.
+    private func drawCornerAge() {
+        guard let age = staleAge else { return }
+        let a = NSAttributedString(string: age, attributes: [.font: Theme.mono(7), .foregroundColor: Theme.warn])
+        let s = a.size()
+        a.draw(at: NSPoint(x: bounds.maxX - s.width - 4, y: bounds.maxY - s.height - 2))
     }
 
     private func drawMetrics(_ cells: [WidgetMetric]) {
