@@ -136,18 +136,41 @@ public struct OutboxRecord: Equatable, Sendable, Codable {
 public enum WidgetOutbox {
     public static let retention: TimeInterval = 14 * 24 * 3600
 
-    /// Appends one record. The file is opened with `O_APPEND` and the line is
-    /// written with one `write` call, so a reader never sees half a line
-    /// followed by another record.
+    /// Appends one record. The file is opened with `O_APPEND`, and the line
+    /// is written completely (a short write continues where it stopped). When
+    /// an earlier failed write left a last line without its newline, a newline
+    /// is written first, so the new record never merges with that fragment;
+    /// readers skip the fragment.
     public static func append(_ record: OutboxRecord, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        let fd = open(url.path, O_RDWR | O_APPEND | O_CREAT, 0o644)
         guard fd >= 0 else { throw OutboxError(message: "cannot open \(url.lastPathComponent): \(String(cString: strerror(errno)))") }
         defer { close(fd) }
-        let bytes = Array(record.line().utf8)
-        let written = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        guard written == bytes.count else {
-            throw OutboxError(message: "cannot write \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+        var bytes = Array(record.line().utf8)
+        var st = stat()
+        if fstat(fd, &st) == 0, st.st_size > 0 {
+            var last: UInt8 = 0
+            if pread(fd, &last, 1, st.st_size - 1) == 1, last != UInt8(ascii: "\n") {
+                bytes.insert(UInt8(ascii: "\n"), at: 0)
+            }
+        }
+        try writeAll(fd, bytes, name: url.lastPathComponent)
+    }
+
+    /// Writes every byte, retrying after a short write or an interrupted call.
+    static func writeAll(_ fd: Int32, _ bytes: [UInt8], name: String,
+                         write writeCall: (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }) throws {
+        var offset = 0
+        try bytes.withUnsafeBytes { buf in
+            while offset < buf.count {
+                let n = writeCall(fd, buf.baseAddress! + offset, buf.count - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw OutboxError(message: "cannot write \(name): \(String(cString: strerror(errno)))")
+                }
+                if n == 0 { throw OutboxError(message: "cannot write \(name): no bytes written") }
+                offset += n
+            }
         }
     }
 

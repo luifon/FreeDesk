@@ -85,15 +85,28 @@ public struct ConfigMigrator: Sendable {
 extension ConfigMigration {
     /// Version 1 → 2. In version 1 the notch pages `news`, `weather` and
     /// `finance` were fixed pages that read their own files. From version 2
-    /// they are file-fed widgets: each page that version 1 listed gets a
-    /// `widgets.custom` entry `{ "id": "<page>", "file": "<page>.widget.json",
-    /// "surfaces": ["notch"] }`, unless an entry with that id exists (then
-    /// `notch` is added to its surfaces). `notch.pages` is written out,
-    /// because the default list changed (version 1: all four pages; version
-    /// 2: `meetings` only).
+    /// they are file-fed widgets. For each of those pages that version 1
+    /// listed:
+    ///
+    /// - an existing `widgets.custom` entry with the page's id and the file
+    ///   `<page>.widget.json` is the same widget: `notch` is added to its
+    ///   surfaces;
+    /// - an existing entry with the page's id and another file is a different
+    ///   widget: the page gets a new entry `<page>-page` (and `notch.pages`
+    ///   names that id);
+    /// - otherwise a new entry `{ "id": "<page>", "file": "<page>.widget.json",
+    ///   "surfaces": ["notch"] }` is added; when another entry already uses
+    ///   that file name, the new entry gets a free file name.
+    ///
+    /// `notch.pages` is written out, because the default list changed
+    /// (version 1: all four pages; version 2: `meetings` only). An action
+    /// named `dismiss` (allowed in version 1, reserved in version 2) is
+    /// renamed to a free id starting with `dismiss-command`.
     public static let notchPagesBecomeWidgets = ConfigMigration(
         from: 1, summary: "notch pages news, weather and finance become file-fed widgets"
     ) { doc in
+        renameReservedActions(&doc)
+
         let movedPages = ["news", "weather", "finance"]
         var notch: JSONObject
         switch doc["notch"] {
@@ -101,14 +114,10 @@ extension ConfigMigration {
         case nil: notch = JSONObject()
         default: return   // a wrong type is reported when the document is read
         }
-        let pages: [String]
+        var pages: [JSONValue]
         switch notch["pages"] {
-        case .array(let items)?:
-            pages = items.compactMap { if case .string(let s) = $0 { s } else { nil } }
-        case nil:
-            pages = ["meetings"] + movedPages
-            notch["pages"] = .array(pages.map { .string($0) })
-            doc["notch"] = .object(notch)
+        case .array(let items)?: pages = items
+        case nil: pages = (["meetings"] + movedPages).map { .string($0) }
         default: return
         }
 
@@ -124,22 +133,54 @@ extension ConfigMigration {
         case nil: custom = []
         default: return
         }
-        for page in movedPages where pages.contains(page) {
+
+        func ids() -> Set<String> { Set(custom.compactMap { if case .string(let s)? = $0["id"] { s } else { nil } }) }
+        func files() -> Set<String> { Set(custom.compactMap { if case .string(let s)? = $0["file"] { s } else { nil } }) }
+        func free(_ base: String, in taken: Set<String>, suffix: String = "") -> String {
+            if !taken.contains(base + suffix) { return base + suffix }
+            var n = 2
+            while taken.contains("\(base)-\(n)\(suffix)") { n += 1 }
+            return "\(base)-\(n)\(suffix)"
+        }
+        func entry(_ id: String, _ file: String) -> JSONValue {
+            .object(JSONObject([("id", .string(id)), ("file", .string(file)), ("surfaces", .array([.string("notch")]))]))
+        }
+
+        for (index, value) in pages.enumerated() {
+            guard case .string(let page) = value, movedPages.contains(page) else { continue }
+            let standardFile = "\(page).widget.json"
             if let i = custom.firstIndex(where: { $0["id"] == .string(page) }) {
-                guard case .object(var entry) = custom[i] else { continue }
-                var surfaces: [JSONValue]
-                if case .array(let s)? = entry["surfaces"] { surfaces = s } else { surfaces = [.string("dock")] }
-                if !surfaces.contains(.string("notch")) { surfaces.append(.string("notch")) }
-                entry["surfaces"] = .array(surfaces)
-                custom[i] = .object(entry)
+                guard case .object(var existing) = custom[i] else { continue }
+                if existing["file"] == .string(standardFile) {
+                    var surfaces: [JSONValue]
+                    if case .array(let s)? = existing["surfaces"] { surfaces = s } else { surfaces = [.string("dock")] }
+                    if !surfaces.contains(.string("notch")) { surfaces.append(.string("notch")) }
+                    existing["surfaces"] = .array(surfaces)
+                    custom[i] = .object(existing)
+                } else {
+                    let id = free("\(page)-page", in: ids())
+                    let file = files().contains(standardFile) ? free(id, in: files(), suffix: ".widget.json") : standardFile
+                    custom.append(entry(id, file))
+                    pages[index] = .string(id)
+                }
             } else {
-                custom.append(.object(JSONObject([
-                    ("id", .string(page)), ("file", .string("\(page).widget.json")),
-                    ("surfaces", .array([.string("notch")])),
-                ])))
+                let file = files().contains(standardFile) ? free("\(page)-page", in: files(), suffix: ".widget.json") : standardFile
+                custom.append(entry(page, file))
             }
         }
+        notch["pages"] = .array(pages)
+        doc["notch"] = .object(notch)
         widgets["custom"] = .array(custom)
         doc["widgets"] = .object(widgets)
+    }
+
+    /// Renames an action whose id version 2 reserves (`dismiss`).
+    static func renameReservedActions(_ doc: inout JSONObject) {
+        guard case .object(var actions)? = doc["actions"], actions["dismiss"] != nil else { return }
+        var id = "dismiss-command"
+        var n = 2
+        while actions[id] != nil { id = "dismiss-command-\(n)"; n += 1 }
+        actions.rename("dismiss", to: id)
+        doc["actions"] = .object(actions)
     }
 }

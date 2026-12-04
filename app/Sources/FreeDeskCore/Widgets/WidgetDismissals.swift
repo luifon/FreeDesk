@@ -26,6 +26,12 @@ public struct WidgetDismissals: Equatable, Sendable {
         entries[widget, default: [:]][item] = time
     }
 
+    /// Forgets a dismissal (its action failed, so the item shows again).
+    public mutating func undo(widget: String, item: String) {
+        entries[widget]?[item] = nil
+        if entries[widget]?.isEmpty == true { entries[widget] = nil }
+    }
+
     public func dismissedAt(widget: String, item: String) -> Date? {
         entries[widget]?[item]
     }

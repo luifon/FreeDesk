@@ -115,7 +115,14 @@ Everything else is a warning and the rest of the file is shown: unknown keys
 and kinds (from a newer minor version), an item without `id` or `title` (left
 out), a wrong type in an optional key (ignored).
 
-Limits: a file over 1 MiB is not read. Over the other limits FreeDesk keeps
+Limits: a file over 1 MiB is not read. Reading also stops, with the error
+"the file is too large to read", at more than 200 keys in one object, more
+than 16 levels of nesting, or more than 100,000 values in the file; these
+limits apply before any item or text limit, so an unexpected structure costs
+bounded work. FreeDesk reads and checks widget files off its main thread.
+Temperatures outside -150 to 150 are refused (the current temperature) or
+ignored with a warning (feels-like, high, low, an hour). Over the other
+limits FreeDesk keeps
 the first values and logs a warning: 500 items, 50 groups, 1,000 characters
 per text (4,000 for `brief` and `note`), 1,000 `series` values (the latest are
 kept), 20 movers, 48 hours, 12 reasons, 4 actions per item.
@@ -129,14 +136,18 @@ A button's `id` is one of:
   `{itemVersion}` replaced. Each placeholder stays inside its argument, so an
   item id cannot add arguments. The program is looked up in `PATH`,
   `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. The command has
-  30 seconds; a failure (exit status not 0) shows the first line of its error
+  30 seconds: then it gets SIGTERM, and SIGKILL one second later. FreeDesk
+  reads its output and error output at the same time (at most 64 KiB of each
+  is kept), and a child process that keeps a pipe open does not delay the
+  result. A failure (exit status not 0) shows the first line of its error
   output on the item for 8 seconds. An id that `config.json` does not define
   shows a disabled button.
 - `outbox`: FreeDesk appends an `action` record to the outbox.
 - `dismiss`: FreeDesk hides the item until it changes.
 
-With `"dismiss": true` on any button, FreeDesk also hides the item before the
-action runs. Dismissing works only for widgets with `dismissUntilChanged` in
+With `"dismiss": true` on any button, FreeDesk also hides the item when the
+button is clicked; if the outbox record cannot be written or the command
+fails, the item shows again with the failure. Dismissing works only for widgets with `dismissUntilChanged` in
 `config.json`.
 
 ### Dismiss until changed
@@ -159,7 +170,10 @@ writer. Records:
 ```
 
 `vote` is 1, -1, or 0 (the vote was cleared); a reason is recorded as a new
-record for the same item. A ranked list shows a recorded vote until the
+record for the same item. A vote that cannot be written is not shown as
+cast; the panel header says "vote not saved" for 8 seconds. Each record is
+one complete line; when an earlier failed write left a partial last line,
+the next record starts on a new line and readers skip the partial one. A ranked list shows a recorded vote until the
 producer writes a document with a later `asOf`.
 
 FreeDesk removes records older than 14 days by rewriting the file. A

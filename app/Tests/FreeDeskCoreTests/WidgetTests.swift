@@ -511,3 +511,162 @@ struct NotchPagesMigrationTests {
         #expect(ConfigValidator.validate(c).map(\.message) == ["\"dismiss\" is reserved: widget files name it to hide an item until it changes"])
     }
 }
+
+@Suite("P2 review fixes")
+struct WidgetReviewFixTests {
+    @Test("An object with too many keys is refused before any item limit, with a visible message")
+    func manyKeys() {
+        let keys = (0..<5_000).map { #""k\#($0)": 1"# }.joined(separator: ",")
+        let started = Date()
+        let errors = WidgetDecoder.decode(widgetText(#""extra": {\#(keys)}"#), expectedId: "w").errors
+        #expect(Date().timeIntervalSince(started) < 1)
+        #expect(errors.first?.message == "the file is too large to read: an object has more than \(WidgetLimits.parser.maxMembersPerObject) keys")
+    }
+
+    @Test("Too deep nesting and too many values are refused")
+    func depthAndValues() {
+        let deep = String(repeating: "[", count: 40) + String(repeating: "]", count: 40)
+        #expect(WidgetDecoder.decode(widgetText(#""x": \#(deep)"#), expectedId: "w").errors.first?.message
+                == "the file is too large to read: values are nested more than \(WidgetLimits.parser.maxDepth) levels deep")
+        let many = Array(repeating: "0", count: WidgetLimits.parser.maxValues + 10).joined(separator: ",")
+        #expect(WidgetDecoder.decode(widgetText(#""x": [\#(many)]"#), expectedId: "w").errors.first?.message
+                == "the file is too large to read: the document has more than \(WidgetLimits.parser.maxValues) values")
+    }
+
+    @Test("Configuration files keep the standard limits and duplicate keys are still found")
+    func standardLimits() throws {
+        #expect(throws: JSONSyntaxError.self) { try JSONParser.parse(#"{"a": 1, "b": 2, "a": 3}"#) }
+        let keys = (0..<3_000).map { #""k\#($0)": 1"# }.joined(separator: ",")
+        let (v, _) = try JSONParser.parse("{\(keys)}")
+        guard case .object(let o) = v else { Issue.record("not an object"); return }
+        #expect(o.members.count == 3_000)
+    }
+
+    @Test("Temperatures outside the supported range are refused or left out")
+    func temperatures() throws {
+        let bad = widgetText(#""panel": {"kind": "forecast", "current": {"temperature": 1e300, "condition": "clear"}}"#)
+        #expect(WidgetDecoder.decode(bad, expectedId: "w").errors.first?.path.description == "panel.current.temperature")
+        let mixed = widgetText(#""panel": {"kind": "forecast", "high": 9e18, "low": -9e18, "current": {"temperature": 20, "feelsLike": 1e20, "condition": "clear"}, "hourly": [{"label": "1h", "temperature": 1e19, "condition": "rain"}, {"label": "2h", "temperature": 21, "condition": "rain"}]}"#)
+        let r = WidgetDecoder.decode(mixed, expectedId: "w")
+        guard case .forecast(let p)? = r.document?.panel else { Issue.record("\(r.errors)"); return }
+        #expect(p.high == nil && p.low == nil && p.current.feelsLike == nil)
+        #expect(p.hourly.map(\.label) == ["2h"])
+        #expect(r.warnings.count == 4)
+    }
+
+    @Test("A short write continues until the whole line is written")
+    func shortWrite() throws {
+        let dir = try TemporaryFolder()
+        let url = dir.url.appendingPathComponent("w.actions.jsonl")
+        let fd = open(url.path, O_WRONLY | O_CREAT, 0o644)
+        defer { close(fd) }
+        let bytes = Array("0123456789\n".utf8)
+        var calls = 0
+        try WidgetOutbox.writeAll(fd, bytes, name: "w") { fd, p, n in
+            calls += 1
+            return Darwin.write(fd, p, min(n, 3))   // at most 3 bytes per call
+        }
+        #expect(calls == 4)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "0123456789\n")
+    }
+
+    @Test("A record after a broken last line starts on its own line")
+    func repairsFragment() throws {
+        let dir = try TemporaryFolder()
+        let url = dir.url.appendingPathComponent("w.actions.jsonl")
+        let a = OutboxRecord(at: date("2026-12-04T10:00:00Z"), widget: "w", type: .action, itemId: "1", actionId: "outbox")
+        let b = OutboxRecord(at: date("2026-12-04T10:00:01Z"), widget: "w", type: .action, itemId: "2", actionId: "outbox")
+        try Data((a.line() + #"{"recordId":"half"#).utf8).write(to: url)
+        try WidgetOutbox.append(b, to: url)
+        #expect(WidgetOutbox.read(url) == [a, b])
+    }
+
+    @Test("A dismissal can be undone")
+    func undoDismissal() {
+        var d = WidgetDismissals()
+        d.dismiss(widget: "w", item: "a", at: date("2026-12-04T10:00:00Z"))
+        d.undo(widget: "w", item: "a")
+        #expect(d == WidgetDismissals())
+    }
+}
+
+@Suite("Command runner")
+struct CommandRunnerTests {
+    let env = ["PATH": "/usr/bin:/bin"]
+
+    @Test("Output on both streams is read at the same time; much error output does not block")
+    func floods() {
+        let started = Date()
+        let r = CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "head -c 1000000 /dev/zero >&2; echo done"],
+                                      environment: env, timeout: 10)
+        #expect(r == .success(output: "done"))
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    @Test("A failure reports the first line of the error output, or the exit status")
+    func failure() {
+        #expect(CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "echo 'version changed' >&2; echo more >&2; exit 3"],
+                                      environment: env, timeout: 10) == .failure("version changed"))
+        #expect(CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "exit 4"], environment: env, timeout: 10)
+                == .failure("exit status 4"))
+    }
+
+    @Test("The time limit ends a program that does not stop, also one that ignores SIGTERM")
+    func timeout() {
+        let started = Date()
+        let r = CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "trap '' TERM; sleep 30"],
+                                      environment: env, timeout: 0.5)
+        #expect(r == .failure("stopped after 0.5 s"))
+        #expect(Date().timeIntervalSince(started) < 6)
+    }
+
+    @Test("A child process that keeps a pipe open does not delay the result")
+    func childHoldsPipe() {
+        let started = Date()
+        let r = CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "sleep 20 & echo started"],
+                                      environment: env, timeout: 10)
+        #expect(r == .success(output: "started"))
+        #expect(Date().timeIntervalSince(started) < 4)
+    }
+}
+
+@Suite("Configuration version 2: migration collisions")
+struct MigrationCollisionTests {
+    func migrate(_ body: String) throws -> FreeDeskConfig {
+        let text = #"{"schemaVersion": 1, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}]\#(body)}"#
+        let r = load(text)
+        return try #require(r.document, "\(r.issues)")
+    }
+
+    @Test("A custom widget named news with its own file stays; the page gets its own entry")
+    func idTakenByAnotherWidget() throws {
+        let c = try migrate(#", "widgets": {"custom": [{"id": "news", "file": "headlines.widget.json", "surfaces": ["dock"]}]}, "notch": {"pages": ["meetings", "news"]}"#)
+        #expect(c.widgets.custom == [
+            CustomWidget(id: "news", file: "headlines.widget.json", surfaces: [.dock]),
+            CustomWidget(id: "news-page", file: "news.widget.json", surfaces: [.notch]),
+        ])
+        #expect(c.notch.pages == ["meetings", "news-page"])
+    }
+
+    @Test("Another widget that owns news.widget.json keeps it; the page gets a free file name")
+    func fileTaken() throws {
+        let c = try migrate(#", "widgets": {"custom": [{"id": "headlines", "file": "news.widget.json"}]}, "notch": {"pages": ["news"]}"#)
+        #expect(c.widgets.custom.map(\.file) == ["news.widget.json", "news-page.widget.json"])
+        #expect(c.widgets.custom.map(\.id) == ["headlines", "news"])
+        #expect(c.notch.pages == ["news"])
+    }
+
+    @Test("Both the id and the file are taken by different widgets")
+    func bothTaken() throws {
+        let c = try migrate(#", "widgets": {"custom": [{"id": "news", "file": "a.widget.json"}, {"id": "b", "file": "news.widget.json"}]}, "notch": {"pages": ["news"]}"#)
+        #expect(c.widgets.custom.last == CustomWidget(id: "news-page", file: "news-page.widget.json", surfaces: [.notch]))
+        #expect(c.notch.pages == ["news-page"])
+    }
+
+    @Test("An action named dismiss is renamed; its command stays")
+    func reservedAction() throws {
+        let c = try migrate(#", "actions": {"dismiss": {"command": ["/bin/echo"]}, "dismiss-command": {"command": ["/bin/true"]}}, "notch": {"pages": ["meetings"]}"#)
+        #expect(c.actions == [ConfiguredAction(id: "dismiss-command-2", command: ["/bin/echo"]),
+                              ConfiguredAction(id: "dismiss-command", command: ["/bin/true"])])
+    }
+}

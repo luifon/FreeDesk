@@ -358,7 +358,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The binder of a widget notch page, created once per widget id.
     private func notchBinder(_ id: String) -> WidgetPanelBinder {
-        if let b = notchBinders[id] { return b }
+        // A page that comes back (its file was removed and written again)
+        // shows the current document, not the one it had before.
+        if let b = notchBinders[id] {
+            MainActor.assumeIsolated { b.refresh() }
+            return b
+        }
         return MainActor.assumeIsolated {
             let b = WidgetPanelBinder(widgetId: id, surface: .notch, library: widgetLibrary)
             b.onViewReplaced = { [weak self] in self?.carousel.installContent(); self?.resizeToCurrentPage() }

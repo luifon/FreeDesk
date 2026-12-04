@@ -40,10 +40,18 @@ final class WidgetLibrary {
     private(set) var records: [String: [OutboxRecord]] = [:]
     private(set) var dismissals = WidgetDismissals()
     private(set) var itemStatus: [String: [String: WidgetItemStatus]] = [:]
+    /// A short message per widget that the panel header shows for a while
+    /// (for example a vote that could not be saved).
+    private(set) var notices: [String: String] = [:]
 
     let changes = PassthroughSubject<String, Never>()
 
     private var watchers: [String: FileWatcher] = [:]
+    /// Files are read and decoded on this queue, never on the main thread.
+    private let decodeQueue = DispatchQueue(label: "dev.freedesk.widgets.decode", qos: .userInitiated)
+    /// The number of the latest read per widget; an older read's result is
+    /// dropped when it arrives after a newer one.
+    private var readGeneration: [String: Int] = [:]
     /// Documents given by `inject` (mock mode); files are not watched then.
     private var injected = false
     private var pruneTimer: Timer?
@@ -106,18 +114,33 @@ final class WidgetLibrary {
         }
     }
 
+    /// Reads and decodes the widget's file on `decodeQueue`, then applies the
+    /// result on the main thread.
     private func reload(_ id: String) {
         guard let w = widget(id) else { return }
         let url = paths.widgetFile(w.file)
-        let state: WidgetFileState
-        if FileManager.default.fileExists(atPath: url.path) {
-            switch WidgetDecoder.load(contentsOf: url, expectedId: id) {
-            case .valid(let d, let warnings): state = .valid(d, warnings: warnings)
-            case .invalid(let errors): state = .invalid(errors)
+        let generation = (readGeneration[id] ?? 0) + 1
+        readGeneration[id] = generation
+        decodeQueue.async { [weak self] in
+            let state: WidgetFileState
+            if FileManager.default.fileExists(atPath: url.path) {
+                switch WidgetDecoder.load(contentsOf: url, expectedId: id) {
+                case .valid(let d, let warnings): state = .valid(d, warnings: warnings)
+                case .invalid(let errors): state = .invalid(errors)
+                }
+            } else {
+                state = .missing
             }
-        } else {
-            state = .missing
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.readGeneration[id] == generation, self.widget(id)?.file == w.file else { return }
+                    self.apply(state, to: id)
+                }
+            }
         }
+    }
+
+    private func apply(_ state: WidgetFileState, to id: String) {
         guard state != states[id] else { return }
         let before = states[id]
         states[id] = state
@@ -175,18 +198,34 @@ final class WidgetLibrary {
 
     // MARK: Outbox
 
-    /// Appends `record` to the widget's outbox and keeps it in memory.
+    /// Appends `record` to the widget's outbox. The record counts (and shows)
+    /// only after it was written; a failed write returns the message.
     @discardableResult
-    func append(_ record: OutboxRecord) -> Bool {
+    func append(_ record: OutboxRecord) -> String? {
+        if !injected {
+            do {
+                try WidgetOutbox.append(record, to: paths.widgetOutbox(record.widget))
+            } catch {
+                freedeskLog("widgets: \(record.widget): \(error)")
+                changes.send(record.widget)
+                return "\(error)"
+            }
+        }
         records[record.widget, default: []].append(record)
-        defer { changes.send(record.widget) }
-        guard !injected else { return true }
-        do {
-            try WidgetOutbox.append(record, to: paths.widgetOutbox(record.widget))
-            return true
-        } catch {
-            freedeskLog("widgets: \(record.widget): \(error)")
-            return false
+        changes.send(record.widget)
+        return nil
+    }
+
+    /// Shows `text` in the widget's panel header for 8 seconds.
+    func notify(_ id: String, _ text: String) {
+        notices[id] = text
+        changes.send(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.notices[id] == text else { return }
+                self.notices[id] = nil
+                self.changes.send(id)
+            }
         }
     }
 
@@ -199,12 +238,19 @@ final class WidgetLibrary {
                 RankedListOverlay.opened(panel, records: r))
     }
 
-    func vote(widget id: String, item: String, vote: Int, reason: String? = nil, note: String? = nil) {
-        append(OutboxRecord(at: Date(), widget: id, type: .vote, itemId: item, vote: vote, reason: reason, note: note))
+    /// Records a vote. Returns false when it could not be written; the
+    /// panel then keeps the previous vote and its header says why.
+    @discardableResult
+    func vote(widget id: String, item: String, vote: Int, reason: String? = nil, note: String? = nil) -> Bool {
+        let failure = append(OutboxRecord(at: Date(), widget: id, type: .vote, itemId: item, vote: vote, reason: reason, note: note))
+        if let failure { notify(id, "vote not saved: \(failure)") }
+        return failure == nil
     }
 
     func recordOpen(widget id: String, item: String, url: URL) {
-        append(OutboxRecord(at: Date(), widget: id, type: .open, itemId: item, url: url.absoluteString))
+        if let failure = append(OutboxRecord(at: Date(), widget: id, type: .open, itemId: item, url: url.absoluteString)) {
+            notify(id, "open not saved: \(failure)")
+        }
     }
 
     // MARK: List
@@ -215,27 +261,43 @@ final class WidgetLibrary {
         return dismissals.visible(panel, widget: id)
     }
 
-    /// Runs a button of a list item: records the dismissal (when asked and
-    /// enabled), then the outbox record or the configured command.
+    /// Runs a button of a list item. A dismissal (when asked and enabled)
+    /// hides the item at once; when the outbox record or the configured
+    /// command then fails, the dismissal is undone, so the item shows again
+    /// with the failure.
     func perform(_ action: WidgetItemAction, item: ListPanel.Item, widget id: String) {
         let dismissEnabled = widget(id)?.dismissUntilChanged == true
         let resolved = WidgetActionResolver.resolve(action, itemId: item.id, itemVersion: item.version, configured: actions)
-        if dismissEnabled && (action.dismiss || resolved == .dismissOnly) {
+        let dismisses = dismissEnabled && (action.dismiss || resolved == .dismissOnly)
+        if dismisses {
             dismissals.dismiss(widget: id, item: item.id, at: Date())
             saveDismissals()
             changes.send(id)
+        }
+        let failed: (String) -> Void = { [weak self] message in
+            guard let self else { return }
+            if dismisses { self.undoDismissal(id, item.id) }
+            self.setStatus(id, item.id, .failed(message), clearAfter: 8)
         }
         switch resolved {
         case .dismissOnly:
             break
         case .outbox:
-            append(OutboxRecord(at: Date(), widget: id, type: .action, itemId: item.id, itemVersion: item.version,
-                                actionId: action.id, label: action.label))
+            if let failure = append(OutboxRecord(at: Date(), widget: id, type: .action, itemId: item.id, itemVersion: item.version,
+                                                 actionId: action.id, label: action.label)) {
+                failed("\(action.label) not saved: \(failure)")
+            }
         case .notConfigured(let actionId):
-            setStatus(id, item.id, .failed("\"\(actionId)\" is not defined in config.json"), clearAfter: 8)
+            failed("\"\(actionId)\" is not defined in config.json")
         case .command(let argv):
-            run(argv, label: action.label, widget: id, item: item.id)
+            run(argv, label: action.label, widget: id, item: item.id, onFailure: failed)
         }
+    }
+
+    private func undoDismissal(_ widget: String, _ item: String) {
+        dismissals.undo(widget: widget, item: item)
+        saveDismissals()
+        changes.send(widget)
     }
 
     private func setStatus(_ widget: String, _ item: String, _ status: WidgetItemStatus?, clearAfter: TimeInterval? = nil) {
@@ -250,32 +312,37 @@ final class WidgetLibrary {
         }
     }
 
-    /// Runs a configured command without a shell, with a time limit. Output
-    /// goes to FreeDesk's log; a failure shows on the item for 8 seconds.
-    private func run(_ argv: [String], label: String, widget id: String, item: String) {
+    /// Runs a configured command without a shell, with a time limit
+    /// (`CommandRunner`). Output goes to FreeDesk's log; a failure shows on
+    /// the item for 8 seconds.
+    private func run(_ argv: [String], label: String, widget id: String, item: String,
+                     onFailure: @escaping (String) -> Void) {
         guard !injected else {
-            setStatus(id, item, .failed("mock mode: \(argv.joined(separator: " ")) not run"), clearAfter: 8)
+            onFailure("mock mode: \(argv.joined(separator: " ")) not run")
             return
         }
         let home = NSHomeDirectory()
         let search = CommandLocator.searchPath(environmentPath: ProcessInfo.processInfo.environment["PATH"], home: home)
         guard let program = CommandLocator.locate(argv[0], searchPath: search, home: home) else {
-            setStatus(id, item, .failed("\(label): program \(argv[0]) not found"), clearAfter: 8)
+            onFailure("\(label): program \(argv[0]) not found")
             return
         }
         setStatus(id, item, .running(actionLabel: label))
         freedeskLog("widgets: \(id): running \(label) for item \(item)")
-        CommandRunner.run(program: program, arguments: Array(argv.dropFirst()), path: search.joined(separator: ":"),
-                          timeout: 30) { [weak self] result in
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = search.joined(separator: ":")
+        CommandRunner.run(program: program, arguments: Array(argv.dropFirst()), environment: env,
+                          timeout: 30) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                switch result {
-                case .success:
+                switch outcome {
+                case .success(let output):
+                    if !output.isEmpty { freedeskLog("widgets: output: \(output.prefix(500))") }
                     freedeskLog("widgets: \(id): \(label) for item \(item) done")
                     self.setStatus(id, item, nil)
                 case .failure(let message):
                     freedeskLog("widgets: \(id): \(label) for item \(item) failed: \(message)")
-                    self.setStatus(id, item, .failed("\(label) failed: \(message)"), clearAfter: 8)
+                    onFailure("\(label) failed: \(message)")
                 }
             }
         }
@@ -301,59 +368,6 @@ final class WidgetLibrary {
             }
         } catch {
             freedeskLog("widgets: cannot write \(url.lastPathComponent): \(error)")
-        }
-    }
-}
-
-/// Runs a program off the main thread and reports its result on the main
-/// thread.
-enum CommandRunner {
-    enum Result: Equatable {
-        case success
-        /// The first line of the error output, or the exit status.
-        case failure(String)
-    }
-
-    static func run(program: String, arguments: [String], path: String, timeout: TimeInterval,
-                    completion: @escaping @Sendable (Result) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: program)
-            p.arguments = arguments
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = path
-            p.environment = env
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
-            p.standardInput = FileHandle.nullDevice
-            do {
-                try p.run()
-            } catch {
-                DispatchQueue.main.async { completion(.failure("cannot start: \(error.localizedDescription)")) }
-                return
-            }
-            let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
-            // Read before waiting, so a program with much output cannot block
-            // on a full pipe.
-            let stdout = out.fileHandleForReading.readDataToEndOfFile()
-            let stderr = err.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            killer.cancel()
-            let outText = String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let errText = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !outText.isEmpty { freedeskLog("widgets: output: \(outText.prefix(500))") }
-            let result: Result
-            if p.terminationReason == .uncaughtSignal {
-                result = .failure("stopped after \(Int(timeout)) s")
-            } else if p.terminationStatus != 0 {
-                let first = errText.split(separator: "\n").first.map(String.init) ?? ""
-                result = .failure(first.isEmpty ? "exit status \(p.terminationStatus)" : first)
-            } else {
-                result = .success
-            }
-            DispatchQueue.main.async { completion(result) }
         }
     }
 }

@@ -135,14 +135,14 @@ final class ForecastPanelView: NSView, WidgetPanelContent {
         let top = bounds.maxY
         let deg = "°"
         drawIcon(NSRect(x: c.minX, y: top - 48, width: 48, height: 48), condition: panel.current.condition)
-        let temp = "\(Int(round(panel.current.temperature)))\(deg)"
+        let temp = "\(Self.whole(panel.current.temperature))\(deg)"
         PanelDrawing.text(temp, NSPoint(x: c.minX + 58, y: top - 36), Theme.mono(34, .bold), Theme.ink)
         let tw = PanelDrawing.width(temp, Theme.mono(34, .bold))
         PanelDrawing.text(panel.current.text, NSPoint(x: c.minX + 58 + tw + 14, y: top - 26), Theme.mono(14), Theme.ink)
         var parts: [String] = []
-        if let f = panel.current.feelsLike { parts.append("feels \(Int(round(f)))\(deg)") }
-        if let h = panel.high { parts.append("H \(Int(round(h)))\(deg)") }
-        if let l = panel.low { parts.append("L \(Int(round(l)))\(deg)") }
+        if let f = panel.current.feelsLike { parts.append("feels \(Self.whole(f))\(deg)") }
+        if let h = panel.high { parts.append("H \(Self.whole(h))\(deg)") }
+        if let l = panel.low { parts.append("L \(Self.whole(l))\(deg)") }
         PanelDrawing.text(parts.joined(separator: "     "), NSPoint(x: c.minX, y: top - 62), Theme.mono(12), Theme.faint)
 
         guard !panel.hourly.isEmpty else { return }
@@ -156,8 +156,16 @@ final class ForecastPanelView: NSView, WidgetPanelContent {
             PanelDrawing.centerText(h.label, cx: cx, y: divY - 20, Theme.mono(10), Theme.faint)
             Self.dotColor(h.condition).setFill()
             NSBezierPath(ovalIn: NSRect(x: cx - 3.5, y: divY - 36, width: 7, height: 7)).fill()
-            PanelDrawing.centerText("\(Int(round(h.temperature)))\(deg)", cx: cx, y: divY - 56, Theme.mono(11, .semibold), Theme.ink)
+            PanelDrawing.centerText("\(Self.whole(h.temperature))\(deg)", cx: cx, y: divY - 56, Theme.mono(11, .semibold), Theme.ink)
         }
+    }
+
+    /// A temperature as a whole number. The decoder admits only
+    /// `WidgetLimits.temperatureRange`; the clamp keeps drawing safe for any
+    /// value that reaches the view another way.
+    static func whole(_ t: Double) -> Int {
+        guard t.isFinite else { return 0 }
+        return Int(min(max(t, -999), 999).rounded())
     }
 
     /// Amber: sun. Blue: rain, drizzle, showers, thunder. Light: snow.

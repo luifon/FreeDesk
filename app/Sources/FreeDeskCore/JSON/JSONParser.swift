@@ -6,6 +6,16 @@ public struct JSONSyntaxError: Error, Equatable, Sendable, CustomStringConvertib
     public let line: Int
     public let column: Int
     public let message: String
+    /// True when the text is valid JSON so far but exceeds a `JSONParser.Limits`
+    /// value; the message then names the limit.
+    public let isLimit: Bool
+
+    public init(line: Int, column: Int, message: String, isLimit: Bool = false) {
+        self.line = line
+        self.column = column
+        self.message = message
+        self.isLimit = isLimit
+    }
 
     public var description: String { "line \(line), column \(column): \(message)" }
 }
@@ -46,17 +56,37 @@ public enum JSONParser {
     /// damaged file from exhausting the stack.
     public static let maxDepth = 128
 
-    public static func parse(_ text: String) throws(JSONSyntaxError) -> (JSONValue, JSONSourceMap) {
-        var p = Parser(bytes: Array(text.utf8))
+    /// Hard limits that stop parsing as soon as a text exceeds them, so the
+    /// work for a damaged or unexpected file stays bounded. Files written by
+    /// other programs (widget files) use tight limits; FreeDesk's own files
+    /// use `standard`.
+    public struct Limits: Equatable, Sendable {
+        public var maxDepth: Int
+        /// Members of one object.
+        public var maxMembersPerObject: Int
+        /// Values in the whole document (objects, lists, strings, numbers…).
+        public var maxValues: Int
+
+        public init(maxDepth: Int, maxMembersPerObject: Int, maxValues: Int) {
+            self.maxDepth = maxDepth
+            self.maxMembersPerObject = maxMembersPerObject
+            self.maxValues = maxValues
+        }
+
+        public static let standard = Limits(maxDepth: JSONParser.maxDepth, maxMembersPerObject: 10_000, maxValues: 1_000_000)
+    }
+
+    public static func parse(_ text: String, limits: Limits = .standard) throws(JSONSyntaxError) -> (JSONValue, JSONSourceMap) {
+        var p = Parser(bytes: Array(text.utf8), limits: limits)
         let value = try p.parseDocument()
         return (value, p.map)
     }
 
-    public static func parse(_ data: Data) throws(JSONSyntaxError) -> (JSONValue, JSONSourceMap) {
+    public static func parse(_ data: Data, limits: Limits = .standard) throws(JSONSyntaxError) -> (JSONValue, JSONSourceMap) {
         guard let text = String(data: data, encoding: .utf8) else {
             throw JSONSyntaxError(line: 1, column: 1, message: "the file is not UTF-8 text")
         }
-        return try parse(text)
+        return try parse(text, limits: limits)
     }
 }
 
@@ -66,15 +96,22 @@ private struct Parser {
     var line = 1
     var lineStart = 0
     var map = JSONSourceMap()
+    let limits: JSONParser.Limits
+    var valueCount = 0
 
-    init(bytes: [UInt8]) {
+    init(bytes: [UInt8], limits: JSONParser.Limits) {
         self.bytes = bytes
+        self.limits = limits
         // A UTF-8 byte order mark is allowed before the document.
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { i = 3; lineStart = 3 }
     }
 
     func error(_ message: String) -> JSONSyntaxError {
         JSONSyntaxError(line: line, column: i - lineStart + 1, message: message)
+    }
+
+    func limitError(_ message: String) -> JSONSyntaxError {
+        JSONSyntaxError(line: line, column: i - lineStart + 1, message: message, isLimit: true)
     }
 
     var current: UInt8? { i < bytes.count ? bytes[i] : nil }
@@ -99,7 +136,15 @@ private struct Parser {
     }
 
     mutating func parseValue(path: JSONPath, depth: Int) throws(JSONSyntaxError) -> JSONValue {
-        guard depth <= JSONParser.maxDepth else { throw error("values are nested too deeply") }
+        guard depth <= limits.maxDepth else {
+            throw limits.maxDepth < JSONParser.maxDepth
+                ? limitError("values are nested more than \(limits.maxDepth) levels deep")
+                : error("values are nested too deeply")
+        }
+        valueCount += 1
+        guard valueCount <= limits.maxValues else {
+            throw limitError("the document has more than \(limits.maxValues) values")
+        }
         skipSpace()
         map.record(path, line: line)
         guard let c = current else { throw error("unexpected end of the file, expected a value") }
@@ -119,9 +164,12 @@ private struct Parser {
 
     mutating func parseObject(path: JSONPath, depth: Int) throws(JSONSyntaxError) -> JSONValue {
         i += 1  // {
-        var object = JSONObject()
+        // Members are collected in a list with a set of their keys, so a
+        // large object costs linear time (JSONObject's subscript searches).
+        var members: [(key: String, value: JSONValue)] = []
+        var keys = Set<String>()
         skipSpace()
-        if current == UInt8(ascii: "}") { i += 1; return .object(object) }
+        if current == UInt8(ascii: "}") { i += 1; return .object(JSONObject(members)) }
         while true {
             skipSpace()
             guard current == UInt8(ascii: "\"") else {
@@ -131,18 +179,21 @@ private struct Parser {
             }
             let keyLine = line
             let key = try parseString()
-            if object[key] != nil { throw error("the key \"\(key)\" appears twice in this object") }
+            if !keys.insert(key).inserted { throw error("the key \"\(key)\" appears twice in this object") }
+            if keys.count > limits.maxMembersPerObject {
+                throw limitError("an object has more than \(limits.maxMembersPerObject) keys")
+            }
             skipSpace()
             guard current == UInt8(ascii: ":") else { throw error("expected : after the key \"\(key)\"") }
             i += 1
             let memberPath = path.appending(key)
             map.record(memberPath, line: keyLine)
             let value = try parseValue(path: memberPath, depth: depth + 1)
-            object[key] = value
+            members.append((key, value))
             skipSpace()
             switch current {
             case UInt8(ascii: ","): i += 1
-            case UInt8(ascii: "}"): i += 1; return .object(object)
+            case UInt8(ascii: "}"): i += 1; return .object(JSONObject(members))
             case nil: throw error("unexpected end of the file, expected , or }")
             default: throw error("expected , or } after the value of \"\(key)\"")
             }

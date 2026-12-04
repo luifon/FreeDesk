@@ -41,6 +41,8 @@ final class WidgetPanelBinder {
 
     /// Text at the right of the panel header.
     var headerRight: String? {
+        // A failed write (a vote that was not saved) shows here for a while.
+        if let notice = library.notices[widgetId] { return notice }
         guard let d = library.states[widgetId]?.document else { return nil }
         var text: String?
         switch d.panel {
@@ -151,7 +153,7 @@ final class WidgetPanelBinder {
         endReasonMode()
         let current = rankedView?.votes[id]?.vote ?? 0
         let next = RankedListOverlay.toggled(current: current, clicked: direction)
-        library.vote(widget: widgetId, item: id, vote: next)
+        guard library.vote(widget: widgetId, item: id, vote: next) else { return }
         if next == -1, rankedView?.panel.reasons.isEmpty == false { rankedView?.reasonRowID = id }
     }
 

@@ -124,14 +124,20 @@ func condition(_ code: Int) -> (String, String) {
     }
 }
 
-// The next five hours after the current one.
+// The next five hours: the first hourly time after the current time (at
+// 08:15 the strip starts at 09h). The three hourly arrays must be read
+// together; a shorter array limits all three.
 let h = forecast.hourly
-var start = h.time.firstIndex { $0 >= forecast.current.time } ?? 0
-start = min(start + 1, max(0, h.time.count - 1))
+let count = min(h.time.count, h.temperature_2m.count, h.weather_code.count)
+if Set([h.time.count, h.temperature_2m.count, h.weather_code.count]).count > 1 {
+    FileHandle.standardError.write(Data("freedesk-weather: the hourly arrays have different lengths; using the first \(count)\n".utf8))
+}
 var hours: [[String: Any]] = []
-for i in start..<min(start + 5, h.time.count, h.temperature_2m.count, h.weather_code.count) {
-    let hh = String(h.time[i].suffix(5).prefix(2))   // "HH" from "…THH:MM"
-    hours.append(["label": "\(hh)h", "temperature": h.temperature_2m[i], "condition": condition(h.weather_code[i]).0])
+if let start = h.time.prefix(count).firstIndex(where: { $0 > forecast.current.time }) {
+    for i in start..<min(start + 5, count) {
+        let hh = String(h.time[i].suffix(5).prefix(2))   // "HH" from "…THH:MM"
+        hours.append(["label": "\(hh)h", "temperature": h.temperature_2m[i], "condition": condition(h.weather_code[i]).0])
+    }
 }
 
 let (cond, label) = condition(forecast.current.weather_code)

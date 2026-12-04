@@ -17,6 +17,12 @@ public enum WidgetLimits {
     public static let maxHourly = 48
     public static let maxReasons = 12
     public static let maxSummaryLines = 6
+    /// Parsing stops at these values, before any item or text limit applies,
+    /// so a file with an unexpected structure costs bounded work.
+    public static let parser = JSONParser.Limits(maxDepth: 16, maxMembersPerObject: 200, maxValues: 100_000)
+    /// Temperatures (°C or °F) outside this range are not weather; they are
+    /// refused so that drawing never meets an unrepresentable number.
+    public static let temperatureRange: ClosedRange<Double> = -150...150
 }
 
 /// The result of reading a widget file.
@@ -76,9 +82,10 @@ public enum WidgetDecoder {
         }
         let value: JSONValue, map: JSONSourceMap
         do {
-            (value, map) = try JSONParser.parse(data)
+            (value, map) = try JSONParser.parse(data, limits: WidgetLimits.parser)
         } catch {
-            return .invalid([ConfigIssue(path: .root, message: "JSON syntax error: \(error.message)", line: error.line)])
+            let message = error.isLimit ? "the file is too large to read: \(error.message)" : "JSON syntax error: \(error.message)"
+            return .invalid([ConfigIssue(path: .root, message: message, line: error.line)])
         }
         let r = WidgetReading(map: map)
         let document = r.document(value, expectedId: expectedId)
@@ -463,10 +470,15 @@ private final class WidgetReading {
         }
         let current = o.requiredObject("current").flatMap { c -> ForecastPanel.Current? in
             defer { c.finish() }
-            let temperature = c.requiredNumber("temperature")
+            var temperature = c.requiredNumber("temperature")
+            if let t = temperature, !WidgetLimits.temperatureRange.contains(t) {
+                error(c.path.appending("temperature"), Self.temperatureMessage(t))
+                temperature = nil
+            }
             let condition = c.requiredCondition("condition")
+            let feels = optionalTemperature(c, "feelsLike")
             guard let temperature, let condition else { return nil }
-            return .init(temperature: temperature, feelsLike: c.number("feelsLike"), condition: condition,
+            return .init(temperature: temperature, feelsLike: feels, condition: condition,
                          label: c.string("label"))
         }
         var hours: [ForecastPanel.Hour] = []
@@ -482,6 +494,10 @@ private final class WidgetReading {
                     warn(p, "an hour needs a label, a temperature and a condition; it is left out")
                     continue
                 }
+                guard WidgetLimits.temperatureRange.contains(t) else {
+                    warn(p.appending("temperature"), Self.temperatureMessage(t) + "; the hour is left out")
+                    continue
+                }
                 guard let c = WeatherCondition(rawValue: cText) else {
                     warn(p.appending("condition"), Self.conditionMessage(cText) + "; the hour is left out")
                     continue
@@ -489,9 +505,24 @@ private final class WidgetReading {
                 hours.append(.init(label: label, temperature: t, condition: c))
             }
         }
-        let high = o.number("high"), low = o.number("low")
+        let high = optionalTemperature(o, "high"), low = optionalTemperature(o, "low")
         guard let current else { return nil }
         return ForecastPanel(header: header, unit: unit, current: current, high: high, low: low, hourly: hours)
+    }
+
+    /// An optional temperature; outside `WidgetLimits.temperatureRange` it is
+    /// ignored with a warning.
+    func optionalTemperature(_ o: Obj, _ key: String) -> Double? {
+        guard let t = o.number(key) else { return nil }
+        guard WidgetLimits.temperatureRange.contains(t) else {
+            warn(o.path.appending(key), Self.temperatureMessage(t) + "; ignored")
+            return nil
+        }
+        return t
+    }
+
+    static func temperatureMessage(_ t: Double) -> String {
+        "\(t) is not a temperature; expected \(Int(WidgetLimits.temperatureRange.lowerBound)) to \(Int(WidgetLimits.temperatureRange.upperBound))"
     }
 
     static let blockedSchemes: Set<String> = ["file", "javascript", "data", "vbscript"]
