@@ -74,7 +74,7 @@ enum DockWidgetSlots {
         switch widgetId {
         case "calendar": return 150
         case "needs-me", "agents": return 96
-        case "system": return 108
+        case "system": return SystemStatusWidget.tileWidth
         case "clocks": return 104
         case "focus": return 62
         case "controls": return 52

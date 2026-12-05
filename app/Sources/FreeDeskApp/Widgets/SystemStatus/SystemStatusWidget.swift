@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import FreeDeskCore
 
-/// The system status widget (W9): a 108-point Dock tile with three cells
-/// (CPU, memory, storage) and a 360 × 230 panel with one row per value, as
+/// The system status widget (W9): a Dock tile with three cells stacked
+/// vertically (CPU, memory, storage) and a 360 × 230 panel with one row per value, as
 /// in the approved mock. Each cell and row is blue when the value is fine,
 /// amber past the first threshold and red past the second
 /// (`widgets.system` in `config.json`, edited in Settings › Widgets).
@@ -13,7 +13,7 @@ import FreeDeskCore
 @MainActor
 final class SystemStatusWidget: BuiltInWidgetProvider, UsageAwareWidget {
     let id = BuiltInWidget.system.rawValue
-    static let tileWidth = WidgetTileView.metricsWidth(3)
+    static var tileWidth: CGFloat { SystemStatusTileLayout.tileWidth }
     static let panelSize = NSSize(width: 360, height: 230)
 
     private let sampler = SystemStatusSampler()
@@ -78,8 +78,65 @@ final class SystemStatusWidget: BuiltInWidgetProvider, UsageAwareWidget {
     }
 }
 
-/// The Dock tile: three 28-point cells (CPU percent, MEM, free GB) in the
-/// level colors of the approved mock.
+/// The geometry of the Dock tile: three cells stacked vertically over the
+/// full tile height, with the smallest padding that still separates them, so
+/// the text is as large as the tile height allows. The font size comes from
+/// the font's cap height: the text of a cell (digits, capitals, `%`, `.`) is
+/// at most the cap height high. The tile width comes from the widest text
+/// (4 characters: `100%`, `183G`, `1.2T`).
+@MainActor
+enum SystemStatusTileLayout {
+    static let cellCount = 3
+    /// Space between the tile's outer edge and the cells: the 1-point tile
+    /// border and 1 point of tile surface.
+    static let outerPad: CGFloat = 2
+    /// Space between two cells.
+    static let gap: CGFloat = 2
+    /// Space between a cell's border and its text, at the top, bottom and
+    /// sides, in addition to the cell border.
+    static let textPad: CGFloat = 2
+    static let cellBorder: CGFloat = 1
+    /// The tile's corner radius. The cells use the same curve inset by
+    /// `outerPad`, so the corner cells keep the same distance to the border.
+    static let tileRadius: CGFloat = 9
+    static var cellRadius: CGFloat { tileRadius - outerPad }
+    /// The most characters of a cell value (`SystemStatusDisplay.tileGB`).
+    static let maxCharacters = 4
+
+    static var cellHeight: CGFloat {
+        ((WidgetTileView.height - 2 * outerPad - CGFloat(cellCount - 1) * gap) / CGFloat(cellCount)).rounded(.down)
+    }
+
+    /// The largest font, in half-point steps, whose cap height fits the
+    /// cell's inner height.
+    static let font: NSFont = {
+        let textHeight = cellHeight - 2 * (cellBorder + textPad)
+        let capRatio = Theme.mono(100, .semibold).capHeight / 100
+        let size = (textHeight / capRatio * 2).rounded(.down) / 2
+        return Theme.mono(size, .semibold)
+    }()
+
+    static var cellWidth: CGFloat {
+        let text = ceil(PanelDrawing.width(String(repeating: "0", count: maxCharacters), font))
+        return text + 2 * (cellBorder + textPad)
+    }
+
+    static var tileWidth: CGFloat { cellWidth + 2 * outerPad }
+
+    /// The cell rectangles from top to bottom (the tile view is not
+    /// flipped), centered vertically in `bounds`.
+    static func cellRects(in bounds: NSRect) -> [NSRect] {
+        let used = CGFloat(cellCount) * cellHeight + CGFloat(cellCount - 1) * gap
+        let top = bounds.midY + used / 2
+        return (0..<cellCount).map { i in
+            NSRect(x: bounds.minX + outerPad, y: top - CGFloat(i + 1) * cellHeight - CGFloat(i) * gap,
+                   width: bounds.width - 2 * outerPad, height: cellHeight)
+        }
+    }
+}
+
+/// The Dock tile: CPU percent, MEM and free storage, one cell above the
+/// other, in the level colors of the approved mock.
 @MainActor
 final class SystemStatusTileFace: TileFace {
     private unowned let widget: SystemStatusWidget
@@ -90,12 +147,26 @@ final class SystemStatusTileFace: TileFace {
     var toolTip: String? { widget.display.toolTip }
 
     func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
+        typealias L = SystemStatusTileLayout
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: L.tileRadius, yRadius: L.tileRadius)
         Theme.surface.setFill(); shape.fill()
         shape.lineWidth = open ? 2 : 1
         (open || hovering ? Theme.amber : Theme.border).setStroke()
         shape.stroke()
-        WidgetTileView.drawMetricCells(widget.display.cells, in: bounds)
+
+        let font = L.font
+        for (cell, r) in zip(widget.display.cells, L.cellRects(in: bounds)) {
+            let (fill, ink, border) = WidgetTileView.metricColors(cell.level)
+            fill.setFill(); NSBezierPath(roundedRect: r, xRadius: L.cellRadius, yRadius: L.cellRadius).fill()
+            let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5),
+                                 xRadius: L.cellRadius - 0.5, yRadius: L.cellRadius - 0.5)
+            b.lineWidth = L.cellBorder
+            border.setStroke(); b.stroke()
+            let a = NSAttributedString(string: cell.value, attributes: [.font: font, .foregroundColor: ink])
+            // Center the cap height, not the line box, in the cell.
+            let baseline = r.midY - font.capHeight / 2
+            a.draw(at: NSPoint(x: r.midX - a.size().width / 2, y: baseline + font.descender))
+        }
     }
 }
 

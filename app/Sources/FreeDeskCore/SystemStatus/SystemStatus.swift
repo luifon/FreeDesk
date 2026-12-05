@@ -173,7 +173,7 @@ public struct SystemStatusDisplay: Equatable, Sendable {
         return SystemStatusDisplay(cells: cells, rows: rows, legend: legend, toolTip: toolTip)
     }
 
-    /// Free storage in a 28-point tile cell (at most 4 characters): `183G`,
+    /// Free storage in a tile cell (at most 4 characters): `183G`,
     /// `1.2T` from 1000 GB, `12T` from 10 000 GB. Terabytes are rounded down,
     /// as gigabytes are.
     public static func tileGB(_ gb: Int) -> String {

@@ -3,8 +3,10 @@
 A built-in widget. Add `"system"` to a workspace's `widgets` list in
 `config.json` to show it in the Dock. It needs no macOS permission.
 
-The tile has three cells: CPU percent, `MEM`, and free storage (`183G`,
-`1.2T` from 1000 GB). The panel shows one row per value and a legend of the
+The tile has three cells, one above the other: CPU percent, `MEM`, and free
+storage (`183G`, `1.2T` from 1000 GB). The cells fill the tile height with
+2 points between them, and the text size is the largest whose capital
+letters fit a cell. The panel shows one row per value and a legend of the
 colors with the current thresholds.
 
 ## Colors
