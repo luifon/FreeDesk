@@ -117,6 +117,10 @@ final class WidgetPanelBinder {
                 guard let self else { return }
                 self.library.perform(action, item: item, widget: self.widgetId)
             }
+            v.onEditSave = { [weak self] item, action, fields in
+                guard let self else { return }
+                self.library.perform(action, item: item, widget: self.widgetId, fields: fields)
+            }
             v.onScrollActivity = { [weak self] in self?.onScrollActivity?($0) }
             v.onContentHeightChanged = { [weak self] in self?.onContentHeightChanged?() }
             v.onFilter = { [weak self] tag in

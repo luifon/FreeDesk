@@ -15,6 +15,8 @@ import Foundation
 /// - when the card is expanded: the body text (paragraphs kept, every line
 ///   wrapped), or the empty-body text, and an "Open" button when the item
 ///   has an open target.
+/// An open inline editor (`ItemEditorLayout`) sits between the info line
+/// and the body.
 public struct ListCardLayout: Equatable, Sendable {
     /// The text styles the app measures.
     public enum Font: Sendable { case title, meta, chip, body, button }
@@ -84,6 +86,9 @@ public struct ListCardLayout: Equatable, Sendable {
     public var bodyIsEmptyText: Bool
     /// The "Open" button of an expanded card whose item has an open target.
     public var openButton: CGRect?
+    /// The area of the open inline editor (`ItemEditorLayout`), below the
+    /// info line and above the body; `nil` when no editor is open.
+    public var editor: CGRect?
 
     public static let openLabel = "Open"
 
@@ -92,9 +97,11 @@ public struct ListCardLayout: Equatable, Sendable {
 
     /// The layout of `item` at `width`. `infoText` replaces the meta text
     /// (the status of a running or failed action); `emptyBody` is shown
-    /// when an expanded item has no body.
+    /// when an expanded item has no body. `editorHeight` (more than 0 while
+    /// an inline editor is open on the card) reserves the editor's area.
     public static func card(_ item: ListPanel.Item, width: CGFloat, expanded: Bool, infoText: String? = nil,
-                            emptyBody: String = ListPanel.defaultBodyEmpty, measure m: Measure) -> ListCardLayout {
+                            emptyBody: String = ListPanel.defaultBodyEmpty, editorHeight: CGFloat = 0,
+                            measure m: Measure) -> ListCardLayout {
         let left = contentX
         let right = width - Metrics.padX
         let inner = max(40, right - left)
@@ -151,6 +158,13 @@ public struct ListCardLayout: Equatable, Sendable {
         }
         y = lineY + Metrics.infoLine
 
+        // The inline editor, when one is open on this card.
+        var editor: CGRect?
+        if editorHeight > 0 {
+            editor = CGRect(x: left, y: y, width: inner, height: editorHeight)
+            y += editorHeight
+        }
+
         // Body.
         var bodyLines: [BodyLine] = []
         var bodyIsEmptyText = false
@@ -178,7 +192,7 @@ public struct ListCardLayout: Equatable, Sendable {
 
         return ListCardLayout(width: width, height: y, titleLines: titleLines, titleY: titleY, pieces: pieces,
                               buttons: buttons, expanded: expanded, bodyLines: bodyLines,
-                              bodyIsEmptyText: bodyIsEmptyText, openButton: openButton)
+                              bodyIsEmptyText: bodyIsEmptyText, openButton: openButton, editor: editor)
     }
 
     /// Greedy word wrap without a line limit. A word wider than the line is

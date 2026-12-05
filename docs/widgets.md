@@ -52,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.2`. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.3`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -124,7 +124,7 @@ An item:
 | `changedAt` | ISO 8601; used by "dismiss until changed". |
 | `badge` | `{ "text", "level" }` |
 | `open` | What a click on the row does. `{ "url" }`: FreeDesk opens the URL; `file:`, `javascript:` and `data:` URLs are not opened. `{ "action" }`: FreeDesk runs that action id from the `actions` section of `config.json`, the same way as a button (see "Buttons and actions"), with the label "Open"; an id that `config.json` does not define makes the row not clickable. With both keys, the URL is used. |
-| `actions` | Up to 4 buttons: `{ "id", "label", "dismiss" }`. |
+| `actions` | Up to 4 buttons: `{ "id", "label", "dismiss", "edit" }`. `edit` (version 1.3) gives the button an inline editor; see "Inline editors". |
 
 **`ranked-list`**: items in the producer's order, with up and down votes.
 `header` (default: the item count and the time of `asOf`), `brief` (a text
@@ -176,9 +176,11 @@ kept), 20 movers, 48 hours, 12 reasons, 4 actions per item.
 A button's `id` is one of:
 
 - an id from the `actions` section of `config.json`. FreeDesk runs that
-  command (a program and its arguments, never a shell) with `{itemId}` and
-  `{itemVersion}` replaced. Each placeholder stays inside its argument, so an
-  item id cannot add arguments. The program is looked up in `PATH`,
+  command (a program and its arguments, never a shell) with `{itemId}`,
+  `{itemVersion}` and, for a button with an inline editor, `{field:<key>}`
+  replaced. The values are put in one pass, so a value that contains a
+  placeholder text is not replaced again. Each placeholder stays inside its
+  argument, so an item id cannot add arguments. The program is looked up in `PATH`,
   `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. The command has
   30 seconds: then it gets SIGTERM, and SIGKILL one second later. FreeDesk
   reads its output and error output at the same time (at most 64 KiB of each
@@ -193,6 +195,58 @@ With `"dismiss": true` on any button, FreeDesk also hides the item when the
 button is clicked; if the outbox record cannot be written or the command
 fails, the item shows again with the failure. Dismissing works only for widgets with `dismissUntilChanged` in
 `config.json`.
+
+### Inline editors
+
+A button with `edit` (version 1.3) opens an editor inside the item's card
+(below the line with the buttons), or below the row in the `rows` style,
+instead of running its action at once. One editor is open per list.
+
+```json
+{ "id": "chores.when", "label": "When", "edit": { "fields": [
+  { "key": "planned", "label": "Do on", "kind": "date", "value": "2026-12-05" },
+  { "key": "due", "label": "Deadline", "kind": "date", "value": null }
+] } }
+```
+
+| Key | Meaning |
+|---|---|
+| `fields` | 1 to 4 fields, one line each, in this order. |
+| `key` | Required. The name in the `{field:<key>}` placeholder: 1 to 32 of `A-Z a-z 0-9 _ -`, unique in the editor. |
+| `label` | Required. The text before the input. |
+| `kind` | `date` (the default and the only kind): a day. |
+| `value` | The value when the editor opens: a day `YYYY-MM-DD`, or `null` (or no key) for an empty field. |
+
+A `date` field shows a date input; a click on it opens a calendar, and the
+day, month and year can be typed or changed with the arrows. "Clear" empties
+the field and shows "none"; "Set" fills an empty field again with the value
+the editor opened with, or today. Save runs the button's action with
+`{field:<key>}` replaced by each field's day, or by an empty string for an
+empty field. Cancel and Esc close the editor and change nothing. Typing in
+the date input needs keyboard focus, which the Dock panel takes when it
+opens; a notch page does not take keyboard focus.
+
+Save passes the `version` the item had when the editor opened. While the
+action runs, the editor is disabled. It closes when the action succeeds. When
+the action fails, the failure shows on the item and the editor stays open
+with the values, so they can be changed and saved again; but when the
+producer wrote the item with another `version` meanwhile (for example after
+it refused an edit because the item changed elsewhere), the editor closes and
+the card shows the item as the file has it. Before Save, the editor also
+closes when the item leaves the list or gets another `version`.
+
+The command in `config.json` names the fields it needs; a command that names
+a field the button's editor does not have does not run, and the item shows
+the error (an empty value would clear that field):
+
+```json
+"chores.when": { "command": ["chores", "when", "{itemId}", "{itemVersion}", "{field:planned}", "{field:due}"] }
+```
+
+A field with a problem (no key or label, an invalid or repeated key, an
+unknown kind) is left out with a warning; a `value` that is not a day opens
+the field empty. An editor without a usable field is left out with a
+warning, and the button runs its action at once.
 
 ### Dismiss until changed
 

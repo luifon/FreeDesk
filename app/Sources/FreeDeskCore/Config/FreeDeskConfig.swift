@@ -426,13 +426,39 @@ public struct TagColor: Equatable, Sendable {
 // MARK: - Actions
 
 /// A command that a widget item's button runs. `{itemId}` and `{itemVersion}`
-/// in an argument are replaced by the item's values.
+/// in an argument are replaced by the item's values; `{field:<key>}` by the
+/// value of that field of the button's inline editor (an empty string for an
+/// empty field).
 public struct ConfiguredAction: Equatable, Sendable, Identifiable {
     public var id: String
     public var command: [String]
     public init(id: String, command: [String]) { self.id = id; self.command = command }
 
     public static let placeholders = ["{itemId}", "{itemVersion}"]
+    static let fieldPrefix = "{field:"
+
+    /// True for `{itemId}`, `{itemVersion}` and `{field:<valid key>}`.
+    public static func isPlaceholder(_ token: String) -> Bool {
+        placeholders.contains(token) || fieldKey(token) != nil
+    }
+
+    /// The key of a `{field:<key>}` token; `nil` for any other token.
+    public static func fieldKey(_ token: String) -> String? {
+        guard token.hasPrefix(fieldPrefix), token.hasSuffix("}") else { return nil }
+        let key = String(token.dropFirst(fieldPrefix.count).dropLast())
+        return ItemEditor.isValidKey(key) ? key : nil
+    }
+
+    /// The `{…}` tokens in an argument.
+    public static func tokens(in s: String) -> [String] {
+        var out: [String] = []
+        var rest = Substring(s)
+        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+            out.append(String(rest[open...close]))
+            rest = rest[rest.index(after: close)...]
+        }
+        return out
+    }
 }
 
 public struct QuickAction: Hashable, Sendable {

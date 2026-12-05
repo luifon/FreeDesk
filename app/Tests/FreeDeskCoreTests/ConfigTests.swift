@@ -198,7 +198,7 @@ struct ConfigValidationTests {
          "widgets.custom[0].tagColors.Home", "expected a color such as \"#4d9fff\", found a number"),
         ("action placeholder", { $0["actions"] = .object(JSONObject([("tasks.done", .object(JSONObject([
             ("command", .array([.string("x"), .string("{itemTitle}")]))])))])) },
-         "actions.tasks.done.command[1]", "unknown placeholder {itemTitle}; only {itemId} and {itemVersion} are replaced"),
+         "actions.tasks.done.command[1]", "unknown placeholder {itemTitle}; only {itemId}, {itemVersion} and {field:<key>} (key: 1 to 32 of A-Z a-z 0-9 _ -) are replaced"),
         ("action without command", { $0["actions"] = .object(JSONObject([("tasks.done", .object(JSONObject()))])) },
          "actions.tasks.done.command", "missing; expected a list [program, arguments…]"),
         ("quick action with two kinds", { $0["quickActions"] = .array([.object(JSONObject([

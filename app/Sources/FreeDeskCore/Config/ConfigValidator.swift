@@ -298,22 +298,12 @@ public enum ConfigValidator {
                 v.add(p.appending("command"), "needs a program as the first item")
             }
             for (i, arg) in a.command.enumerated() {
-                for token in placeholders(in: arg) where !ConfiguredAction.placeholders.contains(token) {
-                    v.add(p.appending("command").appending(i), "unknown placeholder \(token); only {itemId} and {itemVersion} are replaced")
+                for token in ConfiguredAction.tokens(in: arg) where !ConfiguredAction.isPlaceholder(token) {
+                    v.add(p.appending("command").appending(i),
+                          "unknown placeholder \(token); only {itemId}, {itemVersion} and {field:<key>} (key: 1 to \(ItemEditor.maxKeyLength) of A-Z a-z 0-9 _ -) are replaced")
                 }
             }
         }
-    }
-
-    /// The `{…}` tokens in an argument.
-    static func placeholders(in s: String) -> [String] {
-        var out: [String] = []
-        var rest = Substring(s)
-        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
-            out.append(String(rest[open...close]))
-            rest = rest[rest.index(after: close)...]
-        }
-        return out
     }
 
     // MARK: Quick actions

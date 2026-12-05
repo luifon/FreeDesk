@@ -474,7 +474,15 @@ final class WidgetPanelWindow: NSPanel {
     private func startMonitors() {
         // A click in another app.
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.outsideClick() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // While the calendar of a date input is open, AppKit reports
+                // the next click as one for another app, also when it lands
+                // on the panel (it closes the calendar). A click on the panel
+                // or on a window attached to it is not outside.
+                if self.containsOnScreen(NSEvent.mouseLocation) { return }
+                self.outsideClick(from: "another app")
+            }
         }) { monitors.append(m) }
         // A click in another FreeDesk window (not the tile: the tile's own
         // click goes through the click machine).
@@ -485,7 +493,10 @@ final class WidgetPanelWindow: NSPanel {
                 if let anchor = self.anchor, event.window === anchor.window,
                    anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) { return event }
                 if event.window is FeedbackPanel { return event }
-                self.outsideClick()
+                // The calendar of a date input in an inline editor is its
+                // own window that AppKit attaches to the panel.
+                if let w = event.window, Self.belongsToPanel(w, panel: self) { return event }
+                self.outsideClick(from: event.window.map { String(describing: type(of: $0)) } ?? "no window")
                 return event
             }
         }) { monitors.append(m) }
@@ -534,9 +545,33 @@ final class WidgetPanelWindow: NSPanel {
         observers.removeAll()
     }
 
-    private func outsideClick() {
+    /// True for a window that AppKit opened for a control of `panel` (the
+    /// calendar of a date picker): a child window of the panel, or a window
+    /// of a date-picker class.
+    static func belongsToPanel(_ w: NSWindow, panel: NSWindow) -> Bool {
+        var parent = w.parent
+        while let p = parent {
+            if p === panel { return true }
+            parent = p.parent
+        }
+        return String(describing: type(of: w)).contains("DatePicker")
+    }
+
+    /// True when the screen point is on the visible panel or on a visible
+    /// window attached to it (the calendar of a date input).
+    private func containsOnScreen(_ p: NSPoint) -> Bool {
+        guard isVisible else { return false }
+        if frame.contains(p) { return true }
+        return NSApp.windows.contains { w in
+            w !== self && w.isVisible && w.frame.contains(p) && Self.belongsToPanel(w, panel: self)
+        }
+    }
+
+    /// `source`: "another app", or the class of the FreeDesk window that got
+    /// the click (in the log, to find a window that should not close it).
+    private func outsideClick(from source: String) {
         guard !editingFreeText else { return }
-        freedeskLog("widgets: panel \(binder.widgetId) closed by a click outside it")
+        freedeskLog("widgets: panel \(binder.widgetId) closed by a click outside it (\(source))")
         dismissFromInside()
     }
 

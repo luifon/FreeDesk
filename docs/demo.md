@@ -30,6 +30,9 @@ instead. The log is `~/Library/Logs/FreeDesk/freedesk-demo.log`.
   "Tasks", "Needs me" and "Agents". A list button (Done, Snooze, Clear) does
   not run a command or write an outbox: the item shows the button as running
   for a moment and then leaves the list, as if the producer had answered.
+  The "When" button of "Needs me" opens its inline date editor; Save shows
+  the button as running and the item stays (the synthetic producer does not
+  store the dates).
 - FreeDesk reads and writes only `~/Library/Application Support/FreeDesk/demo/`.
   When it has no `config.json`, FreeDesk writes `DemoMode.config`: workspaces
   Work and Personal with apps that every Mac has (Finder, TextEdit, Safari,

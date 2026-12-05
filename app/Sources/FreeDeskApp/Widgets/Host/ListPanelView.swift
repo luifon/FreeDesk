@@ -21,6 +21,9 @@ enum WidgetItemStatus: Equatable {
 final class ListPanelView: NSView, WidgetPanelContent {
     var onOpen: ((ListPanel.Item, URL) -> Void)?
     var onAction: ((ListPanel.Item, WidgetItemAction) -> Void)?
+    /// Save in an inline editor: run the action for the item (with the
+    /// version the editor opened with) and the edited values.
+    var onEditSave: ((ListPanel.Item, WidgetItemAction, [String: String]) -> Void)?
     /// A filter tag was clicked.
     var onFilter: ((String) -> Void)?
     /// True while a scroll gesture runs.
@@ -49,7 +52,23 @@ final class ListPanelView: NSView, WidgetPanelContent {
         addSubview(filterBar)
         filterBar.onClick = { [weak self] in self?.onFilter?($0) }
         document.onOpen = { [weak self] in self?.onOpen?($0, $1) }
-        document.onAction = { [weak self] in self?.onAction?($0, $1) }
+        document.onAction = { [weak self] item, action in
+            guard let self else { return }
+            // A button with an editor opens it; Save runs the action.
+            if let session = ItemEditSession(item: item, action: action) {
+                self.document.openEditor(session)
+                self.layoutDocument()
+                self.onContentHeightChanged?()
+                return
+            }
+            self.onAction?(item, action)
+        }
+        document.onEditSave = { [weak self] item, action, fields in self?.onEditSave?(item, action, fields) }
+        document.onEditorClosed = { [weak self] in
+            guard let self else { return }
+            self.layoutDocument()
+            self.onContentHeightChanged?()
+        }
         document.onToggle = { [weak self] id in
             guard let self else { return }
             self.document.expanded = ListPanel.toggledExpansion(self.document.expanded, clicked: id)
@@ -82,15 +101,26 @@ final class ListPanelView: NSView, WidgetPanelContent {
         filterBar.tags = panel.tagFilter ? panel.tags : []
         filterBar.colors = tagColors
         filterBar.selected = active
+        document.reconcileEditor()
         needsLayout = true
         layoutDocument()
     }
 
-    /// Collapses every card (the surface that shows this view closed).
+    /// Collapses every card and closes an open editor (the surface that
+    /// shows this view closed).
     func panelClosed() {
-        guard !document.expanded.isEmpty else { return }
+        let editing = document.closeEditor(notify: false)
+        guard !document.expanded.isEmpty || editing else { return }
         document.expanded = []
         layoutDocument()
+    }
+
+    /// Esc closes an open editor first.
+    func handleCancel() -> Bool {
+        guard document.closeEditor(notify: false) else { return false }
+        layoutDocument()
+        onContentHeightChanged?()
+        return true
     }
 
     func preferredHeight(width: CGFloat) -> CGFloat {
@@ -112,6 +142,7 @@ final class ListPanelView: NSView, WidgetPanelContent {
         let w = scrollView.contentSize.width
         let h = max(document.contentHeight(width: w), scrollView.contentSize.height)
         document.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        document.placeEditor()
         document.needsDisplay = true
     }
 }
@@ -134,8 +165,120 @@ private final class ListDocumentView: NSView {
     var onToggle: ((String) -> Void)?
     /// The ids of the expanded cards.
     var expanded: Set<String> = [] { didSet { if expanded != oldValue { needsDisplay = true } } }
+    var onEditSave: ((ListPanel.Item, WidgetItemAction, [String: String]) -> Void)?
+    /// The editor closed by itself (Cancel, or Save on an item that is gone).
+    var onEditorClosed: (() -> Void)?
 
     override var isFlipped: Bool { true }
+
+    // MARK: Inline editor
+
+    /// The open inline editor (at most one per list).
+    private var editorView: ItemEditorView?
+    /// True after Save until the action's result arrives.
+    private var editorSaved = false
+
+    private func editorHeight(_ item: ListPanel.Item, width: CGFloat) -> CGFloat {
+        guard let v = editorView, v.session.itemId == item.id else { return 0 }
+        return ItemEditorView.height(v.session, width: width)
+    }
+
+    func openEditor(_ session: ItemEditSession) {
+        closeEditor(notify: false)
+        let v = ItemEditorView(session: session)
+        v.onCancel = { [weak self] in self?.closeEditor(notify: true) }
+        v.onSave = { [weak self] s in self?.save(s) }
+        addSubview(v)
+        editorView = v
+        needsDisplay = true
+    }
+
+    private func save(_ s: ItemEditSession) {
+        guard let current = panel.allItems.first(where: { $0.id == s.itemId }) else {
+            closeEditor(notify: true)
+            return
+        }
+        editorSaved = true
+        editorView?.busy = true
+        onEditSave?(s.item(from: current), s.action, s.arguments)
+    }
+
+    /// Removes the editor; returns false when none was open.
+    @discardableResult
+    func closeEditor(notify: Bool) -> Bool {
+        guard let v = editorView else { return false }
+        v.removeFromSuperview()
+        editorView = nil
+        editorSaved = false
+        needsDisplay = true
+        if notify { onEditorClosed?() }
+        return true
+    }
+
+    /// After new data or a new item status. Before Save, the editor stays
+    /// open while its item is listed with the version it opened with. After
+    /// Save it stays disabled while the action runs; it closes when the
+    /// action succeeded, and opens again for changes when the action failed
+    /// and the item did not change. When the item changed (for example the
+    /// producer refused the edit because the item changed elsewhere and wrote
+    /// the current item), it closes and the card shows the new values.
+    func reconcileEditor() {
+        guard let v = editorView else { return }
+        let st = status[v.session.itemId]
+        let running: Bool = { if case .running? = st { return true }; return false }()
+        if editorSaved {
+            if running { v.busy = true; return }
+            if case .failed? = st, v.session.survives(panel) {
+                editorSaved = false
+                v.busy = false
+                return
+            }
+            closeEditor(notify: false)
+            return
+        }
+        if !v.session.survives(panel) { closeEditor(notify: false) }
+    }
+
+    /// The editor's frame in this view, from the same layout as `draw`.
+    func placeEditor() {
+        guard let v = editorView else { return }
+        let w = bounds.width
+        var y: CGFloat = 0
+        var frame: NSRect?
+        if panel.style == .cards {
+            if panel.allItems.isEmpty { y += 28 }
+            outer: for g in panel.groups where !g.items.isEmpty {
+                if g.title != nil { y += Self.groupH }
+                for item in g.items {
+                    let l = cardLayout(item, width: w)
+                    if let e = l.editor, item.id == v.session.itemId {
+                        frame = NSRect(x: e.minX, y: y + e.minY, width: e.width, height: e.height)
+                        break outer
+                    }
+                    y += l.height + ListCardLayout.Metrics.cardGap
+                }
+            }
+        } else {
+            let groups = layoutRows(width: w)
+            if groups.allSatisfy({ $0.rows.isEmpty }) { y += 28 }
+            outer: for g in groups where !g.rows.isEmpty {
+                if g.title != nil { y += Self.groupH }
+                for row in g.rows {
+                    if row.item.id == v.session.itemId, row.editorHeight > 0 {
+                        let h = row.editorHeight
+                        frame = NSRect(x: textX, y: y + row.height - Self.padY - h, width: max(0, w - textX), height: h)
+                        break outer
+                    }
+                    y += row.height
+                }
+            }
+        }
+        guard let frame else {
+            closeEditor(notify: true)
+            return
+        }
+        if v.frame != frame { v.frame = frame }
+    }
 
     static let tagFont = Theme.mono(9.5)
     static let tagGap: CGFloat = 8
@@ -170,7 +313,12 @@ private final class ListDocumentView: NSView {
 
     // MARK: Layout
 
-    private struct Row { let item: ListPanel.Item; let titleLines: [String]; let height: CGFloat; let buttonsWidth: CGFloat }
+    /// `baseHeight`: the row without an open editor; `height` adds the
+    /// editor's `editorHeight` below it.
+    private struct Row {
+        let item: ListPanel.Item; let titleLines: [String]; let baseHeight: CGFloat; let editorHeight: CGFloat; let buttonsWidth: CGFloat
+        var height: CGFloat { baseHeight + editorHeight }
+    }
 
     private func buttonWidth(_ label: String) -> CGFloat { ceil(PanelDrawing.width(label, Self.buttonFont)) + 14 }
 
@@ -189,7 +337,8 @@ private final class ListDocumentView: NSView {
                 let lines = PanelDrawing.wrapped(item.title, width: titleW, font: Self.titleFont, maxLines: 2)
                 let hasMeta = !(item.meta ?? "").isEmpty || status[item.id] != nil
                 let h = Self.padY * 2 + CGFloat(max(1, lines.count)) * Self.titleLine + (hasMeta ? Self.metaH + 1 : 0)
-                return Row(item: item, titleLines: lines, height: max(h, Self.buttonH + Self.padY * 2), buttonsWidth: right)
+                return Row(item: item, titleLines: lines, baseHeight: max(h, Self.buttonH + Self.padY * 2),
+                           editorHeight: editorHeight(item, width: max(0, width - textX)), buttonsWidth: right)
             })
         }
     }
@@ -285,7 +434,7 @@ private final class ListDocumentView: NSView {
 
         // Right side: badge, then buttons, centred on the row.
         var x = r.maxX
-        let midY = r.midY
+        let midY = r.minY + row.baseHeight / 2
         let running: Bool = { if case .running? = st { return true }; return false }()
         for action in item.actions.reversed() {
             let bw = buttonWidth(action.label)
@@ -372,7 +521,9 @@ private final class ListDocumentView: NSView {
 
     private func cardLayout(_ item: ListPanel.Item, width: CGFloat) -> ListCardLayout {
         ListCardLayout.card(item, width: width, expanded: expanded.contains(item.id), infoText: statusText(item.id),
-                            emptyBody: panel.bodyEmpty ?? ListPanel.defaultBodyEmpty, measure: Self.measure)
+                            emptyBody: panel.bodyEmpty ?? ListPanel.defaultBodyEmpty,
+                            editorHeight: editorHeight(item, width: max(40, width - ListCardLayout.contentX - ListCardLayout.Metrics.padX)),
+                            measure: Self.measure)
     }
 
     private func cardsHeight(width: CGFloat) -> CGFloat {
@@ -549,6 +700,12 @@ private final class ListDocumentView: NSView {
     }
 
     private func updateHover(_ p: NSPoint) {
+        // The open editor sets its own hover and cursor.
+        if let e = editorView, e.frame.contains(p) {
+            if hoverButton != nil || hoverRow != nil { hoverButton = nil; hoverRow = nil; needsDisplay = true }
+            toolTip = nil
+            return
+        }
         let b = buttons.firstIndex { $0.rect.contains(p) }
         let row = rows.first { $0.rect.contains(p) }?.item
         let click = row.map { rowClick($0) }

@@ -158,10 +158,14 @@ public struct WidgetItemAction: Equatable, Sendable {
     /// Hide the item until it changes (only for widgets with
     /// `dismissUntilChanged` in their configuration) before the action runs.
     public var dismiss: Bool
-    public init(id: String, label: String, dismiss: Bool = false) {
+    /// An inline editor (version 1.3). A click on the button opens it inside
+    /// the item's card; Save runs the action with the edited values.
+    public var edit: ItemEditor?
+    public init(id: String, label: String, dismiss: Bool = false, edit: ItemEditor? = nil) {
         self.id = id
         self.label = label
         self.dismiss = dismiss
+        self.edit = edit
     }
 
     /// Appends a record to the widget's outbox file.

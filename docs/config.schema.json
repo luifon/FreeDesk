@@ -70,7 +70,7 @@
       "type": "array",
       "minItems": 1,
       "items": { "type": "string" },
-      "description": "Program and arguments. {itemId} and {itemVersion} are the only substitutions."
+      "description": "Program and arguments. {itemId}, {itemVersion} and {field:<key>} (a field of the button's inline editor) are the only substitutions."
     },
     "workspace": {
       "type": "object",

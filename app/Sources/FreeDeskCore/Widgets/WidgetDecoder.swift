@@ -375,9 +375,59 @@ private final class WidgetReading {
                 warn(p, "an action needs an id and a label; it is left out")
                 continue
             }
-            out.append(WidgetItemAction(id: id, label: label, dismiss: a.bool("dismiss") ?? false))
+            let edit = a.optionalObject("edit").flatMap { itemEditor($0) }
+            out.append(WidgetItemAction(id: id, label: label, dismiss: a.bool("dismiss") ?? false, edit: edit))
         }
         return out
+    }
+
+    /// A button's `edit` (version 1.3): `fields`, 1 to 4 of `{ "key",
+    /// "label", "kind", "value" }`. A field with a problem is left out with
+    /// a warning; an editor without a usable field is left out, and the
+    /// button then runs its action at once.
+    func itemEditor(_ o: Obj) -> ItemEditor? {
+        defer { o.finish() }
+        guard let list = o.list("fields") else {
+            warn(o.path, "an editor needs a list of fields; the button runs its action without an editor")
+            return nil
+        }
+        if list.count > ItemEditor.maxFields {
+            warn(o.path.appending("fields"), "has \(list.count) fields; FreeDesk shows the first \(ItemEditor.maxFields)")
+        }
+        var fields: [ItemEditor.Field] = []
+        for (p, v) in list.prefix(ItemEditor.maxFields) {
+            guard let f = obj(v, p, required: false) else { continue }
+            defer { f.finish() }
+            guard let key = f.optionalRequired("key"), let label = f.optionalRequired("label") else {
+                warn(p, "a field needs a key and a label; it is left out")
+                continue
+            }
+            guard ItemEditor.isValidKey(key) else {
+                warn(p.appending("key"), "\"\(key)\" is not a valid key (1 to \(ItemEditor.maxKeyLength) of A-Z a-z 0-9 _ -); the field is left out")
+                continue
+            }
+            guard !fields.contains(where: { $0.key == key }) else {
+                warn(p.appending("key"), "\"\(key)\" is used by an earlier field; this field is left out")
+                continue
+            }
+            let kindName = f.string("kind") ?? ItemEditor.Field.Kind.date.rawValue
+            guard let kind = ItemEditor.Field.Kind(rawValue: kindName) else {
+                let names = ItemEditor.Field.Kind.allCases.map(\.rawValue).joined(separator: ", ")
+                warn(p.appending("kind"), "unknown kind \"\(kindName)\"; expected \(names); the field is left out")
+                continue
+            }
+            var value = f.string("value")
+            if let s = value, ItemEditDay.parse(s) == nil {
+                warn(p.appending("value"), "\"\(s)\" is not a day such as 2026-12-05; the field opens empty")
+                value = nil
+            }
+            fields.append(ItemEditor.Field(key: key, label: label, kind: kind, value: value))
+        }
+        guard !fields.isEmpty else {
+            warn(o.path, "an editor without a usable field is left out; the button runs its action without an editor")
+            return nil
+        }
+        return ItemEditor(fields: fields)
     }
 
     func rankedList(_ o: Obj) -> RankedListPanel? {
@@ -750,6 +800,12 @@ private final class Obj {
     func object(_ key: String) -> Obj? {
         guard let v = raw(key) else { return nil }
         return r.obj(v, path.appending(key), required: true)
+    }
+
+    /// An optional object; a value of another type is a warning.
+    func optionalObject(_ key: String) -> Obj? {
+        guard let v = raw(key) else { return nil }
+        return r.obj(v, path.appending(key), required: false)
     }
 
     func requiredObject(_ key: String) -> Obj? {

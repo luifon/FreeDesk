@@ -289,9 +289,11 @@ final class WidgetLibrary {
     /// hides the item at once; when the outbox record or the configured
     /// command then fails, the dismissal is undone, so the item shows again
     /// with the failure.
-    func perform(_ action: WidgetItemAction, item: ListPanel.Item, widget id: String) {
+    /// `fields`: the values of the button's inline editor after Save.
+    func perform(_ action: WidgetItemAction, item: ListPanel.Item, widget id: String, fields: [String: String] = [:]) {
         let dismissEnabled = widget(id)?.dismissUntilChanged == true
-        let resolved = WidgetActionResolver.resolve(action, itemId: item.id, itemVersion: item.version, configured: actions)
+        let resolved = WidgetActionResolver.resolve(action, itemId: item.id, itemVersion: item.version, configured: actions,
+                                                    fields: fields)
         let dismisses = dismissEnabled && (action.dismiss || resolved == .dismissOnly)
         if dismisses {
             dismissals.dismiss(widget: id, item: item.id, at: Date())
@@ -317,6 +319,8 @@ final class WidgetLibrary {
             }
         case .notConfigured(let actionId):
             failed("\"\(actionId)\" is not defined in config.json")
+        case .missingField(let key):
+            failed("\(action.label): the command of \"\(action.id)\" in config.json uses {field:\(key)}, which this button's editor does not have")
         case .command(let argv):
             run(argv, label: action.label, widget: id, item: item.id, onFailure: failed)
         }
@@ -331,7 +335,9 @@ final class WidgetLibrary {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.itemStatus[id]?[item.id] = nil
-                if case .valid(let document, _) = self.states[id],
+                // An edit keeps the item: the synthetic producer does not
+                // store the edited values.
+                if action.edit == nil, case .valid(let document, _) = self.states[id],
                    let next = MockWidgets.answer(document, removing: item.id) {
                     self.states[id] = .valid(next, warnings: [])
                 }

@@ -780,11 +780,12 @@ struct WidgetCardsTests {
         let r = WidgetDecoder.decode(try widgetExample("example-cards.widget.example.json"), expectedId: "chores")
         let d = try #require(r.document, "\(r.errors)")
         #expect(r.warnings.isEmpty, "\(r.warnings)")
-        #expect(d.version == WidgetFormatVersion(major: 1, minor: 2))
+        #expect(d.version == WidgetFormatVersion(major: 1, minor: 3))
         guard case .list(let p)? = d.panel else { Issue.record("not a list"); return }
         #expect(p.style == .cards)
         #expect(p.bodyEmpty == "No description")
         #expect(p.allItems.map(\.body) == ["Call the garage in the morning.\nAsk for the oil change and the brake check.", nil])
+        #expect(p.allItems.map { $0.actions.last?.edit?.fields.map(\.value) } == [[nil, "2026-12-04"], ["2026-12-20", nil]])
     }
 
     @Test("Style defaults to rows; an unknown style is a warning and rows is used; a blank body is no body")

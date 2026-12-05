@@ -163,7 +163,7 @@ struct WidgetsTab: View {
             .buttonStyle(FDButtonStyle())
 
             SectionTitle(text: "Widget actions")
-            Note(text: "Commands that a widget item's buttons run. A widget file can only name one of these ids; it cannot supply a command. {itemId} and {itemVersion} are replaced by the item's values.")
+            Note(text: "Commands that a widget item's buttons run. A widget file can only name one of these ids; it cannot supply a command. {itemId} and {itemVersion} are replaced by the item's values; {field:<key>} by a field of the button's inline editor.")
             ForEach(Array(model.draft.actions.enumerated()), id: \.offset) { i, _ in
                 ActionRow(model: model, index: i)
             }

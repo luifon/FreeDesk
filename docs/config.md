@@ -152,8 +152,10 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 
 An object: action id → `{ "command": ["program", "arg", …] }`. A widget item's
 button names an action id; a widget file can never supply a command. `{itemId}`
-and `{itemVersion}` in an argument are replaced by the item's values; any other
-`{…}` is an error. The ids `outbox` and `dismiss` are reserved (see
+and `{itemVersion}` in an argument are replaced by the item's values, and
+`{field:<key>}` by the value of that field of the button's inline editor (an
+empty string for an empty field; see "Inline editors" in `docs/widgets.md`).
+Any other `{…}` is an error. The ids `outbox` and `dismiss` are reserved (see
 `docs/widgets.md`, "Buttons and actions").
 
 ### `quickActions`

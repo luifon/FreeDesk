@@ -13,13 +13,18 @@ public enum ResolvedWidgetAction: Equatable, Sendable {
     /// The widget file names an action id that `config.json` does not define;
     /// the button is shown disabled.
     case notConfigured(id: String)
+    /// The configured command names a `{field:<key>}` that the button's
+    /// editor does not have (or the button has no editor). Nothing runs: an
+    /// empty value would clear that field.
+    case missingField(key: String)
 }
 
 public enum WidgetActionResolver {
     /// Looks `action` up. A widget file can only name an id; the command
-    /// always comes from `config.json`.
+    /// always comes from `config.json`. `fields` are the values of the
+    /// button's editor (`ItemEditSession.arguments`).
     public static func resolve(_ action: WidgetItemAction, itemId: String, itemVersion: String?,
-                               configured: [ConfiguredAction]) -> ResolvedWidgetAction {
+                               configured: [ConfiguredAction], fields: [String: String] = [:]) -> ResolvedWidgetAction {
         switch action.id {
         case WidgetItemAction.outboxId: return .outbox
         case WidgetItemAction.dismissId: return .dismissOnly
@@ -27,17 +32,37 @@ public enum WidgetActionResolver {
             guard let c = configured.first(where: { $0.id == action.id }), !c.command.isEmpty else {
                 return .notConfigured(id: action.id)
             }
-            return .command(substitute(c.command, itemId: itemId, itemVersion: itemVersion))
+            for arg in c.command {
+                for token in ConfiguredAction.tokens(in: arg) {
+                    if let key = ConfiguredAction.fieldKey(token), fields[key] == nil { return .missingField(key: key) }
+                }
+            }
+            return .command(substitute(c.command, itemId: itemId, itemVersion: itemVersion, fields: fields))
         }
     }
 
-    /// Replaces `{itemId}` and `{itemVersion}` inside each argument. Each
-    /// argument stays one argument whatever the item's values contain, so an
-    /// item id cannot add arguments or shell syntax.
-    public static func substitute(_ command: [String], itemId: String, itemVersion: String?) -> [String] {
-        command.map {
-            $0.replacingOccurrences(of: "{itemId}", with: itemId)
-              .replacingOccurrences(of: "{itemVersion}", with: itemVersion ?? "")
+    /// Replaces `{itemId}`, `{itemVersion}` and `{field:<key>}` inside each
+    /// argument, in one pass: a replaced value is never read again for
+    /// placeholders. Each argument stays one argument whatever the values
+    /// contain, so an item id cannot add arguments or shell syntax. Other
+    /// `{…}` text stays as it is.
+    public static func substitute(_ command: [String], itemId: String, itemVersion: String?,
+                                  fields: [String: String] = [:]) -> [String] {
+        command.map { arg in
+            var out = ""
+            var rest = Substring(arg)
+            while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+                out += rest[..<open]
+                let token = String(rest[open...close])
+                switch token {
+                case "{itemId}": out += itemId
+                case "{itemVersion}": out += itemVersion ?? ""
+                default:
+                    if let key = ConfiguredAction.fieldKey(token), let value = fields[key] { out += value } else { out += token }
+                }
+                rest = rest[rest.index(after: close)...]
+            }
+            return out + rest
         }
     }
 }
