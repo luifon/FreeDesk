@@ -140,7 +140,8 @@ struct DockItemsEditor: View {
                 }
             }
         case .widget(let id):
-            Text(id).font(SettingsStyle.control).foregroundStyle(SettingsStyle.ink)
+            Text(WidgetCatalog.entry(id)?.name ?? id).font(SettingsStyle.control).foregroundStyle(SettingsStyle.ink)
+                .help("Widget id: \(id)")
         case .folder:
             FDTextField("~/path", text: folder(i).path)
             FDTextField("Label", text: folder(i).label, width: 110)
@@ -211,8 +212,10 @@ struct DockItemsEditor: View {
             if !widgets.isEmpty {
                 Menu("Add widget") {
                     ForEach(widgets, id: \.self) { id in
-                        Button(id) { w.wrappedValue.items.append(.widget(id)) }
+                        Button(WidgetCatalog.entry(id)?.name ?? id) { w.wrappedValue.items.append(.widget(id)) }
                     }
+                    Divider()
+                    Button("Widget gallery (what each widget does)…") { model.tab = .gallery }
                 }
                 .menuStyle(.borderlessButton).fixedSize().font(SettingsStyle.control)
             }

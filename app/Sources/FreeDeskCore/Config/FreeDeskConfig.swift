@@ -66,6 +66,9 @@ public struct FreeDeskConfig: Equatable, Sendable {
             ],
             notch: NotchSettings(pages: ["meetings"])
         )
+        // FreeDesk changes where macOS saves screenshots only after the user
+        // turns it on (Settings › Widgets › Screenshots).
+        c.widgets.screenshots.changeMacOSSettings = false
         for id in defaultWidgets.work { c = WidgetCatalog.adding(id, to: "work", in: c) }
         for id in defaultWidgets.personal { c = WidgetCatalog.adding(id, to: "personal", in: c) }
         return c

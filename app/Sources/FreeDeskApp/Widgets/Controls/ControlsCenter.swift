@@ -67,7 +67,10 @@ final class ControlsCenter {
         if !started { start(mock: mock) }
         settings = config.dictation
         guard !isMock else { return }
-        let keySet = DictationKeys(config.dictation)
+        // Without a dictation command the keys are not registered, so they
+        // stay free for other apps while dictation is off.
+        let keySet = DictationCommand.start(config.dictation.command) != nil
+            ? DictationKeys(config.dictation) : DictationKeys(pt: nil, en: nil)
         dictationKeys = keySet
         keys.apply(keySet, forceTap: ProcessInfo.processInfo.environment["FREEDESK_DICTATION_KEYS"] == "tap")
         for p in keys.problems { freedeskLog("dictation: \(p)") }

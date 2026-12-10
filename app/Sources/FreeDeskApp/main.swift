@@ -191,6 +191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func startConfigurationOnMain() {
         appConfig = AppConfig()
         appConfig.start()
+        // Before any widget reads the configuration.
+        if appConfig.isNewInstall, !DemoMode.isOn { adaptNewInstall() }
         settings = SettingsWindowController(app: appConfig)
         // The Dock (P3): its windows, the macOS Dock hiding and restore.
         DockRuntime.shared.start(appConfig: appConfig) { [weak self] tab in self?.settings.show(tab: tab) }
@@ -310,13 +312,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// demo mode, which writes its own configuration.
     private func openGalleryOnNewInstall() {
         MainActor.assumeIsolated {
-            guard appConfig.isNewInstall, !DemoMode.isOn,
-                  ProcessInfo.processInfo.environment["FREEDESK_OPEN_SETTINGS"] == nil else { return }
+            guard appConfig.isNewInstall, !DemoMode.isOn else { return }
+            guard ProcessInfo.processInfo.environment["FREEDESK_OPEN_SETTINGS"] == nil else { return }
             log("new install: opening the widget gallery")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 MainActor.assumeIsolated { self?.settings.showGallery(welcome: true) }
             }
         }
+    }
+
+    /// Fits the new-install defaults to this Mac, once, before the user
+    /// sees them:
+    /// - the screenshots widget shows the folder where macOS saves
+    ///   screenshots now (Desktop when it was never changed), and FreeDesk
+    ///   does not change the macOS setting until the user turns it on in
+    ///   Settings › Widgets › Screenshots;
+    /// - without a display with a camera notch, the notch bar is off (it
+    ///   would cover the middle of the menu bar).
+    @MainActor private func adaptNewInstall() {
+        let base = appConfig.active
+        var c = base
+        let capture = UserDefaults(suiteName: "com.apple.screencapture")
+        let location = capture?.string(forKey: "location-screenshot") ?? capture?.string(forKey: "location")
+        let home = NSHomeDirectory()
+        var folder = (location?.isEmpty == false ? location! : home + "/Desktop")
+        if folder.hasPrefix(home + "/") { folder = "~" + folder.dropFirst(home.count) }
+        c.widgets.screenshots.folder = folder
+        c.widgets.screenshots.changeMacOSSettings = false
+        let hasNotch = NSScreen.screens.contains { $0.safeAreaInsets.top > 0 }
+        if !hasNotch { c.notch.enabled = false }
+        guard c != base else { return }
+        appConfig.save(c, base: base)
+        log("new install: screenshots folder \(folder) (macOS setting left as it is); notch \(hasNotch ? "on" : "off: no display has a notch")")
     }
 
     /// `FREEDESK_OPEN_WIDGET=<widget id>` opens the panel of that widget's

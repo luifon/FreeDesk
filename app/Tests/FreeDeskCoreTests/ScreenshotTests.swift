@@ -481,6 +481,8 @@ struct ScreenshotConfigTests {
         c.dock.appWidgets = []
         #expect(!c.usesScreenshots)
         c.workspaces[0].items.append(.widget("screenshots"))
+        #expect(c.usesScreenshots && !c.managesMacOSScreenshots)   // a new install leaves macOS alone
+        c.widgets.screenshots.changeMacOSSettings = true
         #expect(c.usesScreenshots && c.managesMacOSScreenshots)
         c.widgets.screenshots.changeMacOSSettings = false
         #expect(c.usesScreenshots && !c.managesMacOSScreenshots)
