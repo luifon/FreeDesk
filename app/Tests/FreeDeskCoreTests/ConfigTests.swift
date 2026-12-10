@@ -107,12 +107,12 @@ struct ConfigModelTests {
         }
     }
 
-    @Test("Missing sections take their defaults")
+    @Test("Missing sections take the defaults an existing file always had (fileDefaults)")
     func partial() throws {
         let c = try #require(load(#"{"schemaVersion": 2, "workspaces": [{"id": "a", "name": "A", "shortcut": "cmd+opt+1"}]}"#).document)
         #expect(c.dock == DockSettings())
-        #expect(c.widgets == FreeDeskConfig.defaults.widgets)
-        #expect(c.notch == FreeDeskConfig.defaults.notch)
+        #expect(c.widgets == FreeDeskConfig.fileDefaults.widgets)
+        #expect(c.notch == FreeDeskConfig.fileDefaults.notch)
         #expect(c.dictation == DictationSettings())
         #expect(c.workspaces[0].items.isEmpty)
     }

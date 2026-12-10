@@ -74,6 +74,30 @@ public struct FreeDeskConfig: Equatable, Sendable {
         return c
     }()
 
+    /// The values for the sections that an existing `config.json` does not
+    /// have: the defaults from before the widget gallery (2026-12-10). A file
+    /// that worked before reads the same way; only a new install gets
+    /// `defaults`.
+    public static let fileDefaults = FreeDeskConfig(
+        workspaces: [
+            Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1",
+                      apps: ["com.apple.finder"], widgets: ["calendar", "clocks", "focus", "workspace"]),
+            Workspace(id: "personal", name: "Personal", shortcut: "cmd+opt+2",
+                      apps: ["com.apple.finder"], widgets: ["calendar", "workspace"]),
+        ],
+        widgets: WidgetSettings(custom: [
+            CustomWidget(id: "news", file: "news.widget.json", surfaces: [.notch]),
+            CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
+            CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
+        ]),
+        quickActions: [
+            QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt")),
+            QuickAction(label: "Dictate en", icon: "mic", action: .builtIn("dictate-en")),
+            QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
+        ],
+        notch: NotchSettings(pages: ["meetings", "news", "weather", "finance"])
+    )
+
     /// The Dock widgets of a new install, per workspace, in order.
     public static let defaultWidgets = (
         work: ["calendar", "screenshots", "quick-note", "actions", "agents", "clocks", "workspace"],

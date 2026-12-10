@@ -13,7 +13,9 @@ extension FreeDeskConfig {
     /// Reads a configuration from a parsed document. Issues go to `sink`; the
     /// returned value uses defaults where a value was missing or wrong.
     public static func read(_ value: JSONValue, sink: IssueSink) -> FreeDeskConfig {
-        let d = FreeDeskConfig.defaults
+        // Missing sections get the defaults an existing file always had, not
+        // the new-install defaults.
+        let d = FreeDeskConfig.fileDefaults
         guard let r = ObjectReader.make(value, path: .root, sink: sink) else { return d }
         var c = d
         if r.has("schemaVersion") {
@@ -39,10 +41,8 @@ extension FreeDeskConfig {
         } else {
             // Without a notch section: the default pages that this file's
             // widgets can show.
-            // (The pages of the defaults before the widget gallery, so a
-            // file without the section shows what it showed before.)
             let available = NotchSettings.availablePages(c.widgets)
-            c.notch.pages = ["meetings", "news", "weather", "finance"].filter(available.contains)
+            c.notch.pages = d.notch.pages.filter(available.contains)
         }
         r.finish()
         c.unknownKeys = UnknownKeys(found: sink.unknown, root: value)

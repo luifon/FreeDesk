@@ -67,3 +67,29 @@ struct NotchPageCatalogTests {
         #expect(w?.file == "my-weather.widget.json" && w?.surfaces == [.dock, .notch])
     }
 }
+
+@Suite("Old files keep their earlier defaults")
+struct OldFileDefaultsTests {
+    @Test("A file without widgets gets the earlier news, weather and finance entries, not the new-install ones")
+    func missingWidgets() throws {
+        let text = #"{"schemaVersion": 3, "workspaces": [{"id": "a", "name": "A", "shortcut": "", "items": [{"widget": "calendar"}]}]}"#
+        let r = load(text)
+        let c = try #require(r.document, "\(r.issues)")
+        #expect(c.widgets.custom.map(\.id) == ["news", "weather", "finance"])
+        #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])
+        #expect(c.actions.isEmpty)
+        #expect(c.quickActions.map(\.action) == [.builtIn("dictate-pt"), .builtIn("dictate-en"), .builtIn("focus-start")])
+    }
+
+    @Test("A file without widgets that lists the weather page has no problem")
+    func explicitWeatherPage() {
+        let text = #"{"schemaVersion": 3, "workspaces": [{"id": "a", "name": "A", "shortcut": "", "items": []}], "notch": {"pages": ["meetings", "weather"]}}"#
+        #expect(load(text).issues.isEmpty, "\(load(text).issues)")
+    }
+
+    @Test("A new install still writes the new defaults")
+    func newInstall() {
+        #expect(FreeDeskConfig.initial.widgets.custom.map(\.id) == ["agents"])
+        #expect(FreeDeskConfig.initial.notch.pages == ["meetings"])
+    }
+}
