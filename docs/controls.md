@@ -53,7 +53,9 @@ state, the sound output and the dictation state.
 
 The keys are `dictation.pt` and `dictation.en` (Settings › Dictation;
 defaults ⌥Space and ⌥⇧Space). The command is `dictation.command` in
-`config.json` (an empty list turns dictation off).
+`config.json` (an empty list turns dictation off). FreeDesk registers the
+keys only while a command is set, so with dictation off ⌥Space and ⌥⇧Space
+stay free for other apps.
 
 1. A dictation key or button runs `<command> start`. The key sets the
    language. FreeDesk reads the command once, here: a change in Settings
