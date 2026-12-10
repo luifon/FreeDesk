@@ -283,6 +283,27 @@ FreeDesk removes records older than 14 days by rewriting the file. A
 producer must therefore remember the `recordId`s (or the last `at`) it has
 handled, not a byte position.
 
+## Widget gallery
+
+Settings › Widget gallery (`WidgetCatalog`, `GalleryTab`) has one card per
+built-in widget, Needs me and Agents: a sample of the tile with invented
+values, what the widget does, what it needs, and one button per workspace.
+A click adds the widget to the end of that workspace's `items`, or removes
+it. Adding a file-fed widget also adds its `widgets.custom` entry and the
+`actions` its buttons name, only when they are missing; an entry that
+exists is never changed. Removing a widget keeps those entries.
+
+The first start of a new install (no `config.json`) opens Settings on the
+gallery with a welcome note; "Add widgets…" in the Dock's right-click menu
+opens it at any time. A new install's Dock (`FreeDeskConfig.defaults`):
+Work has calendar, Needs me, Agents, screenshots, quick note, quick actions,
+clocks and workspaces; Personal has calendar, Needs me, screenshots, quick
+note and workspaces. The notch shows the meetings page only.
+
+While the file of a gallery widget does not exist (Agents before its
+producer is installed), the tile says "set up" and the panel says what to
+install, in place of "no data".
+
 ## Lists that FreeDesk keeps itself
 
 A `widgets.custom` entry with `"source": "local-list"` has no producer:

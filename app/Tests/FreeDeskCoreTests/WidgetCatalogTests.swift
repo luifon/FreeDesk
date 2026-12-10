@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+@testable import FreeDeskCore
+
+@Suite("Widget gallery and new-install defaults")
+struct WidgetCatalogTests {
+    @Test("The defaults have no problem, show only meetings in the notch, and keep the needs-me list in FreeDesk")
+    func defaults() {
+        let c = FreeDeskConfig.defaults
+        #expect(ConfigValidator.validate(c).isEmpty, "\(ConfigValidator.validate(c))")
+        #expect(c.notch.pages == ["meetings"])
+        #expect(c.workspaces[0].widgetIds == FreeDeskConfig.defaultWidgets.work)
+        #expect(c.workspaces[1].widgetIds == FreeDeskConfig.defaultWidgets.personal)
+        #expect(c.widgets.custom.map(\.id) == ["needs-me", "agents"])
+        #expect(c.widgets.custom[0].source == .localList)
+        #expect(c.actions.map(\.id) == ["agents.clear", "agents.open"])
+        #expect(c.quickActions.contains { $0.action == .builtIn("dock-settings") })
+        // The written file reads back as the same configuration.
+        #expect(load(JSONPrinter.print(c.json())).document == c)
+    }
+
+    @Test("Every built-in widget is in the gallery")
+    func everyBuiltIn() {
+        for b in BuiltInWidget.allCases { #expect(WidgetCatalog.entry(b.rawValue) != nil, "\(b)") }
+    }
+
+    @Test("Adding a widget adds its entries only when they are missing; removing keeps them")
+    func addAndRemove() {
+        var c = FreeDeskConfig(workspaces: [Workspace(id: "w", name: "W", shortcut: "")])
+        // A needs-me fed by a producer, with its own actions.
+        c.widgets.custom = [CustomWidget(id: "needs-me", file: "needs-me.widget.json")]
+        c.actions = [ConfiguredAction(id: "agents.open", command: ["my-own-opener", "{itemId}"])]
+        c = WidgetCatalog.adding("needs-me", to: "w", in: c)
+        c = WidgetCatalog.adding("agents", to: "w", in: c)
+        #expect(c.widgets.custom.first { $0.id == "needs-me" }?.source == .file)       // not changed
+        #expect(c.actions.first { $0.id == "agents.open" }?.command == ["my-own-opener", "{itemId}"])
+        #expect(c.actions.map(\.id) == ["agents.open", "agents.clear"])
+        #expect(c.workspaces[0].widgetIds == ["needs-me", "agents"])
+        let again = WidgetCatalog.adding("agents", to: "w", in: c)
+        #expect(again == c)
+        c = WidgetCatalog.removing("agents", from: "w", in: c)
+        #expect(c.workspaces[0].widgetIds == ["needs-me"])
+        #expect(c.widgets.custom.contains { $0.id == "agents" })
+        #expect(WidgetCatalog.isShown("needs-me", in: "w", config: c))
+        #expect(!WidgetCatalog.isShown("agents", in: "w", config: c))
+    }
+}

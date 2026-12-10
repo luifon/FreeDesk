@@ -16,6 +16,10 @@ enum TileContent: Equatable {
     static func of(_ state: WidgetFileState?, widgetId: String) -> TileContent {
         switch state ?? .missing {
         case .missing:
+            // A gallery widget whose producer is not installed says so.
+            if let m = WidgetCatalog.entry(widgetId)?.whenMissing {
+                return .message(label: widgetId, value: m.tile, isError: false)
+            }
             return .message(label: widgetId, value: "no data", isError: false)
         case .invalid:
             return .message(label: widgetId, value: "file error", isError: true)

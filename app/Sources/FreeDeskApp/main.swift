@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyCollapsedFrame()
         applyNotchEnabled()
         openSettingsFromEnvironment()
+        openGalleryOnNewInstall()
 
         startDictationState()
         followAcknowledgements()
@@ -302,6 +303,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let strip = WidgetStripWindow(host: widgetHost, library: widgetLibrary, entries: entries)
         strip.orderFrontRegardless()
         widgetStrip = strip
+    }
+
+    /// The first start of a new install (this start created config.json)
+    /// opens Settings on the widget gallery with the welcome note. Not in
+    /// demo mode, which writes its own configuration.
+    private func openGalleryOnNewInstall() {
+        MainActor.assumeIsolated {
+            guard appConfig.isNewInstall, !DemoMode.isOn,
+                  ProcessInfo.processInfo.environment["FREEDESK_OPEN_SETTINGS"] == nil else { return }
+            log("new install: opening the widget gallery")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                MainActor.assumeIsolated { self?.settings.showGallery(welcome: true) }
+            }
+        }
     }
 
     /// `FREEDESK_OPEN_WIDGET=<widget id>` opens the panel of that widget's

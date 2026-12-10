@@ -1,0 +1,109 @@
+import FreeDeskCore
+import SwiftUI
+
+/// Settings › Widget gallery: one card per widget (`WidgetCatalog`) with a
+/// sample of its tile, what it does, what it needs, and one button per
+/// workspace that adds the widget to that workspace's Dock or removes it.
+/// A new install opens Settings here once, with the welcome note.
+struct GalleryTab: View {
+    @ObservedObject var model: SettingsModel
+
+    private let columns = [GridItem(.adaptive(minimum: 250), spacing: 12, alignment: .top)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TabTitle(text: "Widget gallery")
+            if model.showWelcome {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Welcome to FreeDesk.")
+                        .font(SettingsStyle.mono(12, .semibold)).foregroundStyle(SettingsStyle.amber)
+                    Text("These are the widgets you can put in your Dock. A card with a blue border is in at least one workspace. "
+                         + "Click a workspace name on a card to add the widget to that workspace's Dock, or to remove it. "
+                         + "This page opens again from the Dock's right-click menu (Add widgets…) and from Settings.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Close this note") { model.showWelcome = false }.buttonStyle(FDButtonStyle())
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(SettingsStyle.amber.opacity(0.07)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(SettingsStyle.amber.opacity(0.7), lineWidth: 1))
+            } else {
+                Note(text: "Click a workspace name on a card to add the widget to that workspace's Dock, or to remove it. "
+                     + "The order in the Dock is changed by dragging there or in Settings › Workspaces.")
+            }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(WidgetCatalog.entries) { entry in
+                    GalleryCard(model: model, entry: entry)
+                }
+            }
+            .padding(.top, 6)
+        }
+    }
+}
+
+private struct GalleryCard: View {
+    @ObservedObject var model: SettingsModel
+    let entry: WidgetCatalogEntry
+
+    private var shownAnywhere: Bool {
+        model.draft.workspaces.contains { $0.widgetIds.contains(entry.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TilePreview(sample: entry.sample)
+                .frame(maxWidth: .infinity, minHeight: 86)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black))
+            Text(entry.name).font(SettingsStyle.mono(13, .semibold))
+            Text(entry.summary).foregroundStyle(SettingsStyle.muted).fixedSize(horizontal: false, vertical: true)
+            Text("Needs: \(entry.needs ?? "nothing")")
+                .font(SettingsStyle.control)
+                .foregroundStyle(entry.needsSetup ? SettingsStyle.warn : Color(hex: 0x73e9ac))
+                .fixedSize(horizontal: false, vertical: true)
+            WrapLayout(spacing: 6) {
+                ForEach(model.draft.workspaces) { ws in
+                    let on = WidgetCatalog.isShown(entry.id, in: ws.id, config: model.draft)
+                    Button(on ? "✓ \(ws.name)" : "+ \(ws.name)") {
+                        model.draft = on
+                            ? WidgetCatalog.removing(entry.id, from: ws.id, in: model.draft)
+                            : WidgetCatalog.adding(entry.id, to: ws.id, in: model.draft)
+                    }
+                    .buttonStyle(FDButtonStyle(selected: on))
+                    .help(on ? "Remove \(entry.name) from the \(ws.name) Dock" : "Add \(entry.name) to the end of the \(ws.name) Dock")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(hex: 0x141416)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(shownAnywhere ? SettingsStyle.ok : SettingsStyle.line2, lineWidth: 1))
+    }
+}
+
+/// A sample of the widget's Dock tile, drawn with invented values.
+private struct TilePreview: View {
+    let sample: WidgetCatalogEntry.Sample
+
+    var body: some View {
+        Group {
+            switch sample {
+            case .text(let label, let value):
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(label).font(SettingsStyle.mono(9.5)).tracking(0.8).foregroundStyle(SettingsStyle.muted)
+                    Text(value).font(SettingsStyle.mono(12.5)).foregroundStyle(SettingsStyle.ink)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 62)
+                .fixedSize()
+            case .icon(let symbol, let label):
+                VStack(spacing: 6) {
+                    Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(SettingsStyle.ink)
+                    Text(label).font(SettingsStyle.mono(9.5)).foregroundStyle(SettingsStyle.muted)
+                }
+                .frame(width: 70, height: 62)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x151517)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x333333), lineWidth: 1))
+        .help("A sample of the tile, with invented values")
+    }
+}

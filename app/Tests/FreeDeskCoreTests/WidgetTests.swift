@@ -513,9 +513,13 @@ struct NotchPagesMigrationTests {
     @Test("A notch page must be meetings or a custom widget shown in the notch")
     func validation() {
         var c = FreeDeskConfig.defaults
+        c.widgets.custom = [CustomWidget(id: "news", file: "news.widget.json", surfaces: [.notch]),
+                            CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch])]
+        for i in c.workspaces.indices { c.workspaces[i].items.removeAll { $0.widgetId == "needs-me" || $0.widgetId == "agents" } }
+        c.actions = []
         c.notch.pages = ["meetings", "stocks"]
         #expect(ConfigValidator.validate(c).map(\.message)
-                == ["unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather, finance)"])
+                == ["unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather)"])
         c.notch.pages = ["news"]
         c.widgets.custom[0].surfaces = [.dock]
         #expect(ConfigValidator.validate(c).map(\.message)

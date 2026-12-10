@@ -39,6 +39,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Opens the widget gallery; `welcome` adds the note for a new install.
+    func showGallery(welcome: Bool) {
+        if window == nil { makeWindow() }
+        if welcome { model?.showWelcome = true }
+        show(tab: .gallery)
+    }
+
     private func bringForward(attempt: Int) {
         guard let window else { return }
         NSApp.activate(ignoringOtherApps: true)

@@ -64,6 +64,7 @@ struct SettingsView: View {
     /// The parts of the file each tab edits, for the problem count.
     private func tabRoots(_ tab: SettingsTab) -> [JSONPath] {
         switch tab {
+        case .gallery: return []
         case .workspaces: return [JSONPath("workspaces")]
         case .dock: return [JSONPath("dock")]
         case .widgets: return [JSONPath("widgets"), JSONPath("actions"), JSONPath("notch")]
@@ -75,6 +76,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var tabBody: some View {
         switch model.tab {
+        case .gallery: GalleryTab(model: model)
         case .workspaces: WorkspacesTab(model: model)
         case .dock: DockTab(model: model)
         case .widgets: WidgetsTab(model: model)

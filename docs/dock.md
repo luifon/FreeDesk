@@ -92,7 +92,8 @@ tile; longer text makes a capsule that grows to the left.
   menu on its macOS Dock item (`AXShowMenu`) and presses "New Window"; for
   an app without that item FreeDesk brings the app forward and sends ⌘N.
   Keep in Dock and Always hide write `config.json`.
-- Right-click on the Dock outside the items: Dock Settings…, Turn off
+- Right-click on the Dock outside the items: Add widgets… (Settings ›
+  Widget gallery), Dock Settings…, Turn off
   FreeDesk….
 - Hover: every item and widget tile shows a border and the pointer cursor
   while the pointer is on it. AppKit sends no enter or exit event while a

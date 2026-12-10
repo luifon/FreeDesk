@@ -49,7 +49,12 @@ final class AppConfig: ObservableObject {
         }
     }
 
+    /// True when `config.json` did not exist at start: this start created it
+    /// with the new-install defaults (Settings then opens on the gallery).
+    private(set) var isNewInstall = false
+
     func start() {
+        isNewInstall = !FileManager.default.fileExists(atPath: configURL.path)
         do { try configStore.start() } catch { freedeskLog("config: \(error)") }
         do { try layoutStore.start() } catch { freedeskLog("layouts: \(error)") }
     }

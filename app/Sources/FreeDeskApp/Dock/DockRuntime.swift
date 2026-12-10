@@ -64,10 +64,14 @@ final class DockRuntime: NSObject {
 
     /// Items for FreeDesk's own menus (the notch and the Dock background).
     func menuItems() -> [NSMenuItem] {
+        let gallery = NSMenuItem(title: "Add widgets…", action: #selector(openGallery), keyEquivalent: "")
+        gallery.target = self
         let settings = NSMenuItem(title: "Dock Settings…", action: #selector(openDockSettings), keyEquivalent: "")
         settings.target = self
-        return [settings, .separator(), TurnOff.menuItem(target: self, action: #selector(turnOff))]
+        return [gallery, settings, .separator(), TurnOff.menuItem(target: self, action: #selector(turnOff))]
     }
+
+    @objc private func openGallery() { openSettings?(.gallery) }
 
     /// Only "Turn off FreeDesk…", for menus that already have a Settings item.
     func turnOffMenuItem() -> NSMenuItem { TurnOff.menuItem(target: self, action: #selector(turnOff)) }

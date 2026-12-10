@@ -39,8 +39,10 @@ extension FreeDeskConfig {
         } else {
             // Without a notch section: the default pages that this file's
             // widgets can show.
+            // (The pages of the defaults before the widget gallery, so a
+            // file without the section shows what it showed before.)
             let available = NotchSettings.availablePages(c.widgets)
-            c.notch.pages = d.notch.pages.filter(available.contains)
+            c.notch.pages = ["meetings", "news", "weather", "finance"].filter(available.contains)
         }
         r.finish()
         c.unknownKeys = UnknownKeys(found: sink.unknown, root: value)

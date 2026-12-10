@@ -68,7 +68,11 @@ final class WidgetPanelBinder {
         let state = library.states[widgetId] ?? .missing
         switch state {
         case .missing:
-            message(title: "No data yet", detail: "\(fileName) has not been written by its producer.", isError: false)
+            if let m = WidgetCatalog.entry(widgetId)?.whenMissing {
+                message(title: m.title, detail: m.detail, isError: false)
+            } else {
+                message(title: "No data yet", detail: "\(fileName) has not been written by its producer.", isError: false)
+            }
         case .invalid(let errors):
             message(title: "\(fileName) cannot be shown", detail: errors.prefix(3).map(\.description).joined(separator: "\n"), isError: true)
         case .valid(let d, _):

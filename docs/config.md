@@ -18,7 +18,7 @@ example with synthetic values.
   `open ~/Development/freedesk/app/FreeDesk.app`).
 - Right-click the notch bar → **Settings…** (or **Open config.json**).
 - For screenshots: start the binary with `FREEDESK_OPEN_SETTINGS=1`, or with a
-  tab name (`workspaces`, `dock`, `widgets`, `quick-actions`, `dictation`,
+  tab name (`widget-gallery`, `workspaces`, `dock`, `widgets`, `quick-actions`, `dictation`,
   `layout`, `permissions`).
 
 The right-hand pane of the window shows the file as FreeDesk read it, with

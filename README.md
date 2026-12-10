@@ -8,9 +8,16 @@ The Dock shows the pinned and running apps of the active workspace with
 badges, a right-click menu and window previews, followed by widget tiles.
 A click on a tile opens its panel. The built-in widgets are calendar, system
 status, city clocks, focus timer, controls and dictation, screenshots, quick
-note, quick actions, workspaces and Spotify. Programs outside FreeDesk add
-more widgets (for example a task list or a list of waiting agents) through
-files in the `freedesk.widget/1` format. A workspace switch (Work,
+note, quick actions, workspaces and Spotify. FreeDesk also keeps a list of things to do ("Needs me",
+`docs/needs-me.md`), and the Agents widget lists the sessions of the Orca
+coding-agent app that wait for you (`producers/agents/README.md`). Programs
+outside FreeDesk add more widgets through files in the `freedesk.widget/1`
+format.
+
+Settings › Widget gallery shows every widget with a sample of its tile, what
+it does and what it needs, and adds it to or removes it from each
+workspace's Dock. The first start of a new install opens it; the Dock's
+right-click menu opens it again (Add widgets…). A workspace switch (Work,
 Personal, …) minimizes the windows of the other workspace and restores the
 windows of the new one on every display.
 Details: `docs/dock.md`, `docs/workspaces.md`, `docs/widgets.md`, `docs/style.md` (colors) and one file

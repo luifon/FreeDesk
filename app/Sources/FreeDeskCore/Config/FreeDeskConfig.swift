@@ -43,25 +43,38 @@ public struct FreeDeskConfig: Equatable, Sendable {
     }
 
     /// The configuration FreeDesk writes when no `config.json` exists. It names
-    /// only apps that every Mac has.
-    public static let defaults = FreeDeskConfig(
-        workspaces: [
-            Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1",
-                      apps: ["com.apple.finder"], widgets: ["calendar", "clocks", "focus", "workspace"]),
-            Workspace(id: "personal", name: "Personal", shortcut: "cmd+opt+2",
-                      apps: ["com.apple.finder"], widgets: ["calendar", "workspace"]),
-        ],
-        widgets: WidgetSettings(custom: [
-            CustomWidget(id: "news", file: "news.widget.json", surfaces: [.notch]),
-            CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
-            CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
-        ]),
-        quickActions: [
-            QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt")),
-            QuickAction(label: "Dictate en", icon: "mic", action: .builtIn("dictate-en")),
-            QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
-        ],
-        notch: NotchSettings(pages: ["meetings", "news", "weather", "finance"])
+    /// only apps that every Mac has, and only widgets that work without
+    /// another program, except Agents, which says how to set it up
+    /// (`WidgetCatalog`). Settings › Widget gallery opens once on such a
+    /// start. The notch shows only the meetings page: the news, weather and
+    /// finance pages need producers that a new install does not have.
+    public static let defaults: FreeDeskConfig = {
+        var c = FreeDeskConfig(
+            workspaces: [
+                Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1", apps: ["com.apple.finder"]),
+                Workspace(id: "personal", name: "Personal", shortcut: "cmd+opt+2", apps: ["com.apple.finder"]),
+            ],
+            widgets: WidgetSettings(clocks: [
+                CityClock(city: "London", short: "LON", timeZone: "Europe/London"),
+                CityClock(city: "New York", short: "NY", timeZone: "America/New_York"),
+            ]),
+            quickActions: [
+                QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
+                QuickAction(label: "Mute microphones", icon: "mic.slash", action: .builtIn("mic-mute")),
+                QuickAction(label: "Next workspace", icon: "rectangle.2.swap", action: .builtIn("switch-workspace")),
+                QuickAction(label: "Dock settings", icon: "dock.rectangle", action: .builtIn("dock-settings")),
+            ],
+            notch: NotchSettings(pages: ["meetings"])
+        )
+        for id in defaultWidgets.work { c = WidgetCatalog.adding(id, to: "work", in: c) }
+        for id in defaultWidgets.personal { c = WidgetCatalog.adding(id, to: "personal", in: c) }
+        return c
+    }()
+
+    /// The Dock widgets of a new install, per workspace, in order.
+    public static let defaultWidgets = (
+        work: ["calendar", "needs-me", "agents", "screenshots", "quick-note", "actions", "clocks", "workspace"],
+        personal: ["calendar", "needs-me", "screenshots", "quick-note", "workspace"]
     )
 }
 

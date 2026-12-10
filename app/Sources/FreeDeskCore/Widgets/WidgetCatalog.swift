@@ -1,0 +1,135 @@
+import Foundation
+
+/// The widgets that Settings › Widget gallery offers: each one's name, what
+/// it does, what it needs, a sample of its tile, and the entries a file-fed
+/// widget needs in `config.json`. Adding a widget to a workspace through the
+/// gallery (`adding`) also adds those entries when they are missing; it never
+/// changes an entry that exists, so a widget set up by hand (for example a
+/// needs-me list fed by its own producer) stays as it is.
+public struct WidgetCatalogEntry: Equatable, Sendable, Identifiable {
+    public enum Sample: Equatable, Sendable {
+        /// A small label above a value, as most tiles.
+        case text(label: String, value: String)
+        /// An SF Symbols icon above a short label (a square tile).
+        case icon(symbol: String, label: String)
+    }
+
+    public var id: String
+    public var name: String
+    public var summary: String
+    /// What the widget needs, in plain words; `nil`: nothing.
+    public var needs: String?
+    /// True when the widget needs a program to be installed first (it
+    /// shows a setup message until then).
+    public var needsSetup: Bool
+    public var sample: Sample
+    /// For a file-fed widget: its `widgets.custom` entry and the actions
+    /// its buttons name.
+    public var customWidget: CustomWidget?
+    public var actions: [ConfiguredAction]
+    /// What the tile and the panel say while the widget file does not
+    /// exist (a producer that is not installed yet).
+    public var whenMissing: (tile: String, title: String, detail: String)? = nil
+
+    public static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+}
+
+public enum WidgetCatalog {
+    public static let agentsSetup = """
+        This widget lists the coding-agent sessions in Orca (orca.dev) that wait for you. It needs Orca and the \
+        agents producer. 1. Install Orca from orca.dev and open it once. 2. In the FreeDesk folder, run \
+        producers/agents/install.sh (it needs Node.js 18 or later). The list appears within 10 seconds. \
+        Details: producers/agents/README.md.
+        """
+
+    public static let entries: [WidgetCatalogEntry] = [
+        WidgetCatalogEntry(id: BuiltInWidget.calendar.rawValue, name: "Calendar",
+                           summary: "The next meeting on the tile; a month and the day's meetings in the panel. Reads every calendar of the Calendar app.",
+                           needs: "Calendars permission (macOS asks at the first use)", needsSetup: false,
+                           sample: .text(label: "TEAM · 13:00 · IN 57M", value: "Weekly planning"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.screenshots.rawValue, name: "Screenshots",
+                           summary: "The last screenshots: drag one into any app, copy it, or open it. Can set the folder where macOS saves screenshots.",
+                           needs: nil, needsSetup: false,
+                           sample: .icon(symbol: "photo.on.rectangle", label: "2 today"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.quickNote.rawValue, name: "Quick note",
+                           summary: "Type a note and add it to a queue; another program can sort the queue later. A note can be removed from the panel.",
+                           needs: nil, needsSetup: false,
+                           sample: .icon(symbol: "note.text", label: "1 queued"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: "needs-me", name: "Needs me",
+                           summary: "Your list of things to do, with a do-on day, a deadline, a tag and a description. Add, edit and mark done in the panel.",
+                           needs: nil, needsSetup: false,
+                           sample: .text(label: "NEEDS ME · 4", value: "Renew passport · tomorrow"),
+                           customWidget: CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock], source: .localList),
+                           actions: []),
+        WidgetCatalogEntry(id: "agents", name: "Agents",
+                           summary: "Coding-agent sessions in Orca that wait for you: finished, unread, or asking for approval. A click opens the session; Clear marks it read.",
+                           needs: "Orca (orca.dev) and the agents producer (producers/agents/install.sh)", needsSetup: true,
+                           sample: .text(label: "AGENTS", value: "2 waiting"),
+                           customWidget: CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
+                           actions: [
+                               ConfiguredAction(id: "agents.clear", command: ["freedesk-agents", "clear", "{itemId}", "{itemVersion}"]),
+                               ConfiguredAction(id: "agents.open", command: ["freedesk-agents", "open", "{itemId}"]),
+                           ],
+                           whenMissing: (tile: "set up", title: "Agents needs Orca and its producer", detail: agentsSetup)),
+        WidgetCatalogEntry(id: BuiltInWidget.actions.rawValue, name: "Quick actions",
+                           summary: "Buttons for things you do often: dictation, the focus timer, Dock settings, a program, a shell command or a Shortcuts shortcut.",
+                           needs: nil, needsSetup: false,
+                           sample: .icon(symbol: "bolt", label: "actions"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.clocks.rawValue, name: "Clocks",
+                           summary: "The time in other cities. The cities are set in Settings › Widgets › Clocks.",
+                           needs: nil, needsSetup: false,
+                           sample: .text(label: "NY 10:02", value: "CA 07:02"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.focus.rawValue, name: "Focus timer",
+                           summary: "A 25 / 5 / 15 minute focus cycle with a notice at the end of each phase.",
+                           needs: "Notifications permission for the notice (macOS asks at the first use)", needsSetup: false,
+                           sample: .text(label: "FOCUS", value: "25:00"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.system.rawValue, name: "System status",
+                           summary: "CPU, memory pressure and free storage, amber and red at the limits in Settings › Widgets.",
+                           needs: nil, needsSetup: false,
+                           sample: .text(label: "CPU", value: "36%"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.controls.rawValue, name: "Controls and dictation",
+                           summary: "Output volume, microphone mute, and dictation in Portuguese and English with a key.",
+                           needs: "Microphone permission; dictation needs a transcription program (Settings › Dictation)", needsSetup: false,
+                           sample: .text(label: "MIC", value: "pt · en"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.workspace.rawValue, name: "Workspaces",
+                           summary: "The active workspace; a click switches to another one.",
+                           needs: nil, needsSetup: false,
+                           sample: .text(label: "SPACE", value: "Work"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.spotify.rawValue, name: "Spotify",
+                           summary: "The track that plays, the player buttons and the lyrics. It can also replace Spotify's app icon.",
+                           needs: "The Spotify app and the Automation permission (macOS asks at the first use)", needsSetup: false,
+                           sample: .text(label: "SPOTIFY", value: "▶ Track · Artist"), customWidget: nil, actions: []),
+    ]
+
+    public static func entry(_ id: String) -> WidgetCatalogEntry? { entries.first { $0.id == id } }
+
+    /// True when workspace `workspaceId` shows widget `id`.
+    public static func isShown(_ id: String, in workspaceId: String, config c: FreeDeskConfig) -> Bool {
+        c.workspaces.first { $0.id == workspaceId }?.widgetIds.contains(id) == true
+    }
+
+    /// The configuration with widget `id` at the end of workspace
+    /// `workspaceId`, and the widget's `widgets.custom` entry and actions
+    /// added when they are missing.
+    public static func adding(_ id: String, to workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+        var c = config
+        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return c }
+        if let e = entry(id) {
+            if let cw = e.customWidget, !c.widgets.custom.contains(where: { $0.id == cw.id }) { c.widgets.custom.append(cw) }
+            for a in e.actions where !c.actions.contains(where: { $0.id == a.id }) { c.actions.append(a) }
+        }
+        if id == BuiltInWidget.quickNote.rawValue { c.widgets.quickNote.enabled = true }
+        if !c.workspaces[w].widgetIds.contains(id) { c.workspaces[w].items.append(.widget(id)) }
+        return c
+    }
+
+    /// The configuration without widget `id` in workspace `workspaceId`.
+    /// The widget's `widgets.custom` entry and actions stay, so adding it
+    /// again shows the same data.
+    public static func removing(_ id: String, from workspaceId: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+        var c = config
+        guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return c }
+        c.workspaces[w].removeWidget(id)
+        return c
+    }
+}

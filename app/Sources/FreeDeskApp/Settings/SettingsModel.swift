@@ -3,6 +3,7 @@ import Combine
 import FreeDeskCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
+    case gallery = "Widget gallery"
     case workspaces = "Workspaces"
     case dock = "Dock"
     case widgets = "Widgets"
@@ -43,6 +44,9 @@ final class SettingsModel: ObservableObject {
     /// the operator chooses which values to keep.
     @Published private(set) var conflict: [JSONPath]?
     @Published var tab: SettingsTab = .workspaces
+    /// Shows the welcome note on the gallery (the first start of a new
+    /// install).
+    @Published var showWelcome = false
     /// Which file the right-hand pane shows.
     @Published var paneFile: PaneFile = .config
     /// The time of the last write from Settings, for the "saved" note.
