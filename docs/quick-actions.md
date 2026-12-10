@@ -52,6 +52,7 @@ come only from `config.json`.
 | `mic-mute` | Mutes every microphone, or unmutes them when they are muted. |
 | `switch-workspace` | Switches to the workspace named in `workspace`, or to the next workspace in the configured order when `workspace` is absent. The button runs until the workspace manager reports the end of the switch: "switched to …" (with the count of windows it could not reach), or a failure: only the Dock changed (no Accessibility), the switch did not start (`windows.json` could not be written), or a later switch replaced it. |
 | `save-layout` | Saves the window layout of the active workspace (`docs/workspaces.md`). |
+| `dock-settings` | Closes the panel and opens Settings on the Dock tab (the same as "Dock Settings…" in the Dock's right-click menu). |
 
 A click on a dictation button closes the panel first, so the app that had
 keyboard focus before the panel opened gets it back and receives the paste.

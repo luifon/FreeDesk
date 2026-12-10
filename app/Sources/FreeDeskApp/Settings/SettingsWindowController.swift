@@ -18,11 +18,45 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     var isOpen: Bool { window?.isVisible == true }
 
+    /// Shows the window in front with keyboard focus.
+    ///
+    /// The Dock and the notch are non-activating panels, so when one of
+    /// their menus calls this, another app is active. `NSApp.activate()`
+    /// (cooperative activation, macOS 14) is only a request that macOS may
+    /// refuse when that app did not yield, and then the window was ordered
+    /// without becoming key, often behind the active app's windows: the
+    /// first "Dock Settings…" seemed to do nothing, and a second one worked.
+    /// FreeDesk therefore activates itself regardless of the other app (as
+    /// the widget panels and alerts already do), after the menu has closed,
+    /// and checks the result once more 0.3 seconds later.
     func show(tab: SettingsTab? = nil) {
         if window == nil { makeWindow() }
         if let tab { model?.tab = tab }
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        // A menu item's action runs while the menu is still closing; the
+        // activation is done on the next turn of the run loop.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.bringForward(attempt: 1) }
+        }
+    }
+
+    private func bringForward(attempt: Int) {
+        guard let window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window, window.isVisible else { return }
+                if NSApp.isActive && window.isKeyWindow { return }
+                if attempt < 2 {
+                    freedeskLog("settings: the window did not get focus (app active: \(NSApp.isActive)); trying again")
+                    self.bringForward(attempt: attempt + 1)
+                } else {
+                    freedeskLog("settings: the window is in front but has no keyboard focus (app active: \(NSApp.isActive))")
+                }
+            }
+        }
     }
 
     func close() {

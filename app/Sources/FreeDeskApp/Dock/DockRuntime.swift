@@ -76,6 +76,15 @@ final class DockRuntime: NSObject {
 
     @objc private func openDockSettings() { openSettings?(.dock) }
 
+    /// Opens Settings on `tab` (the quick action `dock-settings`). False
+    /// when Settings cannot be opened yet (before `start`).
+    @discardableResult
+    func showSettings(_ tab: SettingsTab) -> Bool {
+        guard let openSettings else { return false }
+        openSettings(tab)
+        return true
+    }
+
     // MARK: termination
 
     private func installTerminationHandlers() {

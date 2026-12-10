@@ -164,7 +164,7 @@ Buttons of the quick-actions widget, in order: `label`, `icon` (SF Symbols
 name), and exactly one of:
 
 - `builtIn`: `dictate-pt`, `dictate-en`, `focus-start`, `mic-mute`,
-  `switch-workspace`, `save-layout`
+  `switch-workspace`, `save-layout`, `dock-settings`
 - `command`: program and arguments
 - `shell`: one command line, run with `/bin/sh -c`
 - `shortcut`: the name of a shortcut in the Shortcuts app

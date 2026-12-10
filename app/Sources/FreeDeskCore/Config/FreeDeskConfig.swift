@@ -523,6 +523,8 @@ public enum BuiltInQuickAction: String, CaseIterable, Sendable {
     case switchWorkspace = "switch-workspace"
     /// Saves the window layout of the active workspace (P5).
     case saveLayout = "save-layout"
+    /// Opens Settings on the Dock tab.
+    case dockSettings = "dock-settings"
 }
 
 /// Time limits of quick actions that run a program.

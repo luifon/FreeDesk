@@ -150,6 +150,13 @@ final class QuickActionsWidget: BuiltInWidgetProvider, HostAwareWidget {
         return raw == BuiltInQuickAction.dictatePt.rawValue || raw == BuiltInQuickAction.dictateEn.rawValue
     }
 
+    /// True for the actions that give another window keyboard focus
+    /// (dictation, `dock-settings`): the panel closes first.
+    func closesPanelFirst(_ index: Int) -> Bool {
+        guard !mock, board.actions.indices.contains(index), case .builtIn(let raw) = board.actions[index].action else { return false }
+        return isDictation(index) || raw == BuiltInQuickAction.dockSettings.rawValue
+    }
+
     // MARK: Running a button
 
     func run(_ index: Int) {
@@ -248,6 +255,9 @@ final class QuickActionsWidget: BuiltInWidgetProvider, HostAwareWidget {
                 let ok = message.hasPrefix("Saved")
                 self?.finish(run, action, ok ? .done(message) : .failed(message))
             }
+        case .dockSettings:
+            finish(run, action, DockRuntime.shared.showSettings(.dock)
+                   ? .done("Settings opened") : .failed("Settings cannot be opened yet"))
         }
     }
 
@@ -591,7 +601,7 @@ final class QuickActionsPanelView: NSView, WidgetPanelContent {
             // The open panel has keyboard focus. A dictation pastes into the
             // focused field, so the panel closes first and the earlier app
             // gets focus back, as with the controls widget's pt / en buttons.
-            if widget.isDictation(i) {
+            if widget.closesPanelFirst(i) {
                 closePanel?()
                 DispatchQueue.main.async { [widget] in MainActor.assumeIsolated { widget.run(i) } }
                 return

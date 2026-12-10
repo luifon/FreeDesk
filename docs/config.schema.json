@@ -298,7 +298,7 @@
       "properties": {
         "label": { "type": "string", "minLength": 1 },
         "icon": { "type": "string", "minLength": 1, "description": "SF Symbols name." },
-        "builtIn": { "enum": ["dictate-pt", "dictate-en", "focus-start", "mic-mute", "switch-workspace", "save-layout"] },
+        "builtIn": { "enum": ["dictate-pt", "dictate-en", "focus-start", "mic-mute", "switch-workspace", "save-layout", "dock-settings"] },
         "command": { "$ref": "#/$defs/command" },
         "shell": { "type": "string", "minLength": 1, "description": "One command line, run with /bin/sh -c." },
         "shortcut": { "type": "string", "minLength": 1, "description": "Name of a shortcut in the Shortcuts app." },

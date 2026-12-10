@@ -8,7 +8,7 @@ struct QuickActionsTab: View {
         VStack(alignment: .leading, spacing: 8) {
             TabTitle(text: "Quick actions")
             Note(text: "Buttons in the quick-actions widget, in this order. Each runs a built-in action, a program with arguments, a shell command line (run with /bin/sh -c), or a shortcut from the Shortcuts app. Programs, command lines and shortcuts stop at their time limit; their output goes to FreeDesk's log and the first line shows in the panel.")
-            Note(text: "Built-in actions: dictate-pt and dictate-en start or stop a recording, as the dictation keys do; focus-start starts the focus timer; mic-mute mutes or unmutes every microphone; switch-workspace goes to a chosen workspace or to the next one; save-layout saves the active workspace's window layout.")
+            Note(text: "Built-in actions: dictate-pt and dictate-en start or stop a recording, as the dictation keys do; focus-start starts the focus timer; mic-mute mutes or unmutes every microphone; switch-workspace goes to a chosen workspace or to the next one; save-layout saves the active workspace's window layout; dock-settings opens Settings on the Dock tab.")
             ForEach(model.draft.quickActions.indices, id: \.self) { i in
                 QuickActionRow(model: model, index: i)
             }
