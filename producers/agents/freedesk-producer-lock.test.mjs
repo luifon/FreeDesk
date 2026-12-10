@@ -1,4 +1,4 @@
-// Tests for freedesk-producer-lock.mjs. Run: node --test producers/agents/
+// Tests for freedesk-producer-lock.mjs. Run: node --test producers/agents/*.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

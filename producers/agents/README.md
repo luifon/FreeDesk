@@ -86,7 +86,7 @@ How a clear and the ordering of polls work is described at the top of
 ## Tests
 
 ```sh
-node --test producers/agents/
+node --test producers/agents/*.test.mjs
 ```
 
 The tests use synthetic Orca readings and a fake `orca` program in a

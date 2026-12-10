@@ -1,4 +1,4 @@
-// Tests for freedesk-agents-emit.mjs. Run: node --test producers/agents/
+// Tests for freedesk-agents-emit.mjs. Run: node --test producers/agents/*.test.mjs
 // Synthetic Orca readings only. The integration tests run poll/clear against a
 // fake `orca` program in a temporary folder (ORCA_BIN).
 import test from "node:test";
