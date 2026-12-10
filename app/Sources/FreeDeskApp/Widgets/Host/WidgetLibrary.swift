@@ -293,7 +293,7 @@ final class WidgetLibrary {
     func perform(_ action: WidgetItemAction, item: ListPanel.Item, widget id: String, fields: [String: String] = [:]) {
         let dismissEnabled = widget(id)?.dismissUntilChanged == true
         let resolved = WidgetActionResolver.resolve(action, itemId: item.id, itemVersion: item.version, configured: actions,
-                                                    fields: fields)
+                                                    fields: fields, localList: widget(id)?.source == .localList)
         let dismisses = dismissEnabled && (action.dismiss || resolved == .dismissOnly)
         if dismisses {
             dismissals.dismiss(widget: id, item: item.id, at: Date())
@@ -323,8 +323,15 @@ final class WidgetLibrary {
             failed("\(action.label): the command of \"\(action.id)\" in config.json uses {field:\(key)}, which this button's editor does not have")
         case .command(let argv):
             run(argv, label: action.label, widget: id, item: item.id, onFailure: failed)
+        case .localList(let a):
+            guard let handler = localListHandler else { return failed("\(action.label): the list is not available") }
+            if let message = handler(a, item, id, fields) { failed("\(action.label) failed: \(message)") }
         }
     }
+
+    /// Answers the buttons of local lists (`LocalListCenter`). Returns a
+    /// failure message, or nil.
+    var localListHandler: ((LocalListAction, ListPanel.Item, String, [String: String]) -> String?)?
 
     /// Mock and demo mode: no command runs and no outbox is written. The
     /// item shows the button as running for a moment, then the synthetic

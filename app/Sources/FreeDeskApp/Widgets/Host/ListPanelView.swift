@@ -26,6 +26,8 @@ final class ListPanelView: NSView, WidgetPanelContent {
     var onEditSave: ((ListPanel.Item, WidgetItemAction, [String: String]) -> Void)?
     /// A filter tag was clicked.
     var onFilter: ((String) -> Void)?
+    /// A panel button (version 1.4 `actions`) was clicked.
+    var onPanelAction: ((WidgetItemAction) -> Void)?
     /// True while a scroll gesture runs.
     var onScrollActivity: ((Bool) -> Void)?
     /// A card was expanded or collapsed: the content height changed.
@@ -51,6 +53,7 @@ final class ListPanelView: NSView, WidgetPanelContent {
         addSubview(scrollView)
         addSubview(filterBar)
         filterBar.onClick = { [weak self] in self?.onFilter?($0) }
+        filterBar.onButton = { [weak self] in self?.onPanelAction?($0) }
         document.onOpen = { [weak self] in self?.onOpen?($0, $1) }
         document.onAction = { [weak self] item, action in
             guard let self else { return }
@@ -99,6 +102,7 @@ final class ListPanelView: NSView, WidgetPanelContent {
         document.dismissEnabled = dismissEnabled
         document.status = status
         filterBar.tags = panel.tagFilter ? panel.tags : []
+        filterBar.buttons = panel.actions
         filterBar.colors = tagColors
         filterBar.selected = active
         document.reconcileEditor()
@@ -751,6 +755,12 @@ private final class TagFilterBar: NSView {
     var colors: [String: NSColor] = [:] { didSet { needsDisplay = true } }
     var selected: String? { didSet { if selected != oldValue { needsDisplay = true } } }
     var onClick: ((String) -> Void)?
+    /// The panel's own buttons (version 1.4 `actions`), before the tags.
+    var buttons: [WidgetItemAction] = [] { didSet { if buttons != oldValue { needsDisplay = true } } }
+    var onButton: ((WidgetItemAction) -> Void)?
+    static let buttonFont = Theme.mono(11)
+    private var buttonHits: [(rect: NSRect, action: WidgetItemAction)] = []
+    private var hoverButton: String?
 
     override var isFlipped: Bool { true }
 
@@ -768,9 +778,22 @@ private final class TagFilterBar: NSView {
     private static func chipWidth(_ tag: String) -> CGFloat { ceil(PanelDrawing.width(tag, font)) + 18 }
 
     /// The chip rectangles at `width`, wrapped onto more rows when needed.
+    private static func buttonWidth(_ label: String) -> CGFloat { ceil(PanelDrawing.width(label, buttonFont)) + 20 }
+
+    /// The panel buttons, on the first row from the left.
+    private func layoutButtons(width: CGFloat) -> [(rect: NSRect, action: WidgetItemAction)] {
+        var x: CGFloat = 0
+        return buttons.map { a in
+            let w = min(Self.buttonWidth(a.label), width)
+            defer { x += w + Self.gap }
+            return (NSRect(x: x, y: 0, width: w, height: Self.chipH), a)
+        }
+    }
+
     private func layoutChips(width: CGFloat) -> [(rect: NSRect, tag: String)] {
         var out: [(NSRect, String)] = []
-        var x: CGFloat = 0, y: CGFloat = 0
+        var x: CGFloat = layoutButtons(width: width).last.map { $0.rect.maxX + Self.gap * 2 } ?? 0
+        var y: CGFloat = 0
         for tag in tags {
             let w = min(Self.chipWidth(tag), width)
             if x > 0 && x + w > width { x = 0; y += Self.chipH + Self.rowGap }
@@ -781,11 +804,24 @@ private final class TagFilterBar: NSView {
     }
 
     func height(width: CGFloat) -> CGFloat {
-        guard let last = layoutChips(width: width).last else { return 0 }
-        return last.rect.maxY + Self.bottom
+        let bottom = max(layoutChips(width: width).last?.rect.maxY ?? 0, layoutButtons(width: width).last?.rect.maxY ?? 0)
+        return bottom > 0 ? bottom + Self.bottom : 0
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        buttonHits = layoutButtons(width: bounds.width)
+        for (r, a) in buttonHits {
+            let hovering = hoverButton == a.id
+            let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            (hovering ? Theme.amber.withAlphaComponent(0.12) : NSColor(hex: 0x1b1b1b)).setFill()
+            path.fill()
+            path.lineWidth = 1
+            (hovering ? Theme.amber : Theme.amber.withAlphaComponent(0.5)).setStroke()
+            path.stroke()
+            let s = NSAttributedString(string: a.label, attributes: [.font: Self.buttonFont, .foregroundColor: Theme.amber])
+            let size = s.size()
+            s.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+        }
         hits = layoutChips(width: bounds.width)
         for (r, tag) in hits {
             let color = colors[tag] ?? Theme.muted
@@ -811,19 +847,25 @@ private final class TagFilterBar: NSView {
 
     private func tag(at p: NSPoint) -> String? { hits.first { $0.rect.contains(p) }?.tag }
 
+    private func button(at p: NSPoint) -> WidgetItemAction? { buttonHits.first { $0.rect.contains(p) }?.action }
+
     override func mouseMoved(with e: NSEvent) {
-        let t = tag(at: convert(e.locationInWindow, from: nil))
-        if t != hover { hover = t; needsDisplay = true }
+        let p = convert(e.locationInWindow, from: nil)
+        let b = button(at: p)?.id
+        let t = b == nil ? tag(at: p) : nil
+        if t != hover || b != hoverButton { hover = t; hoverButton = b; needsDisplay = true }
         toolTip = t.map { selected == $0 ? "Show every item" : "Show only \($0)" }
-        (t == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+        (t == nil && b == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
     }
 
     override func mouseExited(with e: NSEvent) {
-        hover = nil; toolTip = nil; needsDisplay = true
+        hover = nil; hoverButton = nil; toolTip = nil; needsDisplay = true
         NSCursor.arrow.set()
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let t = tag(at: convert(event.locationInWindow, from: nil)) { onClick?(t) }
+        let p = convert(event.locationInWindow, from: nil)
+        if let b = button(at: p) { onButton?(b); return }
+        if let t = tag(at: p) { onClick?(t) }
     }
 }

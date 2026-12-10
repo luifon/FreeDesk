@@ -136,17 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showWidgetStripFromEnvironment()
             }
             updateCalendarUse()
-            if let id = ProcessInfo.processInfo.environment["FREEDESK_MOCK_OPEN_WIDGET"], !id.isEmpty {
-                // Opens one Dock widget's panel, as a click on its tile,
-                // once the Dock has laid out its tiles.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                    MainActor.assumeIsolated {
-                        if self?.widgetHost.openPanel(widgetId: id) != true {
-                            self?.log("FREEDESK_MOCK_OPEN_WIDGET: no tile of \(id) in the Dock")
-                        }
-                    }
-                }
-            }
+            openWidgetFromEnvironment()
             if ProcessInfo.processInfo.environment["FREEDESK_MOCK_EXPAND"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self else { return }
@@ -168,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             showWidgetStripFromEnvironment()
         }
+        openWidgetFromEnvironment()
         rebuildPages()
 
         log("FreeDesk up")
@@ -242,7 +233,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.appConfig.save(change(base), base: base)
             }
         }
+        widgetLibrary.localListHandler = { [weak self] action, item, id, fields in
+            self?.localLists.handle(action, item: item, widget: id, fields: fields) ?? "the list is not available"
+        }
         if !RunMode.usesSyntheticData {
+            // The local lists write their widget files before the library
+            // reads them.
+            localLists.configure(widgets: appConfig.active.widgets.custom)
             widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
         }
         let mock = RunMode.usesSyntheticData
@@ -267,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] custom, actions in
                 MainActor.assumeIsolated {
                     guard let self, !self.mockMode, self.carousel != nil else { return }
+                    self.localLists.configure(widgets: custom)
                     self.widgetLibrary.configure(widgets: custom, actions: actions)
                     self.rebuildPages()
                     NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil)
@@ -276,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var widgetConfigSubscriptions = Set<AnyCancellable>()
+    /// The lists FreeDesk keeps itself (`source: "local-list"`).
+    @MainActor private lazy var localLists = LocalListCenter()
 
     /// A widget's file, records or item status changed: update its notch page.
     @MainActor private func widgetChanged(_ id: String) {
@@ -302,6 +302,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let strip = WidgetStripWindow(host: widgetHost, library: widgetLibrary, entries: entries)
         strip.orderFrontRegardless()
         widgetStrip = strip
+    }
+
+    /// `FREEDESK_OPEN_WIDGET=<widget id>` opens the panel of that widget's
+    /// first Dock tile 1.5 seconds after the start (once the Dock has laid
+    /// out its tiles), as a click does; for screenshots.
+    private func openWidgetFromEnvironment() {
+        guard let id = ProcessInfo.processInfo.environment["FREEDESK_OPEN_WIDGET"], !id.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.widgetHost.openPanel(widgetId: id) != true {
+                    self?.log("FREEDESK_OPEN_WIDGET: no tile of \(id) in the Dock")
+                }
+            }
+        }
     }
 
     /// `FREEDESK_OPEN_SETTINGS=1` (or a tab name such as `dock`) opens Settings

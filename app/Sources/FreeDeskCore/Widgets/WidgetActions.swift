@@ -17,17 +17,26 @@ public enum ResolvedWidgetAction: Equatable, Sendable {
     /// editor does not have (or the button has no editor). Nothing runs: an
     /// empty value would clear that field.
     case missingField(key: String)
+    /// A button of a local list (`source: "local-list"`) that FreeDesk
+    /// answers itself (`LocalListAction`).
+    case localList(LocalListAction)
 }
 
 public enum WidgetActionResolver {
     /// Looks `action` up. A widget file can only name an id; the command
     /// always comes from `config.json`. `fields` are the values of the
     /// button's editor (`ItemEditSession.arguments`).
+    /// `localList`: the widget's `source` is `local-list`; only then do the
+    /// `freedesk.list.*` ids name FreeDesk's own list actions.
     public static func resolve(_ action: WidgetItemAction, itemId: String, itemVersion: String?,
-                               configured: [ConfiguredAction], fields: [String: String] = [:]) -> ResolvedWidgetAction {
+                               configured: [ConfiguredAction], fields: [String: String] = [:],
+                               localList: Bool = false) -> ResolvedWidgetAction {
         switch action.id {
         case WidgetItemAction.outboxId: return .outbox
         case WidgetItemAction.dismissId: return .dismissOnly
+        case let id where localList && id.hasPrefix(LocalListAction.prefix):
+            guard let a = LocalListAction(rawValue: id) else { return .notConfigured(id: id) }
+            return .localList(a)
         default:
             guard let c = configured.first(where: { $0.id == action.id }), !c.command.isEmpty else {
                 return .notConfigured(id: action.id)

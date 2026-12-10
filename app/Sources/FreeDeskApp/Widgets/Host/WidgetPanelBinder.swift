@@ -121,6 +121,10 @@ final class WidgetPanelBinder {
                 guard let self else { return }
                 self.library.perform(action, item: item, widget: self.widgetId, fields: fields)
             }
+            v.onPanelAction = { [weak self] action in
+                guard let self else { return }
+                self.library.perform(action, item: ListPanel.panelItem, widget: self.widgetId)
+            }
             v.onScrollActivity = { [weak self] in self?.onScrollActivity?($0) }
             v.onContentHeightChanged = { [weak self] in self?.onContentHeightChanged?() }
             v.onFilter = { [weak self] tag in
@@ -130,9 +134,11 @@ final class WidgetPanelBinder {
         }
         let w = library.widget(widgetId)
         // Mock and demo mode answer every button (`WidgetLibrary.perform`).
-        let configured = library.answersEveryAction
-            ? Set(p.allItems.flatMap { $0.actions.map(\.id) })
+        var configured = library.answersEveryAction
+            ? Set(p.allItems.flatMap { $0.actions.map(\.id) } + p.actions.map(\.id))
             : Set(library.actions.map(\.id))
+        // A local list's own buttons are answered by FreeDesk.
+        if w?.source == .localList { configured.formUnion(LocalListAction.allCases.map(\.rawValue)) }
         v.show(library.visibleList(widgetId, p), configured: configured,
                dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:],
                tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId])

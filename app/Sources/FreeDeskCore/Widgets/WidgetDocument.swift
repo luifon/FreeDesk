@@ -277,8 +277,14 @@ public struct ListPanel: Equatable, Sendable {
         }
     }
 
+    /// Buttons above the list that belong to no item (version 1.4), for
+    /// example "+ Add". They run with an empty `{itemId}`.
+    public var actions: [WidgetItemAction]
+    public static let maxPanelActions = 3
+
     public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil,
-                tagFilter: Bool = false, style: Style = .rows, bodyEmpty: String? = nil) {
+                tagFilter: Bool = false, style: Style = .rows, bodyEmpty: String? = nil,
+                actions: [WidgetItemAction] = []) {
         self.header = header
         self.empty = empty
         self.groups = groups
@@ -286,7 +292,11 @@ public struct ListPanel: Equatable, Sendable {
         self.tagFilter = tagFilter
         self.style = style
         self.bodyEmpty = bodyEmpty
+        self.actions = actions
     }
+
+    /// The item a panel button runs for: no id, no version.
+    public static let panelItem = Item(id: "", title: "")
 
     public var allItems: [Item] { groups.flatMap(\.items) }
 

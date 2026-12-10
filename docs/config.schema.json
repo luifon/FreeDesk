@@ -282,6 +282,7 @@
                 "items": { "enum": ["dock", "notch"] }
               },
               "dismissUntilChanged": { "type": "boolean" },
+              "source": { "enum": ["file", "local-list"], "description": "Who writes the widget file: file (a producer; the default) or local-list (FreeDesk keeps the list in <id>.list.json). See docs/needs-me.md." },
               "tagColors": {
                 "type": "object",
                 "description": "Row tag (a list item's tag) to its color.",

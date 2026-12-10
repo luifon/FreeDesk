@@ -251,6 +251,7 @@ private final class WidgetReading {
         let tagFilter = o.bool("tagFilter") ?? false
         let style = listStyle(o)
         let bodyEmpty = o.string("bodyEmpty")
+        let panelActions = actionList(o, limit: ListPanel.maxPanelActions)
         var groups: [ListPanel.Group] = []
         var itemCount = 0, dropped = 0
         var seenIds = Set<String>()
@@ -281,7 +282,7 @@ private final class WidgetReading {
         }
         guard o.has("groups") else { return nil }
         return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter,
-                         style: style, bodyEmpty: bodyEmpty)
+                         style: style, bodyEmpty: bodyEmpty, actions: panelActions)
     }
 
     /// A list's `style`: `rows` (the default) or `cards`. Another value is
@@ -362,13 +363,13 @@ private final class WidgetReading {
         return u
     }
 
-    func actionList(_ o: Obj) -> [WidgetItemAction] {
+    func actionList(_ o: Obj, limit: Int = WidgetItemAction.maxPerItem) -> [WidgetItemAction] {
         guard let list = o.list("actions") else { return [] }
-        if list.count > WidgetItemAction.maxPerItem {
-            warn(o.path.appending("actions"), "has \(list.count) actions; FreeDesk shows the first \(WidgetItemAction.maxPerItem)")
+        if list.count > limit {
+            warn(o.path.appending("actions"), "has \(list.count) actions; FreeDesk shows the first \(limit)")
         }
         var out: [WidgetItemAction] = []
-        for (p, v) in list.prefix(WidgetItemAction.maxPerItem) {
+        for (p, v) in list.prefix(limit) {
             guard let a = obj(v, p, required: false) else { continue }
             defer { a.finish() }
             guard let id = a.optionalRequired("id"), let label = a.optionalRequired("label") else {

@@ -52,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.3`. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.4`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -76,7 +76,12 @@ normal text color.
 
 **`list`**: `header` (text at the right of the panel header), `empty` (text
 when nothing is listed), `note` (text below the list), `tagFilter`, `style`,
-`bodyEmpty`, and `groups`: each `{ "title", "items": [...] }`. FreeDesk shows the groups and
+`bodyEmpty`, `actions`, and `groups`: each `{ "title", "items": [...] }`.
+
+`actions` (version 1.4): up to 3 buttons above the list that belong to no
+item, for example `{ "id": "freedesk.list.add", "label": "+ Add" }`. They
+are drawn in amber before the filter tags and run like an item's button,
+with an empty `{itemId}` and `{itemVersion}`. FreeDesk shows the groups and
 items in the file's order, so the producer decides the grouping and the
 order.
 
@@ -277,6 +282,12 @@ producer writes a document with a later `asOf`.
 FreeDesk removes records older than 14 days by rewriting the file. A
 producer must therefore remember the `recordId`s (or the last `at`) it has
 handled, not a byte position.
+
+## Lists that FreeDesk keeps itself
+
+A `widgets.custom` entry with `"source": "local-list"` has no producer:
+FreeDesk keeps the list in `<id>.list.json`, writes the widget file and
+answers the buttons `freedesk.list.*` itself. See `docs/needs-me.md`.
 
 ## Example producer
 

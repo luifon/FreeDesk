@@ -284,7 +284,7 @@ final class WidgetHost {
     }
 
     /// Opens the panel of the first tile of `widgetId`, as a click does
-    /// (`FREEDESK_MOCK_OPEN_WIDGET`, for screenshots). False when no tile
+    /// (`FREEDESK_OPEN_WIDGET`, for screenshots). False when no tile
     /// of that widget is on screen.
     @discardableResult
     func openPanel(widgetId: String) -> Bool {

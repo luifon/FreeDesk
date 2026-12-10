@@ -395,6 +395,6 @@ are never in this repo. Both commands log to
   `~/Library/Application Support/FreeDesk/`. A missing `config.json` is
   created with the new-install defaults, so with `FREEDESK_MOCK=1` this
   shows a new install without touching the user's files.
-- `FREEDESK_MOCK_OPEN_WIDGET=<widget id>` (mock mode): opens the panel of
-  that widget's first Dock tile 1.5 seconds after the start, as a click
-  does, for screenshots.
+- `FREEDESK_OPEN_WIDGET=<widget id>`: opens the panel of that widget's
+  first Dock tile 1.5 seconds after the start, as a click does, for
+  screenshots.

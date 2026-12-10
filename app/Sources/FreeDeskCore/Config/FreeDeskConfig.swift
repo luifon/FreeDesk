@@ -384,14 +384,27 @@ public struct CustomWidget: Equatable, Sendable, Identifiable {
     /// `tagColors` in `config.json`. A tag without a color is drawn in the
     /// muted text color.
     public var tagColors: [TagColor]
+    /// Who writes the widget file (`docs/needs-me.md`).
+    public var source: Source
+
+    public enum Source: String, CaseIterable, Sendable {
+        /// A program outside FreeDesk (a producer) writes the file; FreeDesk
+        /// only reads it. The default.
+        case file
+        /// FreeDesk keeps the list itself in `<id>.list.json` in the support
+        /// folder, writes the widget file from it, and answers the list's
+        /// buttons (add, edit, done) itself.
+        case localList = "local-list"
+    }
 
     public init(id: String, file: String, surfaces: [Surface] = [.dock], dismissUntilChanged: Bool = false,
-                tagColors: [TagColor] = []) {
+                tagColors: [TagColor] = [], source: Source = .file) {
         self.id = id
         self.file = file
         self.surfaces = surfaces
         self.dismissUntilChanged = dismissUntilChanged
         self.tagColors = tagColors
+        self.source = source
     }
 
     /// The configured color of `tag`, or `nil` when it has none or the

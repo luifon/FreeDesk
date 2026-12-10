@@ -311,6 +311,14 @@ extension WidgetSettings {
                     return nil
                 }
                 widget.dismissUntilChanged = c.bool("dismissUntilChanged", default: false)
+                if c.has("source") {
+                    let name = c.string("source")
+                    if let s = CustomWidget.Source(rawValue: name) {
+                        widget.source = s
+                    } else {
+                        r.sink.add(p.appending("source"), "unknown source \"\(name)\"; expected \"file\" or \"local-list\"")
+                    }
+                }
                 if let raw = c.raw("tagColors") {
                     let tp = p.appending("tagColors")
                     if case .object(let o) = raw {
@@ -365,6 +373,7 @@ extension WidgetSettings {
                 var o = JSONObject([("id", .string(c.id)), ("file", .string(c.file)),
                                     ("surfaces", .strings(c.surfaces.map(\.rawValue)))])
                 if c.dismissUntilChanged { o["dismissUntilChanged"] = .bool(true) }
+                if c.source != .file { o["source"] = .string(c.source.rawValue) }
                 if !c.tagColors.isEmpty {
                     o["tagColors"] = .object(JSONObject(c.tagColors.map { ($0.tag, .string($0.color)) }))
                 }
