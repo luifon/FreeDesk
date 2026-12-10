@@ -36,6 +36,17 @@ private func drop(_ source: DockArrange.Source, _ destination: DockArrange.Desti
                          workspaceId: "work", in: c)?.workspaces[0].items
 }
 
+/// Short names of a row's items: the app's bundle id without "com.example.", or the widget id.
+private func names(_ items: [DockRowItem]) -> [String] {
+    items.map { item in
+        switch item {
+        case .app(let e): (e.bundleId ?? e.id).replacingOccurrences(of: "com.example.", with: "")
+        case .widget(let id): id
+        default: "?"
+        }
+    }
+}
+
 private func group(_ id: String, _ name: String, _ apps: [String]) -> DockItem {
     .group(AppGroup(id: id, name: name, apps: apps.map { AppRef(value: $0) }))
 }
@@ -141,8 +152,30 @@ struct DockArrangeTests {
         // Row: a, b, r, s, calendar.
         let first = try #require(drop(.row(3), .position(0), c, running: ["com.example.r", "com.example.s"]))
         #expect(first == [a("com.example.s"), a("com.example.a"), a("com.example.b"), w("calendar")])
+        // Row after the drop: a, b, s, calendar, r. s stays before calendar
+        // only when it is kept too.
         let last = try #require(drop(.row(2), .position(4), c, running: ["com.example.r", "com.example.s"]))
-        #expect(last == [a("com.example.a"), a("com.example.b"), w("calendar"), a("com.example.r")])
+        #expect(last == [a("com.example.a"), a("com.example.b"), a("com.example.s"), w("calendar"), a("com.example.r")])
+    }
+
+    @Test("A widget dropped between running apps that are not kept stays there")
+    func widgetBetweenRunning() throws {
+        let ids = ["com.example.term", "com.example.slack", "com.example.orca"]
+        let c = config([a("com.example.chrome"), w("calendar")])
+        // Row: chrome, term, slack, orca, calendar. Calendar goes between term and slack.
+        let items = try #require(drop(.row(4), .position(2), c, running: ids))
+        #expect(items == [a("com.example.chrome"), a("com.example.term"), w("calendar"), a("com.example.slack")])
+        // The Dock shows the order of the drop; orca, still not kept, follows slack.
+        #expect(names(row(config(items), running: ids)) == ["chrome", "term", "calendar", "slack", "orca"])
+    }
+
+    @Test("A drop that keeps the running apps in their place keeps none of them")
+    func widgetAfterRunning() throws {
+        let ids = ["com.example.term", "com.example.slack"]
+        let c = config([w("calendar"), a("com.example.chrome")])
+        // Row: calendar, chrome, term, slack. Calendar goes to the end.
+        let items = try #require(drop(.row(0), .position(3), c, running: ids))
+        #expect(items == [a("com.example.chrome"), w("calendar")])
     }
 
     @Test("Items the Dock does not show keep their place after the item before them")

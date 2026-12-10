@@ -163,6 +163,12 @@ public enum DockArrange {
         let workspace = config.workspaces[w]
         let shownBefore = configItems(row: row, workspace: workspace)
         var slots: [DockItem?] = shownBefore
+        // For each slot of a running app that the workspace does not keep,
+        // the item that keeps it; moved along with `slots`.
+        var unkept: [DockItem?] = zip(row, shownBefore).map { item, shown in
+            guard shown == nil, case .app(let e) = item else { return nil }
+            return DockConfigEdits.appRef(for: e).map(DockItem.app)
+        }
         let moved: DockItem
         switch source {
         case .row(let i):
@@ -182,9 +188,12 @@ public enum DockArrange {
             if case .row(let i) = source {
                 guard p != i, row.indices.contains(p) else { return nil }
                 let item = slots.remove(at: i)
+                unkept.remove(at: i)
                 slots.insert(item == nil ? moved : item, at: min(max(0, p), slots.count))
+                unkept.insert(nil, at: min(max(0, p), unkept.count))
             } else {
                 slots.insert(moved, at: min(max(0, p), slots.count))
+                unkept.insert(nil, at: min(max(0, p), unkept.count))
             }
         case .onto(let t):
             guard row.indices.contains(t), case .app(let movedRef) = moved else { return nil }
@@ -201,7 +210,7 @@ public enum DockArrange {
             default:
                 return nil
             }
-            if case .row(let i) = source { slots.remove(at: i) }
+            if case .row(let i) = source { slots.remove(at: i); unkept.remove(at: i) }
         case .group(let groupId, let at):
             guard case .app(let movedRef) = moved,
                   let g = slots.firstIndex(where: { $0?.group?.id == groupId }), case .group(var group)? = slots[g],
@@ -224,9 +233,10 @@ public enum DockArrange {
                 }
             }
             slots[g] = .group(group)
-            if case .row(let i) = source { slots.remove(at: i) }
+            if case .row(let i) = source { slots.remove(at: i); unkept.remove(at: i) }
         }
 
+        keepRunningInPlace(&slots, unkept: unkept)
         let shownAfter = slots.compactMap { $0 }.map(DockGroups.normalized)
         let merged = merge(old: workspace.items, shownBefore: shownBefore.compactMap { $0 }, shownAfter: shownAfter,
                            same: { $0.same($1) })
@@ -234,6 +244,22 @@ public enum DockArrange {
         var c = config
         c.workspaces[w].items = merged
         return c
+    }
+
+    /// Running apps that the workspace does not keep are shown after its
+    /// last app or group (`DockModel.build`). When `slots` puts them
+    /// elsewhere (an item was dropped among them), the Dock would show
+    /// them at another place after the save. Such apps are kept at their
+    /// place, the leftmost first, until the remaining ones follow the
+    /// last app or group directly.
+    static func keepRunningInPlace(_ slots: inout [DockItem?], unkept: [DockItem?]) {
+        while true {
+            let lastKept = slots.lastIndex { $0?.appRef != nil || $0?.group != nil }
+            let start = lastKept.map { $0 + 1 } ?? 0
+            let open = slots.indices.filter { slots[$0] == nil && unkept[$0] != nil }
+            if open == Array(start..<(start + open.count)) { return }
+            slots[open[0]] = unkept[open[0]]
+        }
     }
 
     /// The configuration item that each row item shows; `nil` for a

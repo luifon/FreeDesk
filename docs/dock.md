@@ -209,7 +209,10 @@ once):
 
 - A moved item takes its new place in `items`. A running app that the
   workspace does not keep is kept from then on, at the place where it is
-  dropped. An item that the Dock does not show (a hidden app, a turned-off
+  dropped. Running apps that are not kept always follow the last app or
+  group, so an item dropped among them would not stay there: the Dock
+  keeps those of them that the drop leaves out of that place, leftmost
+  first, at the place where they are shown. An item that the Dock does not show (a hidden app, a turned-off
   widget, an instance without a rule) keeps its place after the item before
   it. A process without a bundle id does not move.
 - A dragged app whose center is over the middle half of another app or of a
