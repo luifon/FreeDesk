@@ -8,7 +8,7 @@ struct QuickActionsTab: View {
         VStack(alignment: .leading, spacing: 8) {
             TabTitle(text: "Quick actions")
             Note(text: "Buttons in the quick-actions widget, in this order. Each runs a built-in action, a program with arguments, a shell command line (run with /bin/sh -c), or a shortcut from the Shortcuts app. Programs, command lines and shortcuts stop at their time limit; their output goes to FreeDesk's log and the first line shows in the panel.")
-            Note(text: "Built-in actions: dictate-pt and dictate-en start or stop a recording, as the dictation keys do; focus-start starts the focus timer; mic-mute mutes or unmutes every microphone; switch-workspace goes to a chosen workspace or to the next one; save-layout saves the active workspace's window layout; dock-settings opens Settings on the Dock tab.")
+            Note(text: "A built-in action shows what it does below its picker. In config.json it is written with its id, for example \"builtIn\": \"dock-settings\".")
             ForEach(model.draft.quickActions.indices, id: \.self) { i in
                 QuickActionRow(model: model, index: i)
             }
@@ -62,12 +62,18 @@ private struct QuickActionRow: View {
         switch q.wrappedValue.action {
         case .builtIn:
             FieldRow(label: "Action") {
-                FDPicker(options: BuiltInQuickAction.allCases.map { ($0.rawValue, $0.rawValue) },
+                FDPicker(options: BuiltInQuickAction.allCases.map { ($0.rawValue, $0.name) },
                          selection: Binding(get: { if case .builtIn(let id) = q.wrappedValue.action { id } else { "" } },
                                             set: { new in
                                                 q.wrappedValue.action = .builtIn(new)
                                                 if new != BuiltInQuickAction.switchWorkspace.rawValue { q.wrappedValue.workspace = nil }
-                                            }), width: 200)
+                                            }), width: 240)
+            }
+            if case .builtIn(let id) = q.wrappedValue.action, let b = BuiltInQuickAction(rawValue: id) {
+                FieldRow(label: "") {
+                    Text(b.summary).font(SettingsStyle.control).foregroundStyle(SettingsStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if q.wrappedValue.action == .builtIn(BuiltInQuickAction.switchWorkspace.rawValue) {
                 FieldRow(label: "Workspace") {

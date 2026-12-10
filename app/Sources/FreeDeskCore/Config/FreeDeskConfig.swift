@@ -557,6 +557,32 @@ public enum BuiltInQuickAction: String, CaseIterable, Sendable {
     case saveLayout = "save-layout"
     /// Opens Settings on the Dock tab.
     case dockSettings = "dock-settings"
+
+    /// The name Settings shows for the action.
+    public var name: String {
+        switch self {
+        case .dictatePt: return "Dictate in Portuguese"
+        case .dictateEn: return "Dictate in English"
+        case .focusStart: return "Start the focus timer"
+        case .micMute: return "Mute microphones"
+        case .switchWorkspace: return "Switch workspace"
+        case .saveLayout: return "Save window layout"
+        case .dockSettings: return "Dock settings"
+        }
+    }
+
+    /// What the action does, in one line.
+    public var summary: String {
+        switch self {
+        case .dictatePt: return "Starts a Portuguese recording, or stops the recording that runs, as the Portuguese dictation key does."
+        case .dictateEn: return "Starts an English recording, or stops the recording that runs, as the English dictation key does."
+        case .focusStart: return "Starts the focus timer's current phase."
+        case .micMute: return "Mutes every microphone, or unmutes them when they are muted."
+        case .switchWorkspace: return "Switches to the chosen workspace, or to the next one in the order of Settings › Workspaces."
+        case .saveLayout: return "Saves the window layout of the active workspace."
+        case .dockSettings: return "Opens Settings on the Dock tab."
+        }
+    }
 }
 
 /// Time limits of quick actions that run a program.

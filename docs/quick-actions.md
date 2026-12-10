@@ -44,6 +44,12 @@ come only from `config.json`.
 
 ## Built-in actions
 
+Settings › Quick actions shows each built-in action by its name (Dictate in
+Portuguese, Dictate in English, Start the focus timer, Mute microphones,
+Switch workspace, Save window layout, Dock settings) with one line about
+what it does below the picker (`BuiltInQuickAction.name`, `.summary`);
+`config.json` keeps the id.
+
 | `builtIn` | What it does |
 |---|---|
 | `dictate-pt` | The same as the Portuguese dictation key: starts a Portuguese recording when none runs, and stops the recording that runs otherwise. |
