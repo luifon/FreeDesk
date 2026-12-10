@@ -25,6 +25,9 @@ struct DockTab: View {
             FieldRow(label: "Windows") {
                 FDCheckbox(label: "Keep other windows above the Dock (needs Accessibility)", isOn: dock.keepWindowsOffDock)
             }
+            FieldRow(label: "Add widgets") {
+                FDCheckbox(label: "Show the + widget tile at the end of the Dock", isOn: dock.addWidgetTile)
+            }
 
             SectionTitle(text: "Never show these apps")
             ForEach(dock.wrappedValue.hideApps.indices, id: \.self) { i in

@@ -45,8 +45,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
     /// The configuration FreeDesk writes when no `config.json` exists. It names
     /// only apps that every Mac has, and only widgets that work without
     /// another program, except Agents, which says how to set it up
-    /// (`WidgetCatalog`). Settings › Widget gallery opens once on such a
-    /// start. The notch shows only the meetings page: the news, weather and
+    /// (`WidgetCatalog`). The "+ widget" picker above the Dock opens once on
+    /// such a start. The notch shows only the meetings page: the news, weather and
     /// finance pages need producers that a new install does not have.
     public static let defaults: FreeDeskConfig = {
         var c = FreeDeskConfig(
@@ -76,8 +76,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
 
     /// The Dock widgets of a new install, per workspace, in order.
     public static let defaultWidgets = (
-        work: ["calendar", "needs-me", "agents", "screenshots", "quick-note", "actions", "clocks", "workspace"],
-        personal: ["calendar", "needs-me", "screenshots", "quick-note", "workspace"]
+        work: ["calendar", "screenshots", "quick-note", "actions", "agents", "clocks", "workspace"],
+        personal: ["calendar", "screenshots", "quick-note", "workspace"]
     )
 }
 
@@ -161,6 +161,9 @@ public struct DockSettings: Equatable, Sendable {
     public var appWidgets: [AppWidget]
     /// Short labels under app icons, by bundle id (`DockLabels`).
     public var appLabels: [AppLabel]
+    /// The "+ widget" tile at the right end of each Dock, which opens the
+    /// widget picker. Default on.
+    public var addWidgetTile = true
 
     public init(displays: Displays = .one, display: String = "built-in",
                 visibility: Visibility = .alwaysHiddenInFullScreen, keepWindowsOffDock: Bool = true,

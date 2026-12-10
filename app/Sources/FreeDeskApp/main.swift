@@ -314,9 +314,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             guard appConfig.isNewInstall, !DemoMode.isOn else { return }
             guard ProcessInfo.processInfo.environment["FREEDESK_OPEN_SETTINGS"] == nil else { return }
-            log("new install: opening the widget gallery")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                MainActor.assumeIsolated { self?.settings.showGallery(welcome: true) }
+            // The "+ widget" picker above the Dock opens once, with a
+            // welcome line. Without a Dock (FREEDESK_DOCK=off, or
+            // dock.addWidgetTile off) the Settings gallery opens instead.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    (self.widgetHost.builtIn(AddWidgetWidget.id) as? AddWidgetWidget)?.showsWelcome = true
+                    if self.widgetHost.openPanel(widgetId: AddWidgetWidget.id) {
+                        self.log("new install: opened the widget picker above the Dock")
+                    } else {
+                        self.log("new install: no + widget tile; opening the widget gallery in Settings")
+                        self.settings.showGallery(welcome: true)
+                    }
+                }
             }
         }
     }

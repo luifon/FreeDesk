@@ -162,10 +162,35 @@ final class DockBarView: NSView {
     override func mouseEntered(with event: NSEvent) { onPointerEnter?() }
     override func mouseExited(with event: NSEvent) { onPointerExit?() }
 
+    /// A tile at the right end of the bar, outside the scrolling row and
+    /// outside drag to arrange: the "+ widget" tile that opens the widget
+    /// picker. It stays visible while the row scrolls.
+    var trailing: NSView? {
+        didSet {
+            guard trailing !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let trailing { addSubview(trailing) }
+            needsLayout = true
+        }
+    }
+
+    /// The width the trailing tile adds to the bar: the tile and the
+    /// padding after it (the row's own end padding separates it from the
+    /// last item).
+    private var trailingArea: CGFloat {
+        trailing.map { $0.frame.width + DockMetrics.horizontalPadding } ?? 0
+    }
+
     override func layout() {
         super.layout()
         let inset = DockMetrics.borderWidth
-        let frame = bounds.insetBy(dx: inset, dy: inset)
+        var frame = bounds.insetBy(dx: inset, dy: inset)
+        frame.size.width = max(0, frame.width - trailingArea)
+        if let trailing {
+            let innerHeight = DockMetrics.height - 2 * DockMetrics.borderWidth
+            trailing.frame = NSRect(x: frame.maxX, y: inset + innerHeight - DockMetrics.itemTop - DockMetrics.itemSize,
+                                    width: trailing.frame.width, height: DockMetrics.itemSize)
+        }
         let resized = scrollView.frame.size != frame.size
         scrollView.frame = frame
         updateFade()
@@ -182,7 +207,7 @@ final class DockBarView: NSView {
         }
         let slots: [DockSlot] = elements.map { .item(id: $0.id, width: $0.width) }
         let (xs, width) = DockLayout.positions(slots)
-        contentWidth = width
+        contentWidth = width + trailingArea
         let innerHeight = DockMetrics.height - 2 * DockMetrics.borderWidth
         let rowWidth = width - 2 * DockMetrics.borderWidth
 

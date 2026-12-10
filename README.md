@@ -16,8 +16,9 @@ format.
 
 Settings › Widget gallery shows every widget with a sample of its tile, what
 it does and what it needs, and adds it to or removes it from each
-workspace's Dock. The first start of a new install opens it; the Dock's
-right-click menu opens it again (Add widgets…). A workspace switch (Work,
+workspace's Dock; the Dock's right-click menu opens it (Add widgets…). The
+"+ widget" tile at the end of each Dock opens the same list above the Dock;
+the first start of a new install opens it once. A workspace switch (Work,
 Personal, …) minimizes the windows of the other workspace and restores the
 windows of the new one on every display.
 Details: `docs/dock.md`, `docs/workspaces.md`, `docs/widgets.md`, `docs/style.md` (colors) and one file

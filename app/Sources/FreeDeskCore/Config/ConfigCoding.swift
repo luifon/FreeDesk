@@ -135,6 +135,7 @@ extension DockSettings {
         d.display = r.string("display", default: d.display)
         d.visibility = readEnum(r, "visibility", default: d.visibility)
         d.keepWindowsOffDock = r.bool("keepWindowsOffDock", default: d.keepWindowsOffDock)
+        d.addWidgetTile = r.bool("addWidgetTile", default: d.addWidgetTile)
         if let items = r.list("hideApps") {
             d.hideApps = items.compactMap { p, item in
                 guard let h = ObjectReader.make(item, path: p, sink: r.sink) else { return nil }
@@ -210,6 +211,9 @@ extension DockSettings {
             ("instances", .array(instances.map { $0.json() })),
             ("appWidgets", .object(appWidgetObject)),
         ]
+        // Written only when turned off, so a file without the key stays
+        // unchanged.
+        if !addWidgetTile { members.append((key: "addWidgetTile", value: .bool(false))) }
         // Written only when set, so a file without labels stays unchanged.
         if !appLabels.isEmpty {
             var labelObject = JSONObject()

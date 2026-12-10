@@ -4,16 +4,18 @@ import Testing
 
 @Suite("Widget gallery and new-install defaults")
 struct WidgetCatalogTests {
-    @Test("The defaults have no problem, show only meetings in the notch, and keep the needs-me list in FreeDesk")
+    @Test("The defaults have no problem, show only meetings in the notch, and have the agents entries")
     func defaults() {
         let c = FreeDeskConfig.defaults
         #expect(ConfigValidator.validate(c).isEmpty, "\(ConfigValidator.validate(c))")
         #expect(c.notch.pages == ["meetings"])
-        #expect(c.workspaces[0].widgetIds == FreeDeskConfig.defaultWidgets.work)
+        #expect(c.workspaces[0].widgetIds == ["calendar", "screenshots", "quick-note", "actions", "agents", "clocks", "workspace"])
         #expect(c.workspaces[1].widgetIds == FreeDeskConfig.defaultWidgets.personal)
-        #expect(c.widgets.custom.map(\.id) == ["needs-me", "agents"])
-        #expect(c.widgets.custom[0].source == .localList)
+        #expect(c.widgets.custom.map(\.id) == ["agents"])
         #expect(c.actions.map(\.id) == ["agents.clear", "agents.open"])
+        #expect(!c.widgets.screenshots.changeMacOSSettings)
+        // The gallery adds the needs-me list kept by FreeDesk.
+        #expect(WidgetCatalog.adding("needs-me", to: "work", in: c).widgets.custom.last?.source == .localList)
         #expect(c.quickActions.contains { $0.action == .builtIn("dock-settings") })
         // The written file reads back as the same configuration.
         #expect(load(JSONPrinter.print(c.json())).document == c)

@@ -93,6 +93,9 @@ enum WidgetRegistry {
         BuiltInWidget.actions.rawValue: { QuickActionsWidget() },
         BuiltInWidget.quickNote.rawValue: { QuickNoteWidget() },
         BuiltInWidget.screenshots.rawValue: { ScreenshotsWidget() },
+        // Not a configurable widget: the "+ widget" tile at the end of each
+        // Dock (`DockBarView.trailing`).
+        AddWidgetWidget.id: { AddWidgetWidget() },
     ]
 
     /// Built-in widgets that the host makes at start and not only when a

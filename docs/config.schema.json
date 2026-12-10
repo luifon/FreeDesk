@@ -138,6 +138,7 @@
         },
         "visibility": { "enum": ["always-hidden-in-full-screen", "auto-hide"] },
         "keepWindowsOffDock": { "type": "boolean" },
+        "addWidgetTile": { "type": "boolean", "description": "The + widget tile at the end of each Dock, which opens the widget picker. Default true; written only when false." },
         "hideApps": {
           "type": "array",
           "items": {

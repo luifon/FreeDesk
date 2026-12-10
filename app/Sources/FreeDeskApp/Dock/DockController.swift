@@ -164,6 +164,8 @@ final class DockController {
             guard let screen = displays.first(where: { $0.0.id == display.id })?.1 else { continue }
             let dock = docks[display.id] ?? DisplayDock(displayId: display.id, controller: self)
             docks[display.id] = dock
+            dock.barView.trailing = config.dock.addWidgetTile
+                ? dock.widgetTile(AddWidgetWidget.id, workspaceId: workspace.id) : nil
             dock.update(screen: screen, elements: elements(for: dock), autoHide: config.dock.visibility == .autoHide)
         }
     }

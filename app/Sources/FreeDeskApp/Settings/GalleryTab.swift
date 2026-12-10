@@ -50,7 +50,7 @@ private struct GalleryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TilePreview(sample: entry.sample)
+            WidgetTilePreview(sample: entry.sample)
                 .frame(maxWidth: .infinity, minHeight: 86)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.black))
             Text(entry.name).font(SettingsStyle.mono(13, .semibold))
@@ -80,7 +80,7 @@ private struct GalleryCard: View {
 }
 
 /// A sample of the widget's Dock tile, drawn with invented values.
-private struct TilePreview: View {
+struct WidgetTilePreview: View {
     let sample: WidgetCatalogEntry.Sample
 
     var body: some View {

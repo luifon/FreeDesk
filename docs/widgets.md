@@ -293,12 +293,31 @@ it. Adding a file-fed widget also adds its `widgets.custom` entry and the
 `actions` its buttons name, only when they are missing; an entry that
 exists is never changed. Removing a widget keeps those entries.
 
-The first start of a new install (no `config.json`) opens Settings on the
-gallery with a welcome note; "Add widgets…" in the Dock's right-click menu
-opens it at any time. A new install's Dock (`FreeDeskConfig.defaults`):
-Work has calendar, Needs me, Agents, screenshots, quick note, quick actions,
-clocks and workspaces; Personal has calendar, Needs me, screenshots, quick
-note and workspaces. The notch shows the meetings page only.
+"Add widgets…" in the Dock's right-click menu opens the gallery.
+
+### The "+ widget" tile
+
+Each Dock ends with a "+ widget" tile (a dashed border; amber on hover),
+outside the arranged row: it is not in `config.json`, cannot be dragged,
+and stays at the right end while the row scrolls. A click opens the widget
+picker above the Dock: the same catalog as the gallery, with **Add** or
+**Remove** for the active workspace, and a button that opens the gallery in
+Settings. `dock.addWidgetTile: false` (Settings › Dock › Add widgets)
+removes the tile.
+
+### A new install
+
+The first start of a new install (no `config.json`) opens the picker above
+the Dock once, with a welcome line (the gallery in Settings when there is
+no Dock). A new install's Dock (`FreeDeskConfig.defaults`): Work has
+calendar, screenshots, quick note, quick actions, Agents, clocks (London,
+New York) and workspaces; Personal has calendar, screenshots, quick note and
+workspaces. Needs me is one click away in the picker. The notch shows the
+meetings page only. FreeDesk then fits the defaults to the Mac: the
+screenshots widget uses the folder where macOS saves screenshots now, and
+does not change the macOS setting until it is turned on in Settings ›
+Widgets › Screenshots; on a Mac without a notched display the notch bar is
+off.
 
 While the file of a gallery widget does not exist (Agents before its
 producer is installed), the tile says "set up" and the panel says what to
