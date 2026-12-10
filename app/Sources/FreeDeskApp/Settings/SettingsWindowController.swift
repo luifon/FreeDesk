@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Opens and keeps the one Settings window.
@@ -11,6 +12,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let app: AppConfig
     private var window: NSWindow?
     private var model: SettingsModel?
+    private var tabSubscription: AnyCancellable?
 
     init(app: AppConfig) {
         self.app = app
@@ -52,6 +54,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        clearInitialFocus()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let window = self.window, window.isVisible else { return }
@@ -66,6 +69,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// AppKit gives the first text field keyboard focus (and selects its
+    /// text) when the window becomes key, so typing would replace a value
+    /// the user did not choose. No field has focus until the user clicks
+    /// one. SwiftUI sets its focus on the next run loop pass, so it is
+    /// cleared then too.
+    private func clearInitialFocus() {
+        window?.makeFirstResponder(nil)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { _ = self?.window?.makeFirstResponder(nil) }
+        }
+    }
+
     func close() {
         window?.performClose(nil)
     }
@@ -73,6 +88,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func makeWindow() {
         let model = SettingsModel(app: app)
         self.model = model
+        // A new tab starts without a focused field too.
+        tabSubscription = model.$tab.removeDuplicates().dropFirst().sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.clearInitialFocus() }
+        }
         let view = SettingsView(model: model, app: app) { [weak self] in self?.close() }
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable],
