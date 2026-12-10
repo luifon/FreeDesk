@@ -237,8 +237,17 @@ public struct QuickNoteStore: Sendable {
     /// when the file has no such note).
     @discardableResult
     public func remove(id: String) throws -> Int {
-        guard let data = FileManager.default.contents(atPath: queueURL.path),
-              let result = QuickNoteQueue.removing(data, id: id) else { return 0 }
+        // A missing queue has no note (0); a queue that exists and cannot be
+        // read is an error, not "no such note".
+        let data: Data
+        do {
+            data = try Data(contentsOf: queueURL)
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return 0
+        } catch {
+            throw StoreError.io("cannot read \(queueURL.lastPathComponent): \(error.localizedDescription)")
+        }
+        guard let result = QuickNoteQueue.removing(data, id: id) else { return 0 }
         try replaceQueue(with: result.data)
         return result.removed
     }

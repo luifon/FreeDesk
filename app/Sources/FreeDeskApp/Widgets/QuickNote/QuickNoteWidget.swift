@@ -145,8 +145,13 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
         guard let store else { return }
         do {
             let removed = try store.remove(id: id)
-            freedeskLog("quick-note: removed note \(id) from the queue (\(removed) line\(removed == 1 ? "" : "s"))")
-            addError = nil
+            if removed == 0 {
+                addError = "Not removed: the note is no longer in \(QuickNoteQueue.queueFileName)."
+                freedeskLog("quick-note: note \(id) to remove is not in the queue")
+            } else {
+                freedeskLog("quick-note: removed note \(id) from the queue (\(removed) line\(removed == 1 ? "" : "s"))")
+                addError = nil
+            }
         } catch {
             addError = "Not removed: \(error)"
             freedeskLog("quick-note: \(addError ?? "")")

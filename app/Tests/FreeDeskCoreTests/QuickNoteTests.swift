@@ -179,6 +179,19 @@ private func line(_ id: String, _ text: String, _ at: String) -> String {
         #expect(leftovers.isEmpty)
     }
 
+    @Test func removeReportsAQueueThatCannotBeRead() throws {
+        let folder = try tempFolder()
+        defer {
+            _ = chmod(folder.appendingPathComponent(QuickNoteQueue.queueFileName).path, 0o600)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = QuickNoteStore(folder: folder)
+        #expect(try store.remove(id: "a") == 0)              // no queue file: no note
+        _ = try store.append(text: "keep", now: qnDate("2026-12-04T13:00:00Z"), id: "a")
+        #expect(chmod(store.queueURL.path, 0o000) == 0)
+        #expect(throws: QuickNoteStore.StoreError.self) { try store.remove(id: "a") }
+    }
+
     // MARK: Store
 
     @Test func appendCreatesTheFileAndAddsOneLinePerNote() throws {
