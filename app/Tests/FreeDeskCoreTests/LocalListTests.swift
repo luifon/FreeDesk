@@ -157,3 +157,102 @@ struct LocalListConfigTests {
                 == .notConfigured(id: "freedesk.list.other"))
     }
 }
+
+private func listFolder() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("local-list-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+@Suite("Local list: the file and its writers")
+struct LocalListStoreTests {
+    @Test("A change is applied to the file as it is now: an edit by hand after the last read is kept")
+    func externalEditKept() throws {
+        let dir = try listFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalListStore(url: dir.appendingPathComponent("needs-me.list.json"))
+        let a = item("a", "Pay rent")
+        try store.save(LocalList(items: [a]))
+        // FreeDesk read the file here (cached: only "a"); then a hand edit adds "b".
+        try store.save(LocalList(items: [a, item("b", "Added by hand")]))
+        let written = try store.modify { try $0.markingDone("a", version: a.version, now: now) }
+        #expect(written.items.map(\.id) == ["a", "b"])
+        guard case .list(let onDisk) = store.load() else { Issue.record("not readable"); return }
+        #expect(onDisk.items.map(\.id) == ["a", "b"] && onDisk.items[0].status == .done)
+    }
+
+    @Test("A version that differs from the file's is refused, and nothing is written")
+    func versionAgainstFile() throws {
+        let dir = try listFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalListStore(url: dir.appendingPathComponent("needs-me.list.json"))
+        let a = item("a", "Pay rent")
+        try store.save(LocalList(items: [a]))
+        var edited = a
+        edited.title = "Pay rent (edited by hand)"
+        edited.updatedAt = a.updatedAt.addingTimeInterval(60)
+        try store.save(LocalList(items: [edited]))
+        #expect(throws: LocalListStore.ModifyError.edit(.changed)) {
+            try store.modify { try $0.markingDone("a", version: a.version, now: now) }
+        }
+        guard case .list(let onDisk) = store.load() else { Issue.record("not readable"); return }
+        #expect(onDisk.items[0].title == "Pay rent (edited by hand)" && onDisk.items[0].status == .open)
+    }
+
+    @Test("Only a missing file is an empty list; an unreadable file refuses every write")
+    func unreadableIsNotMissing() throws {
+        let dir = try listFolder()
+        defer {
+            _ = chmod(dir.appendingPathComponent("needs-me.list.json").path, 0o600)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("needs-me.list.json")
+        let store = LocalListStore(url: url)
+        #expect(store.load() == .missing)
+        try store.save(LocalList(items: [item("a", "Keep me")]))
+        #expect(chmod(url.path, 0o000) == 0)
+        guard case .invalid(let message) = store.load() else { Issue.record("an unreadable file counted as \(store.load())"); return }
+        #expect(message.contains("cannot be read"))
+        #expect(throws: LocalListStore.ModifyError.self) { try store.modify { try $0.adding(LocalList.Draft(title: "x"), now: now).0 } }
+        #expect(chmod(url.path, 0o600) == 0)
+        guard case .list(let l) = store.load() else { Issue.record("not readable"); return }
+        #expect(l.items.map(\.title) == ["Keep me"])
+    }
+
+    @Test("A change whose widget would be over the size limit is refused; a list that is already too large keeps its buttons")
+    func sizeLimit() throws {
+        let body = String(repeating: "x", count: LocalList.maxBodyLength)
+        var big = LocalList()
+        for i in 0..<300 {
+            var it = item("i\(i)", "Item \(i)")
+            it.body = body
+            big.items.append(it)
+        }
+        let refusal = LocalListWidget.sizeRefusal(widgetId: "needs-me", list: big, now: now, calendar: utc)
+        guard case .tooLarge? = refusal else { Issue.record("no refusal for \(big.items.count) items with 4,000-character bodies"); return }
+
+        let dir = try listFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalListStore(url: dir.appendingPathComponent("needs-me.list.json"))
+        try store.save(LocalList(items: Array(big.items.prefix(200))))
+        #expect(throws: LocalListStore.ModifyError.self) {
+            try store.modify({ l in
+                var next = l
+                next.items.append(contentsOf: big.items.suffix(100))
+                return next
+            }, check: { LocalListWidget.sizeRefusal(widgetId: "needs-me", list: $0, now: now, calendar: utc) })
+        }
+
+        // A list made too large by hand: the written widget stays under the
+        // limit and keeps "+ Add" and the buttons of each item.
+        let doc = LocalListWidget.fittingDocument(widgetId: "needs-me", list: big, now: now, calendar: utc)
+        let text = JSONPrinter.print(doc)
+        #expect(text.utf8.count <= LocalListWidget.byteLimit)
+        guard case .valid(let d, _) = WidgetDecoder.decode(text, expectedId: "needs-me"), case .list(let p)? = d.panel else {
+            Issue.record("the fitted widget is not readable"); return
+        }
+        #expect(p.actions.map(\.id) == ["freedesk.list.add"])
+        #expect(p.allItems.count == 300 && p.allItems.allSatisfy { $0.actions.contains { $0.id == "freedesk.list.edit" } })
+        #expect(p.note?.contains("too large") == true)
+    }
+}

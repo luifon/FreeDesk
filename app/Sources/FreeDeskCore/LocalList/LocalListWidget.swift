@@ -138,13 +138,49 @@ public enum LocalListWidget {
         }
     }
 
+    /// The size a written widget file may have: FreeDesk's read limit with
+    /// room for the parts that change between writes (times).
+    public static let byteLimit = WidgetLimits.maxFileBytes - 16 * 1024
+
+    public static func byteCount(_ doc: JSONValue) -> Int { JSONPrinter.print(doc).utf8.count + 1 }
+
+    /// A refusal for a list whose full widget would be over `byteLimit`
+    /// (the add or edit that made it so is not saved).
+    public static func sizeRefusal(widgetId: String, list: LocalList, now: Date = Date(),
+                                   calendar: Calendar = .current) -> LocalList.EditError? {
+        let bytes = byteCount(document(widgetId: widgetId, list: list, now: now, calendar: calendar))
+        return bytes > byteLimit ? .tooLarge(bytes: bytes, limit: byteLimit) : nil
+    }
+
+    /// The document to write: the full one when it is under `byteLimit`;
+    /// else without the descriptions; else also without the done items.
+    /// Every smaller form keeps "+ Add" and each item's buttons, so the list
+    /// can still be edited, and says in its note what is left out. A list
+    /// can only get this large by a hand edit of the file.
+    public static func fittingDocument(widgetId: String, list: LocalList, error: String? = nil,
+                                       now: Date, calendar: Calendar = .current) -> JSONValue {
+        let full = document(widgetId: widgetId, list: list, error: error, now: now, calendar: calendar)
+        if byteCount(full) <= byteLimit { return full }
+        let noBodies = document(widgetId: widgetId, list: list, error: error, now: now, calendar: calendar, bodies: false,
+                                sizeNote: "The list is too large for the widget file: descriptions are not shown here (Edit shows them).")
+        if byteCount(noBodies) <= byteLimit { return noBodies }
+        return document(widgetId: widgetId, list: list, error: error, now: now, calendar: calendar, bodies: false, doneItems: false,
+                        sizeNote: "The list is too large for the widget file: descriptions and done items are not shown. Delete done items in needs-me.list.json or with Edit › Delete.")
+    }
+
     /// The widget document for `list`. `title` is the panel title; an
     /// `error` (the list file cannot be read) replaces the list with the
     /// message, and FreeDesk does not write the list file meanwhile.
+    /// `bodies` and `doneItems` false leave those out (`fittingDocument`).
     public static func document(widgetId: String, title: String = "Needs me", list: LocalList, error: String? = nil,
-                                now: Date, calendar: Calendar = .current) -> JSONValue {
+                                now: Date, calendar: Calendar = .current, bodies: Bool = true, doneItems: Bool = true,
+                                sizeNote: String? = nil) -> JSONValue {
         var byGroup: [String: [LocalList.Item]] = [:]
-        for item in list.items { byGroup[group(item, now: now, calendar: calendar), default: []].append(item) }
+        for var item in list.items {
+            if !bodies { item.body = nil }
+            if !doneItems, item.status == .done { continue }
+            byGroup[group(item, now: now, calendar: calendar), default: []].append(item)
+        }
         var groups: [JSONValue] = []
         for g in groupOrder {
             guard let items = byGroup[g], !items.isEmpty else { continue }
@@ -185,7 +221,8 @@ public enum LocalListWidget {
             ("groups", .array(error == nil ? groups : [])),
             ("note", .string(error.map { _ in
                 "FreeDesk does not change the file while it cannot read it. Correct it or move it away; the list then shows again."
-            } ?? "FreeDesk keeps this list in \(widgetId).list.json in its support folder. Done items stay in the Done group, where Reopen puts them back; Edit › Delete removes an item.")),
+            } ?? ((sizeNote.map { $0 + " " } ?? "")
+                  + "FreeDesk keeps this list in \(widgetId).list.json in its support folder. Done items stay in the Done group, where Reopen puts them back; Edit › Delete removes an item."))),
         ])
         return .object(JSONObject([
             ("format", .string("freedesk.widget/1.4")), ("id", .string(widgetId)), ("title", .string(title)),

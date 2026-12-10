@@ -95,7 +95,9 @@ final class LocalListCenter {
         var error: String?
         if case .invalid(let message)? = loaded[id] { error = message }
         let now = Date()
-        let doc = LocalListWidget.document(widgetId: id, list: list(id) ?? LocalList(), error: error, now: now)
+        // Under the widget file's size limit in every case, with the
+        // panel's buttons (`fittingDocument`).
+        let doc = LocalListWidget.fittingDocument(widgetId: id, list: list(id) ?? LocalList(), error: error, now: now)
         var withoutTime = doc
         withoutTime["asOf"] = .null
         let content = JSONPrinter.print(withoutTime)
@@ -110,16 +112,21 @@ final class LocalListCenter {
         }
     }
 
-    /// Saves `next` and writes the widget. Returns a failure message.
-    private func save(_ id: String, _ next: LocalList) -> String? {
+    /// Applies `change` to the list file as it is now (`LocalListStore.modify`:
+    /// read again under a lock, versions checked against the file, a widget
+    /// over the size limit refused) and writes the widget. Returns a failure
+    /// message, or nil. After a refusal the widget is written again from
+    /// the file, so the panel shows the items as they are.
+    private func change(_ id: String, _ change: (LocalList) throws -> LocalList) -> String? {
         do {
-            try store(id).save(next)
+            let next = try store(id).modify(change, check: { LocalListWidget.sizeRefusal(widgetId: id, list: $0) })
+            loaded[id] = .list(next)
+            publish(id)
+            return nil
         } catch {
-            return "cannot save \(store(id).url.lastPathComponent): \(error.localizedDescription)"
+            reload(id)
+            return error.description
         }
-        loaded[id] = .list(next)
-        publish(id)
-        return nil
     }
 
     // MARK: Buttons
@@ -127,30 +134,28 @@ final class LocalListCenter {
     /// Answers a button of list `id`. Returns a failure message, or nil.
     func handle(_ action: LocalListAction, item: ListPanel.Item, widget id: String, fields: [String: String]) -> String? {
         guard widgets[id] != nil else { return "the list is not configured" }
-        guard let current = list(id) else { return "the list file cannot be read; see the panel" }
         let now = Date()
-        do {
-            switch action {
-            case .done:
-                return save(id, try current.markingDone(item.id, version: item.version, now: now))
-            case .reopen:
-                return save(id, try current.reopening(item.id, version: item.version, now: now))
-            case .when:
-                return save(id, try current.settingDates(item.id, version: item.version,
-                                                         plannedOn: fields["planned"] ?? "", due: fields["due"] ?? "", now: now))
-            case .add:
-                openEditor(id, item: nil)
-                return nil
-            case .edit:
-                guard let it = current.items.first(where: { $0.id == item.id }) else { return LocalList.EditError.notFound.description }
-                openEditor(id, item: it)
-                return nil
+        switch action {
+        case .done:
+            return change(id) { try $0.markingDone(item.id, version: item.version, now: now) }
+        case .reopen:
+            return change(id) { try $0.reopening(item.id, version: item.version, now: now) }
+        case .when:
+            return change(id) {
+                try $0.settingDates(item.id, version: item.version, plannedOn: fields["planned"] ?? "", due: fields["due"] ?? "", now: now)
             }
-        } catch let e as LocalList.EditError {
-            if e == .changed { written[id] = nil; publish(id) }
-            return e.description
-        } catch {
-            return "\(error)"
+        case .add:
+            reload(id)
+            if case .invalid(let m)? = loaded[id] { return "\(m); nothing can be added" }
+            openEditor(id, item: nil)
+            return nil
+        case .edit:
+            // The window opens with the item as the file has it now.
+            reload(id)
+            if case .invalid(let m)? = loaded[id] { return m }
+            guard let it = list(id)?.items.first(where: { $0.id == item.id }) else { return LocalList.EditError.notFound.description }
+            openEditor(id, item: it)
+            return nil
         }
     }
 
@@ -187,19 +192,14 @@ final class LocalListCenter {
     /// Applies Save or Delete from the item window. Returns a failure
     /// message (the window stays open and shows it), or nil.
     private func apply(_ result: LocalListEditorWindow.Result, list id: String) -> String? {
-        guard let current = list(id) else { return "the list file cannot be read; see the panel" }
         let now = Date()
-        do {
-            switch result {
-            case .add(let draft):
-                return save(id, try current.adding(draft, now: now).0)
-            case .update(let itemId, let version, let draft):
-                return save(id, try current.updating(itemId, version: version, with: draft, now: now))
-            case .delete(let itemId, let version):
-                return save(id, try current.deleting(itemId, version: version))
-            }
-        } catch {
-            return "\(error)"
+        switch result {
+        case .add(let draft):
+            return change(id) { try $0.adding(draft, now: now).0 }
+        case .update(let itemId, let version, let draft):
+            return change(id) { try $0.updating(itemId, version: version, with: draft, now: now) }
+        case .delete(let itemId, let version):
+            return change(id) { try $0.deleting(itemId, version: version) }
         }
     }
 }

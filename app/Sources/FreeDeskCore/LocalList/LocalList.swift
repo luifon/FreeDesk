@@ -103,6 +103,8 @@ public struct LocalList: Equatable, Sendable {
         case full
         case notFound
         case changed
+        /// The widget file for the list would be larger than FreeDesk reads.
+        case tooLarge(bytes: Int, limit: Int)
 
         public var description: String {
             switch self {
@@ -113,6 +115,9 @@ public struct LocalList: Equatable, Sendable {
             case .full: return "the list has \(LocalList.maxItems) items; delete done items first"
             case .notFound: return "the item is no longer on the list"
             case .changed: return "the item changed since the panel showed it; the card now shows it as it is"
+            case .tooLarge(let bytes, let limit):
+                return "not saved: the list would need \(bytes / 1024) KiB and the widget file can have \(limit / 1024) KiB; "
+                    + "shorten descriptions or delete done items"
             }
         }
     }
@@ -326,12 +331,75 @@ public struct LocalListStore: Sendable {
         case invalid(String)
     }
 
+    /// Only a file that does not exist counts as an empty list. A file that
+    /// exists and cannot be read (permissions, an I/O error) or parsed is
+    /// `invalid`: FreeDesk then refuses to write over it.
     public func load() -> Loaded {
-        guard let data = FileManager.default.contents(atPath: url.path) else { return .missing }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return .missing
+        } catch let e as NSError where e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT) {
+            return .missing
+        } catch {
+            return .invalid("\(url.lastPathComponent) cannot be read: \(error.localizedDescription)")
+        }
         switch LocalList.read(data) {
         case .success(let l): return .list(l)
         case .failure(let e): return .invalid("\(url.lastPathComponent): \(e.message)")
         }
+    }
+
+    public enum ModifyError: Error, Equatable, CustomStringConvertible {
+        /// The file exists and cannot be read; nothing was written.
+        case unreadable(String)
+        case edit(LocalList.EditError)
+        case io(String)
+
+        public var description: String {
+            switch self {
+            case .unreadable(let m): return "\(m); nothing was changed"
+            case .edit(let e): return e.description
+            case .io(let m): return m
+            }
+        }
+    }
+
+    /// Applies `change` to the list as the file has it now and writes the
+    /// result. The whole step holds an exclusive lock on `<file>.lock`, so
+    /// two writers cannot drop each other's change, and the file is read
+    /// again inside the lock, so an edit made by hand after FreeDesk last
+    /// read the file is kept. `change` checks item versions against that
+    /// content. `check` can refuse the result (for example a widget that
+    /// would be too large). Returns the list that was written.
+    @discardableResult
+    public func modify(_ change: (LocalList) throws -> LocalList,
+                       check: (LocalList) -> LocalList.EditError? = { _ in nil }) throws(ModifyError) -> LocalList {
+        let dir = url.deletingLastPathComponent()
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+            throw .io("cannot create \(dir.path): \(error.localizedDescription)")
+        }
+        let lockPath = url.path + ".lock"
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw .io("cannot open \(lockPath): \(String(cString: strerror(errno)))") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw .io("cannot lock \(lockPath): \(String(cString: strerror(errno)))") }
+        defer { flock(fd, LOCK_UN) }
+
+        let current: LocalList
+        switch load() {
+        case .missing: current = LocalList()
+        case .list(let l): current = l
+        case .invalid(let m): throw .unreadable(m)
+        }
+        let next: LocalList
+        do { next = try change(current) } catch let e as LocalList.EditError { throw .edit(e) } catch {
+            throw .io("\(error)")
+        }
+        if let refusal = check(next) { throw .edit(refusal) }
+        do { try save(next) } catch { throw .io("cannot save \(url.lastPathComponent): \(error.localizedDescription)") }
+        return next
     }
 
     public func save(_ list: LocalList) throws {

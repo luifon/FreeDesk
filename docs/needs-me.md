@@ -73,11 +73,23 @@ closes it. Esc and Return work as Cancel and Save.
 
 ### `needs-me.list.json`
 
-FreeDesk is the only writer; it writes a temporary file and renames it over
-the list. FreeDesk reads the file again when it changes, so a hand edit
-shows at once. A file FreeDesk cannot read completely is never written: the
-tile and the panel show the problem until the file is corrected or moved
-away.
+FreeDesk writes a temporary file and renames it over the list. Every change
+(a button, Save or Delete in the item window) holds an exclusive lock on
+`needs-me.list.json.lock`, reads the file again, applies the change to what
+the file has now, checks the item's version against the file, and writes;
+so an edit by hand made after FreeDesk last read the file is kept. FreeDesk
+also reads the file again when it changes, so a hand edit shows at once.
+
+Only a missing file is an empty list. A file that exists and cannot be read
+(permissions, an I/O error) or parsed is never written: the tile and the
+panel show the problem, and every button and Save says so, until the file
+is corrected or moved away.
+
+The widget file FreeDesk writes must stay under its 1 MiB read limit. An
+add or edit whose widget would be larger is not saved, with a message in the
+item window or on the card. A list that is already larger (after a hand
+edit) is shown without its descriptions, and then also without its done
+items, with a note that says so; "+ Add" and each item's buttons stay.
 
 ```json
 {
