@@ -1,8 +1,9 @@
 # FreeDesk
 
-A macOS desktop app built for Nucleus. It replaces the macOS Dock with its
-own Dock, which shows apps, app instances, widgets and workspaces, and it
-draws a bar in the menu bar around the camera cutout (the notch).
+A standalone macOS app. It replaces the macOS Dock with its own Dock, which
+shows apps, app instances, widgets and workspaces, and it draws a bar in the
+menu bar around the camera cutout (the notch). It needs no other program;
+some optional widgets read data that another program writes.
 
 The Dock shows the pinned and running apps of the active workspace with
 badges, a right-click menu and window previews, followed by widget tiles.
@@ -12,7 +13,9 @@ note, quick actions, workspaces and Spotify. FreeDesk also keeps a list of thing
 `docs/needs-me.md`), and the Agents widget lists the sessions of the Orca
 coding-agent app that wait for you (`producers/agents/README.md`). Programs
 outside FreeDesk add more widgets through files in the `freedesk.widget/1`
-format.
+format (`docs/widgets.md`); the weather producer in `producers/weather` is
+one, and a personal task system such as Nucleus can be another (for
+example as the source of the Needs me list, `docs/needs-me.md`).
 
 Settings › Widget gallery shows every widget with a sample of its tile, what
 it does and what it needs, and adds it to or removes it from each
@@ -161,6 +164,8 @@ rules and an example: `docs/config.md`, `docs/config.schema.json`,
 - `app/Tests/FreeDeskCoreTests`: Swift Testing and XCTest tests for
   `FreeDeskCore`.
 - `producers/weather`: the program that writes the weather widget file.
+- `producers/agents`: the program that writes the Agents widget file from
+  Orca (`producers/agents/README.md`).
 - `launchd/`: the launchd job template that `tools/install-launchd.sh` fills in.
 - `tools/`: install scripts, `freedesk-off` and `freedesk-on`, and the secret
   scan.
