@@ -37,9 +37,11 @@ It copies the producer to `~/.local/share/freedesk/producers/agents/`,
 writes `~/.local/bin/freedesk-agents` (it runs the producer with the Node.js
 that install.sh found), and starts the launchd job
 `dev.freedesk.producer.agents`. Run it again after an update of this folder.
-When a job of that name already exists and runs another program, install.sh
-leaves it unchanged and says so; `--replace` replaces it and keeps the old
-file as `dev.freedesk.producer.agents.plist.before-install`.
+A job of that name counts as this producer's only when its program is
+exactly `~/.local/bin/freedesk-agents`. Any other job of that name, and a
+`~/.local/bin/freedesk-agents` that install.sh did not write, are left
+unchanged, and install.sh says so and stops; `--replace` first saves them as
+`….before-install`, then installs.
 
 Then add the widget in FreeDesk: Settings › Widget gallery › Agents. The
 gallery adds these entries to `config.json` when they are missing:
@@ -87,6 +89,7 @@ How a clear and the ordering of polls work is described at the top of
 
 ```sh
 node --test producers/agents/*.test.mjs
+bash producers/agents/install.test.sh   # install.sh, in temporary home folders with a fake launchctl
 ```
 
 The tests use synthetic Orca readings and a fake `orca` program in a

@@ -36,23 +36,42 @@ if (( major < 18 )); then
     exit 1
 fi
 
-# A job of the same name that runs another program is kept unless --replace.
-if [[ -f "$plist" ]] && ! grep -qF "$wrapper" "$plist"; then
+marker="# Installed by FreeDesk producers/agents/install.sh"
+
+# A job of the same name is ours only when its program is exactly the
+# wrapper. Any other job (also one whose program path only starts with the
+# wrapper's path) is kept unless --replace; --replace saves it first.
+if [[ -f "$plist" ]]; then
+    program="$(plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null || true)"
+    if [[ "$program" != "$wrapper" ]]; then
+        if (( replace == 0 )); then
+            echo "$plist exists and runs another program:" >&2
+            plutil -extract ProgramArguments json -o - "$plist" >&2 || true
+            echo >&2
+            echo "It is left unchanged. Run with --replace to install this producer in its place." >&2
+            exit 1
+        fi
+        cp "$plist" "$plist.before-install"
+        echo "Saved the earlier job as $plist.before-install"
+    fi
+fi
+
+# A file at the wrapper's path that this script did not write is kept
+# unless --replace; --replace saves it first.
+if [[ -e "$wrapper" ]] && ! grep -qxF "$marker" "$wrapper"; then
     if (( replace == 0 )); then
-        echo "$plist exists and runs another program:" >&2
-        plutil -extract ProgramArguments json -o - "$plist" >&2 || true
-        echo >&2
-        echo "It is left unchanged. Run with --replace to install this producer in its place." >&2
+        echo "$wrapper exists and was not written by this script. It is left unchanged." >&2
+        echo "Run with --replace to install this producer in its place." >&2
         exit 1
     fi
-    cp "$plist" "$plist.before-install"
-    echo "Saved the earlier job as $plist.before-install"
+    cp "$wrapper" "$wrapper.before-install"
+    echo "Saved the earlier $wrapper as $wrapper.before-install"
 fi
 
 mkdir -p "$share" "$HOME/.local/bin" "$HOME/Library/Logs/FreeDesk" "$HOME/Library/LaunchAgents"
 install -m 0644 "$here/freedesk-agents-emit.mjs" "$here/freedesk-producer-lock.mjs" "$share/"
 
-printf '#!/bin/sh\n# Installed by FreeDesk producers/agents/install.sh\nexec "%s" "%s/freedesk-agents-emit.mjs" "$@"\n' "$node" "$share" > "$wrapper.tmp"
+printf '#!/bin/sh\n%s\nexec "%s" "%s/freedesk-agents-emit.mjs" "$@"\n' "$marker" "$node" "$share" > "$wrapper.tmp"
 chmod 0755 "$wrapper.tmp"
 mv "$wrapper.tmp" "$wrapper"
 
