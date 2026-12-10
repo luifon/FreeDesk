@@ -306,9 +306,11 @@ final class QuickActionsTests: XCTestCase {
         XCTAssertTrue(issues.contains("quickActions[4].timeout: must be from 1 to 600 seconds"), "\(issues)")
     }
 
-    func testDefaultConfigurationHasOnlyDictationAndFocusButtons() {
+    /// A new install has no dictation command, so its buttons are the
+    /// built-in actions that work without setup.
+    func testDefaultConfigurationHasOnlyButtonsThatWorkWithoutSetup() {
         XCTAssertEqual(FreeDeskConfig.defaults.quickActions.map(\.action),
-                       [.builtIn("dictate-pt"), .builtIn("dictate-en"), .builtIn("focus-start")])
+                       [.builtIn("focus-start"), .builtIn("mic-mute"), .builtIn("switch-workspace"), .builtIn("dock-settings")])
     }
 }
 
