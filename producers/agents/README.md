@@ -24,8 +24,13 @@ listed again only after it works and stops again.
   the job).
 - Node.js 18 or later.
 
-Without Orca the widget shows "needs Orca" and the steps to set it up; the
-list fills at the first poll after Orca is installed.
+Without Orca (no `orca` tool that can be run) the widget shows "needs Orca"
+and the steps to set it up; the list fills at the first poll after Orca is
+installed. When Orca's tool runs but fails, or answers in a form this
+producer cannot read (another Orca version), the tile shows "Orca error" in
+red and the panel says what failed; the list returns at the next poll that
+works. Clear checks for Orca's tool before it records anything, and undoes
+a recorded clear on every failure.
 
 ## Install
 

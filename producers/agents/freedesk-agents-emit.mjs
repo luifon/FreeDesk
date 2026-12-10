@@ -349,7 +349,15 @@ export function readConfig(file) {
 /// Orca's command-line tool: ORCA_BIN, the tool inside Orca.app (in
 /// /Applications or ~/Applications), then `orca` in the usual folders and in
 /// PATH. null when none exists (Orca is not installed).
-export function orcaPath(env = process.env, home = os.homedir(), exists = fs.existsSync) {
+/// A file this process may run (not only one that exists).
+export function isExecutable(p) {
+  try {
+    fs.accessSync(p, fs.constants.X_OK);
+    return fs.statSync(p).isFile();
+  } catch { return false; }
+}
+
+export function orcaPath(env = process.env, home = os.homedir(), exists = isExecutable) {
   const candidates = [
     env.ORCA_BIN,
     "/Applications/Orca.app/Contents/Resources/bin/orca",
@@ -383,10 +391,29 @@ export function noOrcaWidget(now) {
   };
 }
 
-function requireOrca() {
-  const p = orcaPath();
+function requireOrca(findOrca = orcaPath) {
+  const p = findOrca();
   if (!p) throw new Error("Orca is not installed (orca.dev)");
   return p;
+}
+
+/// The widget document when Orca's tool runs but its answer cannot be used
+/// (a failure, or output of another format): the tile says so in red and
+/// the panel says what failed. The list comes back at the next good poll.
+export function orcaErrorWidget(message, now) {
+  return {
+    format: "freedesk.widget/1",
+    id: "agents",
+    title: "Agents",
+    asOf: iso(now),
+    staleAfter: STALE_AFTER_S,
+    tile: { kind: "text", label: "Agents", value: "Orca error", level: "bad" },
+    panel: {
+      kind: "list", header: "Orca did not give the list", groups: [],
+      empty: `The list cannot be read: ${message}`,
+      note: "This producer runs \"orca worktree ps --json\". Check that Orca runs and is up to date; the list returns at the next poll that works (every 10 seconds).",
+    },
+  };
 }
 
 export function run(program, args, timeoutMs) {
@@ -407,11 +434,15 @@ export function failureLine(r) {
   return (text.split("\n").find((l) => l.trim()) || r.error?.message || `exit ${r.code}`).trim().slice(0, 300);
 }
 
-async function readOrca() {
-  const r = await run(requireOrca(), ["worktree", "ps", "--json", "--limit", "5000"], 8_000);
+async function readOrca(orca) {
+  const r = await run(orca, ["worktree", "ps", "--json", "--limit", "5000"], 8_000);
   if (!r.ok) throw new Error(`orca worktree ps failed: ${failureLine(r)}`);
-  const wts = JSON.parse(r.stdout)?.result?.worktrees;
-  if (!Array.isArray(wts)) throw new Error("orca worktree ps: no worktrees in the answer");
+  let answer;
+  try { answer = JSON.parse(r.stdout); } catch {
+    throw new Error("orca worktree ps: the answer is not JSON (another Orca version?)");
+  }
+  const wts = answer?.result?.worktrees;
+  if (!Array.isArray(wts)) throw new Error("orca worktree ps: no worktrees in the answer (another Orca version?)");
   return wts;
 }
 
@@ -433,7 +464,8 @@ function publish(p, doc, force = false) {
 /// One poll: under the lock, take the next number, read Orca, advance, write.
 export async function poll(p = paths(), { force = true, findOrca = orcaPath } = {}) {
   return withLock(p.lock, async () => {
-    if (!findOrca()) {
+    const orca = findOrca();
+    if (!orca) {
       // Orca is not installed: say so in the widget; the state stays as it is.
       const doc = noOrcaWidget(Date.now());
       publish(p, doc, force);
@@ -445,7 +477,14 @@ export async function poll(p = paths(), { force = true, findOrca = orcaPath } = 
     // Save the number before reading Orca: a clear that waits for this lock
     // gets a later number than this poll.
     writeJsonAtomic(p.state, state);
-    const worktrees = await readOrca();
+    let worktrees;
+    try {
+      worktrees = await readOrca(orca);
+    } catch (e) {
+      // Shown in the widget, not only logged.
+      publish(p, orcaErrorWidget(e.message, Date.now()), true);
+      throw e;
+    }
     const now = Date.now();
     state = advance(state, worktrees, seq, now);
     writeJsonAtomic(p.state, state);
@@ -455,7 +494,9 @@ export async function poll(p = paths(), { force = true, findOrca = orcaPath } = 
   });
 }
 
-export async function clear(key, version, p = paths()) {
+export async function clear(key, version, p = paths(), { findOrca = orcaPath } = {}) {
+  // 0. Orca's tool first: without it nothing is recorded.
+  const orca = requireOrca(findOrca);
   // 1. Record the clear and rewrite the widget from the last reading.
   const recorded = await withLock(p.lock, async () => {
     const { state, clear } = recordClear(loadState(p), key, version, Date.now());
@@ -463,15 +504,22 @@ export async function clear(key, version, p = paths()) {
     publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
     return { clear, selector: state.sessions[key].selector };
   });
-  // 2. Mark it read in Orca; undo the clear when Orca refuses.
-  const r = await run(requireOrca(), ["worktree", "set", "--worktree", recorded.selector, "--read", "--json"], 10_000);
-  if (r.ok) { log(`cleared ${key} at observation ${recorded.clear.seq}`); return; }
+  // 2. Mark it read in Orca; undo the clear on every failure (Orca refuses,
+  //    or the run itself throws).
+  let failure;
+  try {
+    const r = await run(orca, ["worktree", "set", "--worktree", recorded.selector, "--read", "--json"], 10_000);
+    if (r.ok) { log(`cleared ${key} at observation ${recorded.clear.seq}`); return; }
+    failure = `Orca did not mark it read: ${failureLine(r)}`;
+  } catch (e) {
+    failure = `Orca did not mark it read: ${e.message}`;
+  }
   await withLock(p.lock, async () => {
     const state = undoClear(loadState(p), key, recorded.clear);
     writeJsonAtomic(p.state, state);
     publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
   });
-  throw new Error(`Orca did not mark it read: ${failureLine(r)}`);
+  throw new Error(failure);
 }
 
 export async function open(key, p = paths()) {

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   advance, buildWidget, isCleared, isHidden, isMain, waitingState, recordClear, undoClear, migrate, emptyState,
-  keyOf, selectorOf, versionOf, changedAtOf, MAX_ROWS, poll, clear, orcaPath, paths,
+  keyOf, selectorOf, versionOf, changedAtOf, MAX_ROWS, poll, clear, orcaPath, paths, isExecutable,
 } from "./freedesk-agents-emit.mjs";
 
 const T0 = Date.parse("2026-12-04T10:00:00Z");
@@ -374,4 +374,48 @@ test("paths follow FREEDESK_SUPPORT_DIR when it is absolute", () => {
   assert.equal(paths("/home/u", {}).widget, "/home/u/Library/Application Support/FreeDesk/widgets/agents.widget.json");
   assert.equal(paths("/home/u", { FREEDESK_SUPPORT_DIR: "/tmp/fd" }).config, "/tmp/fd/agents-config.json");
   assert.equal(paths("/home/u", { FREEDESK_SUPPORT_DIR: "rel" }).fd, "/home/u/Library/Application Support/FreeDesk");
+});
+
+test("an Orca tool that exists but cannot be run is not used", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fd-agents-exec-"));
+  const notExec = path.join(dir, "orca");
+  fs.writeFileSync(notExec, "#!/bin/sh\n");
+  fs.chmodSync(notExec, 0o644);
+  // Only the temporary file is a candidate (this Mac may have a real Orca).
+  const onlyThis = (p) => p === notExec && isExecutable(p);
+  assert.equal(isExecutable(notExec), false);
+  assert.equal(orcaPath({ ORCA_BIN: notExec, PATH: "" }, "/nonexistent-home", onlyThis), null);
+  fs.chmodSync(notExec, 0o755);
+  assert.equal(orcaPath({ ORCA_BIN: notExec, PATH: "" }, "/nonexistent-home", onlyThis), notExec);
+  assert.equal(isExecutable(dir), false);   // a folder is not a program
+});
+
+test("integration: Orca output this producer cannot read shows an error in the widget, not the install prompt", async () => {
+  const t = setup();
+  try {
+    fs.writeFileSync(path.join(t.dir, "ps.json"), "this is not JSON");
+    await assert.rejects(poll(t.p), /orca worktree ps/);
+    assert.equal(t.doc().tile.value, "Orca error");
+    assert.equal(t.doc().tile.level, "bad");
+    assert.match(t.doc().panel.empty, /orca worktree ps/);
+    fs.writeFileSync(path.join(t.dir, "ps.json"), JSON.stringify({ result: { other: [] } }));
+    await assert.rejects(poll(t.p), /no worktrees/);
+    assert.match(t.doc().panel.empty, /no worktrees/);
+    t.setOrca([waiting()]);
+    await poll(t.p);
+    assert.equal(t.items().length, 1);
+  } finally { t.done(); }
+});
+
+test("integration: Clear without Orca fails before anything is recorded", async () => {
+  const t = setup();
+  try {
+    t.setOrca([waiting()]);
+    await poll(t.p);
+    const version = t.items()[0].version;
+    const before = fs.readFileSync(t.p.state, "utf8");
+    await assert.rejects(clear(KEY, version, t.p, { findOrca: () => null }), /Orca is not installed/);
+    assert.equal(fs.readFileSync(t.p.state, "utf8"), before);
+    assert.equal(t.items().length, 1);
+  } finally { t.done(); }
 });
