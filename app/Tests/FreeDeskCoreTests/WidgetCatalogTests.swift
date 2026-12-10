@@ -47,3 +47,23 @@ struct WidgetCatalogTests {
         #expect(!WidgetCatalog.isShown("agents", in: "w", config: c))
     }
 }
+
+@Suite("Widget gallery: notch pages")
+struct NotchPageCatalogTests {
+    @Test("Adding Weather adds its entry and page; removing keeps the entry; an existing entry gets the notch surface")
+    func weather() {
+        var c = FreeDeskConfig.defaults
+        c = WidgetCatalog.addingNotchPage("weather", in: c)
+        #expect(c.notch.pages == ["meetings", "weather"])
+        #expect(c.widgets.custom.first { $0.id == "weather" }?.surfaces == [.notch])
+        #expect(ConfigValidator.validate(c).isEmpty, "\(ConfigValidator.validate(c))")
+        c = WidgetCatalog.removingNotchPage("weather", in: c)
+        #expect(c.notch.pages == ["meetings"] && c.widgets.custom.contains { $0.id == "weather" })
+
+        var d = FreeDeskConfig.defaults
+        d.widgets.custom.append(CustomWidget(id: "weather", file: "my-weather.widget.json", surfaces: [.dock]))
+        d = WidgetCatalog.addingNotchPage("weather", in: d)
+        let w = d.widgets.custom.first { $0.id == "weather" }
+        #expect(w?.file == "my-weather.widget.json" && w?.surfaces == [.dock, .notch])
+    }
+}

@@ -13,6 +13,7 @@ struct GalleryTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TabTitle(text: "Widget gallery")
+            if notchFirst { notchSection }
             if model.showWelcome {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Welcome to FreeDesk.")
@@ -36,7 +37,65 @@ struct GalleryTab: View {
                 }
             }
             .padding(.top, 6)
+            if !notchFirst { notchSection }
         }
+    }
+
+    /// `FREEDESK_GALLERY_FIRST=notch` shows the notch pages above the
+    /// widgets, for screenshots.
+    private var notchFirst: Bool { ProcessInfo.processInfo.environment["FREEDESK_GALLERY_FIRST"] == "notch" }
+
+    @ViewBuilder private var notchSection: some View {
+        SectionTitle(text: "Notch pages")
+        Note(text: "Pages of the panel that opens below the notch bar. The meetings page is built in; the pages here need a program that writes their data. A page shows once its data file exists. The order is set in Settings › Widgets › Notch.")
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(WidgetCatalog.notchPages) { entry in
+                NotchPageCard(model: model, entry: entry)
+            }
+        }
+    }
+}
+
+private struct NotchPageCard: View {
+    @ObservedObject var model: SettingsModel
+    let entry: WidgetCatalogEntry
+
+    private var on: Bool { WidgetCatalog.isNotchPage(entry.id, config: model.draft) }
+
+    /// The producer has written the page's file.
+    private var hasData: Bool {
+        let file = model.draft.widgets.custom.first { $0.id == entry.id }?.file ?? entry.customWidget?.file ?? ""
+        return !file.isEmpty && FileManager.default.fileExists(atPath: FreeDeskPaths.standard.widgetFile(file).path)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WidgetTilePreview(sample: entry.sample)
+                .frame(maxWidth: .infinity, minHeight: 86)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black))
+            Text(entry.name).font(SettingsStyle.mono(13, .semibold))
+            Text(entry.summary).foregroundStyle(SettingsStyle.muted).fixedSize(horizontal: false, vertical: true)
+            if hasData {
+                Text("Its data file exists: the page shows when it is in the notch.")
+                    .font(SettingsStyle.control).foregroundStyle(Color(hex: 0x73e9ac))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let setup = entry.whenMissing {
+                Text("To set it up: \(setup.detail)")
+                    .font(SettingsStyle.control).foregroundStyle(SettingsStyle.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Button(on ? "✓ In the notch" : "+ Show in the notch") {
+                model.draft = on ? WidgetCatalog.removingNotchPage(entry.id, in: model.draft)
+                    : WidgetCatalog.addingNotchPage(entry.id, in: model.draft)
+            }
+            .buttonStyle(FDButtonStyle(selected: on))
+            .help(on ? "Remove the \(entry.name) page from the notch panel" : "Add the \(entry.name) page to the notch panel")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(hex: 0x141416)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? SettingsStyle.ok : SettingsStyle.line2, lineWidth: 1))
     }
 }
 

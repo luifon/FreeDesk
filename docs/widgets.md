@@ -295,6 +295,17 @@ exists is never changed. Removing a widget keeps those entries.
 
 "Add widgets…" in the Dock's right-click menu opens the gallery.
 
+### Notch pages in the gallery
+
+Below the widgets, the gallery has a "Notch pages" section
+(`WidgetCatalog.notchPages`): Weather, with a sample, what it shows, and
+the setup steps (write `weather-config.json` with the place, run
+`producers/weather/install.sh`) until its data file exists. "+ Show in the
+notch" adds `weather` to `notch.pages` and its `widgets.custom` entry when
+missing (an existing entry only gets the `notch` surface); a second click
+removes the page and keeps the entry. `FREEDESK_GALLERY_FIRST=notch` shows
+the section first, for screenshots.
+
 ### The "+ widget" tile
 
 Each Dock ends with a "+ widget" tile (a dashed border; amber on hover),

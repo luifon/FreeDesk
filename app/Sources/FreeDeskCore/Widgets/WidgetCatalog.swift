@@ -103,6 +103,55 @@ public enum WidgetCatalog {
 
     public static func entry(_ id: String) -> WidgetCatalogEntry? { entries.first { $0.id == id } }
 
+    // MARK: Notch pages
+
+    public static let weatherSetup = """
+        1. Write ~/Library/Application Support/FreeDesk/weather-config.json with your place, for example \
+        { "latitude": 52.52, "longitude": 13.41, "place": "Berlin" }. 2. In the FreeDesk folder, run \
+        producers/weather/install.sh (it builds the producer with Swift and starts it; it reads Open-Meteo every \
+        20 minutes, no account needed). The page appears in the notch when the first forecast is written.
+        """
+
+    /// The pages the gallery offers for the notch panel. Each one is a
+    /// file-fed widget with the `notch` surface; the page shows once its
+    /// producer has written the file.
+    public static let notchPages: [WidgetCatalogEntry] = [
+        WidgetCatalogEntry(id: "weather", name: "Weather",
+                           summary: "The weather now, today's high and low, and the next hours, as a page of the notch panel.",
+                           needs: "the weather producer in producers/weather and your place", needsSetup: true,
+                           sample: .text(label: "BERLIN · 14°", value: "partly cloudy · 9° / 16°"),
+                           customWidget: CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
+                           actions: [],
+                           whenMissing: (tile: "set up", title: "Weather needs its producer", detail: weatherSetup)),
+    ]
+
+    public static func notchPage(_ id: String) -> WidgetCatalogEntry? { notchPages.first { $0.id == id } }
+
+    public static func isNotchPage(_ id: String, config c: FreeDeskConfig) -> Bool { c.notch.pages.contains(id) }
+
+    /// The configuration with page `id` at the end of `notch.pages`; its
+    /// `widgets.custom` entry is added when missing, and an existing entry
+    /// gets the `notch` surface. Nothing else of an existing entry changes.
+    public static func addingNotchPage(_ id: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+        var c = config
+        guard let e = notchPage(id), let cw = e.customWidget else { return c }
+        if let i = c.widgets.custom.firstIndex(where: { $0.id == cw.id }) {
+            if !c.widgets.custom[i].surfaces.contains(.notch) { c.widgets.custom[i].surfaces.append(.notch) }
+        } else {
+            c.widgets.custom.append(cw)
+        }
+        if !c.notch.pages.contains(id) { c.notch.pages.append(id) }
+        return c
+    }
+
+    /// The configuration without page `id` in `notch.pages`; the
+    /// `widgets.custom` entry stays.
+    public static func removingNotchPage(_ id: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+        var c = config
+        c.notch.pages.removeAll { $0 == id }
+        return c
+    }
+
     /// True when workspace `workspaceId` shows widget `id`.
     public static func isShown(_ id: String, in workspaceId: String, config c: FreeDeskConfig) -> Bool {
         c.workspaces.first { $0.id == workspaceId }?.widgetIds.contains(id) == true
