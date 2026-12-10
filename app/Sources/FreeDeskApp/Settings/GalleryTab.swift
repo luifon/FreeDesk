@@ -104,7 +104,7 @@ private struct GalleryCard: View {
     let entry: WidgetCatalogEntry
 
     private var shownAnywhere: Bool {
-        model.draft.workspaces.contains { $0.widgetIds.contains(entry.id) }
+        model.draft.workspaces.contains { WidgetCatalog.isShown(entry.id, in: $0.id, config: model.draft) }
     }
 
     var body: some View {

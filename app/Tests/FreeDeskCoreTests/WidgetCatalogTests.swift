@@ -93,3 +93,40 @@ struct OldFileDefaultsTests {
         #expect(FreeDeskConfig.initial.notch.pages == ["meetings"])
     }
 }
+
+@Suite("Widget gallery: widgets that are configured but not shown")
+struct GalleryShownTests {
+    @Test("A quick note turned off is not shown; Add turns it on")
+    func quickNoteOff() {
+        var c = FreeDeskConfig(workspaces: [Workspace(id: "w", name: "W", shortcut: "", widgets: ["quick-note"])])
+        c.widgets.quickNote.enabled = false
+        #expect(!WidgetCatalog.isShown("quick-note", in: "w", config: c))
+        c = WidgetCatalog.adding("quick-note", to: "w", in: c)
+        #expect(c.widgets.quickNote.enabled && WidgetCatalog.isShown("quick-note", in: "w", config: c))
+        #expect(c.workspaces[0].widgetIds == ["quick-note"])
+    }
+
+    @Test("An existing notch-only entry added to a Dock gets the dock surface; nothing else of it changes")
+    func notchOnlyEntry() {
+        var c = FreeDeskConfig(workspaces: [Workspace(id: "w", name: "W", shortcut: "")])
+        c.widgets.custom = [CustomWidget(id: "agents", file: "my-agents.widget.json", surfaces: [.notch]),
+                            CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.notch])]
+        c.notch.pages = ["meetings", "agents"]
+        #expect(!WidgetCatalog.isShown("agents", in: "w", config: WidgetCatalog.removing("agents", from: "w", in: c)))
+        for id in ["agents", "needs-me"] {
+            c = WidgetCatalog.adding(id, to: "w", in: c)
+            let e = c.widgets.custom.first { $0.id == id }
+            #expect(e?.surfaces == [.notch, .dock], "\(id)")
+            #expect(e?.source == .file, "\(id)")
+            #expect(WidgetCatalog.isShown(id, in: "w", config: c), "\(id)")
+        }
+        #expect(c.widgets.custom[0].file == "my-agents.widget.json")
+    }
+
+    @Test("A widget listed in a workspace whose entry has no dock surface does not count as shown")
+    func listedWithoutDockSurface() {
+        var c = FreeDeskConfig(workspaces: [Workspace(id: "w", name: "W", shortcut: "", widgets: ["agents"])])
+        c.widgets.custom = [CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.notch])]
+        #expect(!WidgetCatalog.isShown("agents", in: "w", config: c))
+    }
+}

@@ -153,8 +153,14 @@ public enum WidgetCatalog {
     }
 
     /// True when workspace `workspaceId` shows widget `id`.
+    /// Listed in the workspace and shown in the Dock: a quick note turned
+    /// off (`widgets.quickNote.enabled`) and a file-fed widget whose entry
+    /// has no `dock` surface are listed but not shown.
     public static func isShown(_ id: String, in workspaceId: String, config c: FreeDeskConfig) -> Bool {
-        c.workspaces.first { $0.id == workspaceId }?.widgetIds.contains(id) == true
+        guard c.workspaces.first(where: { $0.id == workspaceId })?.widgetIds.contains(id) == true else { return false }
+        if id == BuiltInWidget.quickNote.rawValue { return c.widgets.quickNote.enabled }
+        if let cw = c.widgets.custom.first(where: { $0.id == id }) { return cw.surfaces.contains(.dock) }
+        return true
     }
 
     /// The configuration with widget `id` at the end of workspace
@@ -164,7 +170,15 @@ public enum WidgetCatalog {
         var c = config
         guard let w = c.workspaces.firstIndex(where: { $0.id == workspaceId }) else { return c }
         if let e = entry(id) {
-            if let cw = e.customWidget, !c.widgets.custom.contains(where: { $0.id == cw.id }) { c.widgets.custom.append(cw) }
+            if let cw = e.customWidget {
+                if let i = c.widgets.custom.firstIndex(where: { $0.id == cw.id }) {
+                    // An existing entry keeps its file and settings; it only
+                    // gets the dock surface it needs to show in a Dock.
+                    if !c.widgets.custom[i].surfaces.contains(.dock) { c.widgets.custom[i].surfaces.append(.dock) }
+                } else {
+                    c.widgets.custom.append(cw)
+                }
+            }
             for a in e.actions where !c.actions.contains(where: { $0.id == a.id }) { c.actions.append(a) }
         }
         if id == BuiltInWidget.quickNote.rawValue { c.widgets.quickNote.enabled = true }
