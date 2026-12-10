@@ -303,7 +303,10 @@ and stays at the right end while the row scrolls. A click opens the widget
 picker above the Dock: the same catalog as the gallery, with **Add** or
 **Remove** for the active workspace, and a button that opens the gallery in
 Settings. `dock.addWidgetTile: false` (Settings › Dock › Add widgets)
-removes the tile.
+removes the tile. When Accessibility or Screen Recording is not granted
+(macOS has no prompt for them), the picker says which, what does not work
+without it, and has a button to Settings › Permissions.
+`FREEDESK_TEST_MISSING_PERMISSIONS=1` shows that line for screenshots.
 
 ### A new install
 

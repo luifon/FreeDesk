@@ -66,6 +66,18 @@ final class AddWidgetWidget: BuiltInWidgetProvider, HostAwareWidget {
         host?.closePanel()
         DockRuntime.shared.showSettings(.gallery)
     }
+
+    func openPermissions() {
+        host?.closePanel()
+        DockRuntime.shared.showSettings(.permissions)
+    }
+
+    /// The permissions without a macOS prompt that are not granted:
+    /// Accessibility and Screen Recording. (Calendars, Microphone and
+    /// Automation are asked at first use.)
+    static func missingPermissions() -> [Permission] {
+        [Permission.accessibility, .screenRecording].filter { $0.check() == .denied }
+    }
 }
 
 /// The tile: a dashed border, a plus and the word "widget"; amber on hover.
@@ -142,6 +154,10 @@ final class AddWidgetListModel: ObservableObject {
 struct AddWidgetList: View {
     @ObservedObject var model: AddWidgetListModel
     let welcome: Bool
+    /// Read when the panel opens (`FREEDESK_TEST_MISSING_PERMISSIONS=1`
+    /// shows the line as if both were missing, for screenshots).
+    let missing: [Permission] = ProcessInfo.processInfo.environment["FREEDESK_TEST_MISSING_PERMISSIONS"] == "1"
+        ? [.accessibility, .screenRecording] : AddWidgetWidget.missingPermissions()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -149,6 +165,16 @@ struct AddWidgetList: View {
                 Text("Welcome to FreeDesk. These are the widgets for your Dock. Add or remove them here; this list opens again from the + widget tile at the end of the Dock.")
                     .font(SettingsStyle.control).foregroundStyle(SettingsStyle.amber)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if !missing.isEmpty {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("\(missing.map(\.rawValue).joined(separator: " and ")) \(missing.count == 1 ? "is" : "are") not granted. "
+                         + "macOS does not ask for \(missing.count == 1 ? "it" : "them"); until \(missing.count == 1 ? "it is" : "they are") "
+                         + "granted in System Settings, these do not work: \(missing.map(\.usedBy).joined(separator: "; ")).")
+                        .font(SettingsStyle.control).foregroundStyle(SettingsStyle.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Settings › Permissions…") { model.widget.openPermissions() }.buttonStyle(FDButtonStyle())
+                }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
