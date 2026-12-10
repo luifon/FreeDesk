@@ -41,13 +41,53 @@ final class CollapsedBandView: NSView {
         needsDisplay = true
     }
 
+    /// The widest each side gets, so the bar does not cover the app's menus
+    /// and the menu bar's status items.
+    static let maxFlank: CGFloat = 230
+    /// The font of a title on two lines.
+    static let smallFont = Theme.mono(9.5)
+    static let smallLineHeight: CGFloat = 12
+
+    /// What the bar draws on each side. No text is cut with "…": the right
+    /// side leaves out the calendar name first; a title that does not fit on
+    /// one line goes onto two lines in the smaller font (`TileTextFit`; only
+    /// a title longer than two lines ends after the second, at a word).
+    struct Layout {
+        var leftLines: [String]
+        var leftFont: NSFont
+        var right: String
+        var leftWidth: CGFloat
+        var rightWidth: CGFloat
+    }
+
+    static func layout(_ state: NotchBarState, minimum: CGFloat = 40) -> Layout {
+        let f = state.kind == .recording ? boldFont : font
+        let extra: CGFloat = state.kind == .meeting ? lineWidth + lineGap : 0
+        let pad = textPad * 2 + extra
+        var lines = [state.left]
+        var leftFont = f
+        var leftText = width(state.left, f)
+        if ceil(leftText) + pad > maxFlank {
+            let fit = TileTextFit.layout(title: state.left, detail: nil, minWidth: minimum, maxWidth: maxFlank, padding: pad,
+                                         measure: { width($0, smallFont) })
+            lines = fit.lines
+            leftFont = smallFont
+            leftText = lines.map { width($0, smallFont) }.max() ?? 0
+        }
+        var right = state.right
+        if let name = state.rightName, let rest = state.rightRest {
+            right = TileTextFit.label(name: name, rest: rest, width: maxFlank - textPad * 2, measure: { width($0, f) })
+        }
+        return Layout(leftLines: lines, leftFont: leftFont, right: right,
+                      leftWidth: max(minimum, ceil(leftText) + pad),
+                      rightWidth: max(minimum, ceil(width(right, f)) + textPad * 2))
+    }
+
     /// The widths of the left and right sides for `state`, the padding
     /// included.
     static func flankWidths(_ state: NotchBarState, minimum: CGFloat = 40) -> (left: CGFloat, right: CGFloat) {
-        let f = state.kind == .recording ? boldFont : font
-        var left = width(state.left, f)
-        if state.kind == .meeting { left += lineWidth + lineGap }
-        return (max(minimum, ceil(left) + textPad * 2), max(minimum, ceil(width(state.right, f)) + textPad * 2))
+        let l = layout(state, minimum: minimum)
+        return (l.leftWidth, l.rightWidth)
     }
 
     private static func width(_ s: String, _ f: NSFont) -> CGFloat {
@@ -72,10 +112,17 @@ final class CollapsedBandView: NSView {
         }
 
         let h = bounds.height
-        let l = NSAttributedString(string: state.left, attributes: [.font: f, .foregroundColor: ink])
-        let ls = l.size()
-        let lx = gapMinX - Self.textPad - ls.width
-        l.draw(at: NSPoint(x: lx, y: h / 2 - ls.height / 2))
+        let layout = Self.layout(state)
+        let lineH = layout.leftLines.count > 1 ? Self.smallLineHeight : 0
+        let leftW = layout.leftLines.map { Self.width($0, layout.leftFont) }.max() ?? 0
+        let lx = gapMinX - Self.textPad - ceil(leftW)
+        // One line centered; two lines centered as a block.
+        for (i, line) in layout.leftLines.enumerated() {
+            let a = NSAttributedString(string: line, attributes: [.font: layout.leftFont, .foregroundColor: ink])
+            let s = a.size()
+            let y = h / 2 - s.height / 2 + lineH / 2 - CGFloat(i) * lineH
+            a.draw(at: NSPoint(x: lx, y: y))
+        }
         if state.kind == .meeting, let c = state.calendarColor {
             // The line keeps the calendar's own color in every state.
             MeetingColors.ns(c).setFill()
@@ -84,7 +131,7 @@ final class CollapsedBandView: NSView {
                                              width: Self.lineWidth, height: lineH), xRadius: 1.5, yRadius: 1.5).fill()
         }
 
-        let r = NSAttributedString(string: state.right, attributes: [.font: f, .foregroundColor: accent])
+        let r = NSAttributedString(string: layout.right, attributes: [.font: f, .foregroundColor: accent])
         let rs = r.size()
         r.draw(at: NSPoint(x: gapMinX + gapWidth + Self.textPad, y: h / 2 - rs.height / 2))
     }

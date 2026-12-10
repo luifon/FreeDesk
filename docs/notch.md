@@ -29,8 +29,12 @@ the right, a divider below; `PanelDrawing.dockHeader`). Colors follow
 | No meeting in the next 18 hours | `no more meetings` | | black |
 | Calendars access refused | `No calendar access` | | black |
 
-The title is cut to 16 characters and the calendar name to 12. The bar is as
-wide as its text. A recording is shown before the meeting, on black, so the
+The bar is as wide as its text, each side at most 230 points, so it does not
+cover the app's menus and the status items. No text is cut with "…": when
+"calendar name · countdown" is too wide, the calendar name is left out; a
+title too wide for one line goes onto two lines in a smaller font (9.5
+points). Only a title longer than two lines ends after the second line, at a
+word (`TileTextFit`, the same rule as the Dock tiles). A recording is shown before the meeting, on black, so the
 red text stays readable; when the dictation ends, the bar shows the meeting
 again.
 

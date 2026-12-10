@@ -157,12 +157,15 @@ struct NotchBarTests {
                                 color: HexColor(hex: "#78aaff")!, span: "10:00 – 10:30", countdown: "in 3m",
                                 people: nil, urgency: .now)
 
-    @Test("Meeting: short title at the left, calendar name and countdown at the right, urgency and color")
+    @Test("Meeting: the whole title at the left, calendar name and countdown at the right, urgency and color; no \"…\"")
     func meeting() {
         let s = NotchBarState.make(dictation: .idle, next: next, showsMeetings: true, message: nil, now: t0)
         #expect(s.kind == .meeting)
-        #expect(s.left == "Design review w…")
-        #expect(s.right == "Team calend… · in 3m")
+        #expect(s.left == "Design review with a long title")
+        #expect(s.right == "Team calendar long · in 3m")
+        // The bar leaves out the name first when the right side is too wide.
+        #expect(s.rightName == "Team calendar long" && s.rightRest == "in 3m")
+        #expect(!s.left.contains("…") && !s.right.contains("…"))
         #expect(s.urgency == .now)
         #expect(s.calendarColor == HexColor(hex: "#78aaff"))
         #expect(s.flashes(MeetingAcknowledgements()))

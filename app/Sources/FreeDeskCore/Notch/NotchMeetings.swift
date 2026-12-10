@@ -278,10 +278,12 @@ public struct NotchBarState: Equatable, Sendable {
         self.meetingId = meetingId
     }
 
-    /// The title at the left is cut to this many characters.
-    public static let maxTitle = 16
-    /// The calendar name at the right is cut to this many characters.
-    public static let maxCalendarName = 12
+    /// For a meeting: the calendar name and the rest of the right side (the
+    /// countdown). The bar draws `right` whole when it fits, else
+    /// `rightRest` alone; no text is cut with "…" (`TileTextFit`).
+    public var rightName: String?
+    public var rightRest: String?
+
     public static let noMeetings = "no more meetings"
 
     /// `message` is shown when there is no meeting to show (for example
@@ -300,9 +302,11 @@ public struct NotchBarState: Equatable, Sendable {
         if let message { return NotchBarState(kind: .message, left: message, right: "") }
         guard showsMeetings else { return NotchBarState(kind: .empty, left: "", right: "") }
         guard let m = next else { return NotchBarState(kind: .message, left: noMeetings, right: "") }
-        return NotchBarState(kind: .meeting, left: cut(m.title, maxTitle),
-                             right: "\(cut(m.calendarName, maxCalendarName)) · \(m.countdown)",
-                             urgency: m.urgency, calendarColor: m.color, meetingId: m.id)
+        var s = NotchBarState(kind: .meeting, left: m.title, right: "\(m.calendarName) · \(m.countdown)",
+                              urgency: m.urgency, calendarColor: m.color, meetingId: m.id)
+        s.rightName = m.calendarName
+        s.rightRest = m.countdown
+        return s
     }
 
     /// Recording time as "00:12" (minutes and seconds), "1:02:03" from one
@@ -311,10 +315,6 @@ public struct NotchBarState: Equatable, Sendable {
         let total = max(0, Int(now.timeIntervalSince(since)))
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
-    }
-
-    static func cut(_ s: String, _ max: Int) -> String {
-        s.count <= max ? s : String(s.prefix(max - 1)) + "…"
     }
 
     /// The bar flashes while its meeting is red and not acknowledged.
