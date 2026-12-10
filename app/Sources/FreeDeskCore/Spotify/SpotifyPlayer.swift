@@ -296,12 +296,29 @@ public struct SpotifyTileText: Equatable, Sendable {
     /// Spotify green.
     public var playing: Bool
 
-    public init(label: String, glyph: String? = nil, value: String, tone: SpotifyTone, playing: Bool = false) {
+    /// The value in two parts for a tile that is too narrow for it
+    /// (`TileTextFit`): the track name, and the artist, which is dropped
+    /// first. For a state without a track: the value and no detail.
+    public var title: String
+    public var detail: String?
+
+    public init(label: String, glyph: String? = nil, value: String, tone: SpotifyTone, playing: Bool = false,
+                title: String? = nil, detail: String? = nil) {
         self.label = label
         self.glyph = glyph
         self.value = value
         self.tone = tone
         self.playing = playing
+        self.title = title ?? value
+        self.detail = detail
+    }
+
+    /// The text of a track with its name and artist as title and detail.
+    static func track(label: String, glyph: String?, _ t: SpotifyTrack, tone: SpotifyTone, playing: Bool = false) -> SpotifyTileText {
+        let name = t.name.isEmpty ? t.artist : t.name
+        let artist = t.name.isEmpty || t.artist.isEmpty ? nil : t.artist
+        return SpotifyTileText(label: label, glyph: glyph, value: SpotifyDisplay.trackLine(t), tone: tone, playing: playing,
+                               title: name, detail: artist)
     }
 }
 
@@ -329,11 +346,11 @@ public enum SpotifyDisplay {
         case .notInstalled:
             return SpotifyTileText(label: label, value: "not installed", tone: .faint)
         case .notRunning(let last):
-            return SpotifyTileText(label: "\(label) · closed", glyph: playGlyph,
-                                   value: last.map { trackLine($0.track) } ?? "not running", tone: .faint)
+            if let last { return .track(label: "\(label) · closed", glyph: playGlyph, last.track, tone: .faint) }
+            return SpotifyTileText(label: "\(label) · closed", glyph: playGlyph, value: "not running", tone: .faint)
         case .starting(let last):
             if let last {
-                return SpotifyTileText(label: "\(label) · starting", glyph: playGlyph, value: trackLine(last.track), tone: .faint)
+                return .track(label: "\(label) · starting", glyph: playGlyph, last.track, tone: .faint)
             }
             return SpotifyTileText(label: "\(label) · starting", value: "starting…", tone: .faint)
         case .waiting:
@@ -349,8 +366,8 @@ public enum SpotifyDisplay {
                 return SpotifyTileText(label: label, glyph: playGlyph, value: "nothing playing", tone: .faint)
             }
             let playing = s.playback == .playing
-            return SpotifyTileText(label: label, glyph: playing ? pauseGlyph : playGlyph, value: trackLine(track),
-                                   tone: playing ? .normal : .faint, playing: playing)
+            return .track(label: label, glyph: playing ? pauseGlyph : playGlyph, track,
+                          tone: playing ? .normal : .faint, playing: playing)
         }
     }
 

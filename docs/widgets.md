@@ -70,7 +70,7 @@ normal text color.
 | `text` | `label` (small, in capitals), `value` (one line), `level` |
 | `metrics` | `cells`: 1 to 3 of `{ "label", "value", "level" }`; the value is shown in a small square, the labels in the tool tip |
 | `icon` | `glyph` (an SF Symbols name, or up to 4 characters), `label`, `level` |
-| `item` | `title` (required), `label`, `detail`, `level`. The most pressing item of a list: the label line (for example "Chores · 3") above "title · detail" (for example "Pay the bill · overdue 1 d"). When the line is too long, the title is shortened and the detail stays whole; the tool tip has the full line. The tile is up to 240 points wide. A level tints the whole tile and colors the line: `warn` amber, `bad` red. |
+| `item` | `title` (required), `label`, `detail`, `level`. The most pressing item of a list: the label line (for example "Chores · 3") above "title · detail" (for example "Pay the bill · overdue 1 d"). The tile grows up to 240 points to show the whole line. When the line is still too long, the detail is left out; when the title alone is too long, it wraps onto two lines. No text is cut with "…"; only a title that needs more than two lines at 240 points ends after the second line (at a word). The tool tip has the full line (`TileTextFit`; the calendar and Spotify tiles follow the same rule). A level tints the whole tile and colors the line: `warn` amber, `bad` red. |
 
 ### Panels
 

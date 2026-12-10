@@ -117,13 +117,14 @@ struct SpotifyDisplayTests {
         var paused = playing
         paused.playback = .paused
         let track = "Example Track · Example Artist"
+        let name = "Example Track", artist = "Example Artist"
         let cases: [(SpotifyStatus, SpotifyTileText)] = [
-            (.running(playing), .init(label: "Spotify", glyph: "❚❚", value: track, tone: .normal, playing: true)),
-            (.running(paused), .init(label: "Spotify", glyph: "▶", value: track, tone: .faint)),
+            (.running(playing), .init(label: "Spotify", glyph: "❚❚", value: track, tone: .normal, playing: true, title: name, detail: artist)),
+            (.running(paused), .init(label: "Spotify", glyph: "▶", value: track, tone: .faint, title: name, detail: artist)),
             (.running(SpotifySnapshot(playback: .stopped)), .init(label: "Spotify", glyph: "▶", value: "nothing playing", tone: .faint)),
-            (.notRunning(last: last), .init(label: "Spotify · closed", glyph: "▶", value: track, tone: .faint)),
+            (.notRunning(last: last), .init(label: "Spotify · closed", glyph: "▶", value: track, tone: .faint, title: name, detail: artist)),
             (.notRunning(last: nil), .init(label: "Spotify · closed", glyph: "▶", value: "not running", tone: .faint)),
-            (.starting(last: last), .init(label: "Spotify · starting", glyph: "▶", value: track, tone: .faint)),
+            (.starting(last: last), .init(label: "Spotify · starting", glyph: "▶", value: track, tone: .faint, title: name, detail: artist)),
             (.starting(last: nil), .init(label: "Spotify · starting", value: "starting…", tone: .faint)),
             (.waiting, .init(label: "Spotify", value: "waiting for Spotify…", tone: .faint)),
             (.permissionDenied, .init(label: "Spotify", value: "needs Automation", tone: .warn)),

@@ -107,30 +107,25 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
             return Self.height
         case .item(let label, let title, let detail, _):
             let l = PanelDrawing.width(labelText(label), Self.labelFont) * 1.08 + (labelIcon?.advance ?? 0)
-            let v = PanelDrawing.width(Self.itemValue(title: title, detail: detail), Self.valueFont)
-            return min(Self.itemMaxWidth, max(80, ceil(max(l, v)) + 18))
+            let minWidth = min(Self.itemMaxWidth, max(80, ceil(l) + 18))
+            return Self.itemLayout(title: title, detail: detail, minWidth: minWidth).width
         }
     }
 
-    /// The widest an `item` tile gets; a longer title is shortened.
+    /// The widest an `item` tile gets; a longer title drops its detail,
+    /// then wraps onto two lines (`TileTextFit`).
     static let itemMaxWidth: CGFloat = 240
+    /// The distance between the two value lines of a wrapped title.
+    static let secondLineDistance: CGFloat = 13
+
+    static func itemLayout(title: String, detail: String?, minWidth: CGFloat) -> TileTextFit.Layout {
+        TileTextFit.layout(title: title, detail: detail, minWidth: minWidth, maxWidth: itemMaxWidth, padding: 18,
+                           measure: { PanelDrawing.width($0, valueFont) })
+    }
 
     static func itemValue(title: String, detail: String?) -> String {
         guard let detail, !detail.isEmpty else { return title }
         return "\(title) · \(detail)"
-    }
-
-    /// "title · detail" in `width`: the title is shortened first, so the
-    /// detail stays whole as long as it fits by itself.
-    static func fittedItemValue(title: String, detail: String?, width: CGFloat, font: NSFont) -> String {
-        let full = itemValue(title: title, detail: detail)
-        guard let detail, !detail.isEmpty, PanelDrawing.width(full, font) > width else {
-            return PanelDrawing.truncate(full, width, font)
-        }
-        let tail = " · \(detail)"
-        let titleWidth = width - PanelDrawing.width(tail, font)
-        guard titleWidth >= PanelDrawing.width("ab…", font) else { return PanelDrawing.truncate(full, width, font) }
-        return PanelDrawing.truncate(title, titleWidth, font) + tail
     }
 
     private func textWidth(label: String, value: String) -> CGFloat {
@@ -181,8 +176,8 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
             drawIcon(glyph: glyph, label: label, color: PanelDrawing.color(level))
             drawCornerAge()
         case .item(let label, let title, let detail, let level):
-            let value = Self.fittedItemValue(title: title, detail: detail, width: bounds.width - 16, font: Self.valueFont)
-            drawText(label: label, value: value, valueColor: level == nil ? Theme.ink : Self.metricColors(level).1)
+            let fit = Self.itemLayout(title: title, detail: detail, minWidth: bounds.width)
+            drawText(label: label, lines: fit.lines, valueColor: level == nil ? Theme.ink : Self.metricColors(level).1)
         }
 
         drawRunningDot()
@@ -196,8 +191,15 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
     }
 
     private func drawText(label: String, value: String, valueColor: NSColor) {
+        drawText(label: label, lines: [PanelDrawing.truncate(value, bounds.width - 16, Self.valueFont)], valueColor: valueColor)
+    }
+
+    /// The label line above one or two value lines, as one block centered
+    /// vertically.
+    private func drawText(label: String, lines: [String], valueColor: NSColor) {
         let w = bounds.width - 16
-        let layout = TileTextLayout(in: bounds, x: 8)
+        let extra = CGFloat(max(0, lines.count - 1)) * Self.secondLineDistance
+        let layout = TileTextLayout(in: bounds, x: 8, below: extra)
         let labelOrigin = layout.labelOrigin
         var labelX = labelOrigin.x
         if let icon = labelIcon {
@@ -209,7 +211,10 @@ final class WidgetTileView: NSView, PointerHoverSyncing {
             labelAttr.append(NSAttributedString(string: " · \(age)", attributes: [.font: Self.labelFont, .foregroundColor: Theme.warn, .kern: 0.7]))
         }
         labelAttr.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
-        PanelDrawing.text(PanelDrawing.truncate(value, w, Self.valueFont), layout.valueOrigin, Self.valueFont, valueColor)
+        for (i, line) in lines.enumerated() {
+            PanelDrawing.text(line, NSPoint(x: layout.valueOrigin.x, y: layout.valueOrigin.y - CGFloat(i) * Self.secondLineDistance),
+                              Self.valueFont, valueColor)
+        }
     }
 
     /// The data age of an icon or metrics tile (they have no label line):

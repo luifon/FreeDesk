@@ -671,7 +671,22 @@ final class SpotifyTileFace: TileFace {
     init(widget: SpotifyWidget) { self.widget = widget }
 
     static let width = SpotifyWidget.tileWidth
-    var tileWidth: CGFloat { Self.width }
+    /// The approved width, wider (up to `WidgetTileView.itemMaxWidth`) for
+    /// a long track name; the lyrics tile keeps the approved width, so the
+    /// Dock does not move at every line.
+    var tileWidth: CGFloat {
+        if widget.showLyrics, widget.shownLyrics != nil { return Self.width }
+        return trackFit(SpotifyDisplay.tile(widget.status), minWidth: Self.width).width
+    }
+
+    /// The value lines of the track tile: "name · artist", the name alone,
+    /// or the name on two lines (`TileTextFit`).
+    private func trackFit(_ text: SpotifyTileText, minWidth: CGFloat) -> TileTextFit.Layout {
+        let glyph = text.glyph.map { PanelDrawing.width($0 + " ", WidgetTileView.valueFont) } ?? 0
+        return TileTextFit.layout(title: text.title, detail: text.detail, minWidth: minWidth,
+                                  maxWidth: WidgetTileView.itemMaxWidth, padding: 2 * Self.inset + glyph,
+                                  measure: { PanelDrawing.width($0, WidgetTileView.valueFont) })
+    }
     var toolTip: String? { SpotifyDisplay.toolTip(widget.status) }
 
     /// Spotify green (#1DB954).
@@ -710,9 +725,11 @@ final class SpotifyTileFace: TileFace {
         let w = bounds.width - 2 * Self.inset
         let labelFont = WidgetTileView.labelFont
         let valueFont = WidgetTileView.valueFont
-        // The label line, the value line and the position bar are one block,
-        // centered vertically (`TileTextLayout`).
-        let layout = TileTextLayout(in: bounds, x: bounds.minX + Self.inset, below: Self.barGap + Self.barHeight)
+        let lines = trackFit(text, minWidth: bounds.width).lines
+        let extra = CGFloat(max(0, lines.count - 1)) * WidgetTileView.secondLineDistance
+        // The label line, the value lines and the position bar are one
+        // block, centered vertically (`TileTextLayout`).
+        let layout = TileTextLayout(in: bounds, x: bounds.minX + Self.inset, below: Self.barGap + Self.barHeight + extra)
 
         // Label line: the mark, centered on the label's capital letters, then
         // `SPOTIFY`.
@@ -721,10 +738,13 @@ final class SpotifyTileFace: TileFace {
         let mark = NSRect(x: labelOrigin.x, y: middle - Self.markSize / 2, width: Self.markSize, height: Self.markSize)
         SpotifyMark.draw(in: mark, color: Self.green, ink: Theme.surface)
         let labelX = mark.maxX + TileLabelIcon.gap
-        let label = PanelDrawing.truncate(text.label.uppercased(), (w - (labelX - labelOrigin.x)) / 1.08, labelFont)
-        PanelDrawing.text(label, NSPoint(x: labelX, y: labelOrigin.y), labelFont, Theme.faint, kern: 0.7)
+        // "SPOTIFY · CLOSED": the state part is left out when it does not fit.
+        let fullLabel = text.label.uppercased()
+        let shownLabel = PanelDrawing.width(fullLabel, labelFont) * 1.08 <= w - (labelX - labelOrigin.x)
+            ? fullLabel : (fullLabel.components(separatedBy: TileTextFit.separator).first ?? fullLabel)
+        PanelDrawing.text(shownLabel, NSPoint(x: labelX, y: labelOrigin.y), labelFont, Theme.faint, kern: 0.7)
 
-        // Value line: the play glyph in the state color, then the track.
+        // Value lines: the play glyph in the state color, then the track.
         var x = layout.valueOrigin.x
         let valueY = layout.valueOrigin.y
         if let glyph = text.glyph {
@@ -732,8 +752,10 @@ final class SpotifyTileFace: TileFace {
             PanelDrawing.text(g, NSPoint(x: x, y: valueY), valueFont, stateColor)
             x += PanelDrawing.width(g, valueFont)
         }
-        PanelDrawing.text(PanelDrawing.truncate(text.value, bounds.maxX - Self.inset - x, valueFont),
-                          NSPoint(x: x, y: valueY), valueFont, Self.color(text.tone))
+        for (i, line) in lines.enumerated() {
+            PanelDrawing.text(line, NSPoint(x: x, y: valueY - CGFloat(i) * WidgetTileView.secondLineDistance),
+                              valueFont, Self.color(text.tone))
+        }
 
         drawBar(in: bounds, bottom: layout.bottom, stateColor: stateColor)
     }
@@ -757,11 +779,17 @@ final class SpotifyTileFace: TileFace {
         // The same block as the normal tile, with the current line in the
         // place of the label line and the next line in the place of the value.
         let layout = TileTextLayout(in: bounds, x: x, below: Self.barGap + Self.barHeight, labelFont: Self.lyricFont)
-        PanelDrawing.text(PanelDrawing.truncate(lines.current, w, Self.lyricFont), layout.labelOrigin, Self.lyricFont,
-                          playing ? Self.lyricInk : Theme.muted)
-        if let next = lines.next {
-            PanelDrawing.text(PanelDrawing.truncate(next, w, Self.nextLyricFont), layout.valueOrigin, Self.nextLyricFont,
-                              Self.nextLyricInk)
+        // No "…": a line sung now that is too wide takes both lines (the
+        // next line is left out); a next line that is too wide is left out.
+        let measure: (String) -> CGFloat = { PanelDrawing.width($0, Self.lyricFont) }
+        let current = TileTextFit.layout(title: lines.current, detail: nil, minWidth: bounds.width, maxWidth: bounds.width,
+                                         padding: 2 * Self.inset, measure: measure).lines
+        let ink = playing ? Self.lyricInk : Theme.muted
+        PanelDrawing.text(current[0], layout.labelOrigin, Self.lyricFont, ink)
+        if current.count > 1 {
+            PanelDrawing.text(current[1], layout.valueOrigin, Self.lyricFont, ink)
+        } else if let next = lines.next, PanelDrawing.width(next, Self.nextLyricFont) <= w {
+            PanelDrawing.text(next, layout.valueOrigin, Self.nextLyricFont, Self.nextLyricInk)
         }
         drawBar(in: bounds, bottom: layout.bottom, stateColor: stateColor)
     }
