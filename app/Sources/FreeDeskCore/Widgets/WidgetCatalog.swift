@@ -127,13 +127,32 @@ public enum WidgetCatalog {
 
     public static func notchPage(_ id: String) -> WidgetCatalogEntry? { notchPages.first { $0.id == id } }
 
-    public static func isNotchPage(_ id: String, config c: FreeDeskConfig) -> Bool { c.notch.pages.contains(id) }
+    public enum NotchPageState: Equatable, Sendable {
+        /// Not in `notch.pages`.
+        case notListed
+        /// In `notch.pages`, but the notch is off (`notch.enabled` false).
+        case listedNotchOff
+        /// In `notch.pages` and the notch is on.
+        case shown
+    }
+
+    public static func notchPageState(_ id: String, config c: FreeDeskConfig) -> NotchPageState {
+        guard c.notch.pages.contains(id) else { return .notListed }
+        return c.notch.enabled ? .shown : .listedNotchOff
+    }
+
+    /// True only when the page is listed and the notch is on.
+    public static func isNotchPage(_ id: String, config c: FreeDeskConfig) -> Bool {
+        notchPageState(id, config: c) == .shown
+    }
 
     /// The configuration with page `id` at the end of `notch.pages`; its
     /// `widgets.custom` entry is added when missing, and an existing entry
     /// gets the `notch` surface. Nothing else of an existing entry changes.
-    public static func addingNotchPage(_ id: String, in config: FreeDeskConfig) -> FreeDeskConfig {
+    /// `turningNotchOn` also sets `notch.enabled`.
+    public static func addingNotchPage(_ id: String, in config: FreeDeskConfig, turningNotchOn: Bool = false) -> FreeDeskConfig {
         var c = config
+        if turningNotchOn { c.notch.enabled = true }
         guard let e = notchPage(id), let cw = e.customWidget else { return c }
         if let i = c.widgets.custom.firstIndex(where: { $0.id == cw.id }) {
             if !c.widgets.custom[i].surfaces.contains(.notch) { c.widgets.custom[i].surfaces.append(.notch) }

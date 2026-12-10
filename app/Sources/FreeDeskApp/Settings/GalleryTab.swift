@@ -85,12 +85,26 @@ private struct NotchPageCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            Button(on ? "✓ In the notch" : "+ Show in the notch") {
-                model.draft = on ? WidgetCatalog.removingNotchPage(entry.id, in: model.draft)
-                    : WidgetCatalog.addingNotchPage(entry.id, in: model.draft)
+            if model.draft.notch.enabled {
+                Button(on ? "✓ In the notch" : "+ Show in the notch") {
+                    model.draft = on ? WidgetCatalog.removingNotchPage(entry.id, in: model.draft)
+                        : WidgetCatalog.addingNotchPage(entry.id, in: model.draft)
+                }
+                .buttonStyle(FDButtonStyle(selected: on))
+                .help(on ? "Remove the \(entry.name) page from the notch panel" : "Add the \(entry.name) page to the notch panel")
+            } else {
+                // The notch is off: no page shows, so the card does not
+                // report the page as shown and offers to turn the notch on.
+                Text(WidgetCatalog.notchPageState(entry.id, config: model.draft) == .listedNotchOff
+                     ? "The notch bar is off, so this page does not show (it is in the notch's pages)."
+                     : "The notch bar is off (Settings › Widgets › Notch), so no notch page shows.")
+                    .font(SettingsStyle.control).foregroundStyle(SettingsStyle.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Turn the notch on and show \(entry.name)") {
+                    model.draft = WidgetCatalog.addingNotchPage(entry.id, in: model.draft, turningNotchOn: true)
+                }
+                .buttonStyle(FDButtonStyle())
             }
-            .buttonStyle(FDButtonStyle(selected: on))
-            .help(on ? "Remove the \(entry.name) page from the notch panel" : "Add the \(entry.name) page to the notch panel")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)

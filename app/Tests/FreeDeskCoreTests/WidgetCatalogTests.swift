@@ -130,3 +130,19 @@ struct GalleryShownTests {
         #expect(!WidgetCatalog.isShown("agents", in: "w", config: c))
     }
 }
+
+@Suite("Widget gallery: notch pages with the notch off")
+struct NotchOffPageTests {
+    @Test("With the notch off a listed page is not shown; adding it can turn the notch on")
+    func notchOff() {
+        var c = FreeDeskConfig.defaults
+        c.notch.enabled = false
+        c = WidgetCatalog.addingNotchPage("weather", in: c)
+        #expect(c.notch.pages.contains("weather"))
+        #expect(!WidgetCatalog.isNotchPage("weather", config: c))
+        #expect(WidgetCatalog.notchPageState("weather", config: c) == .listedNotchOff)
+        c = WidgetCatalog.addingNotchPage("weather", in: c, turningNotchOn: true)
+        #expect(c.notch.enabled && WidgetCatalog.isNotchPage("weather", config: c))
+        #expect(WidgetCatalog.notchPageState("weather", config: c) == .shown)
+    }
+}
