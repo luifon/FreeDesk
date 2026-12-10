@@ -1,0 +1,93 @@
+# Agents producer
+
+The producer of FreeDesk's "Agents" widget. It reads the coding-agent sessions
+in [Orca](https://orca.dev) through Orca's command-line tool every 10 seconds
+and writes `widgets/agents.widget.json` (a `list` widget,
+`docs/widgets.md`). The widget lists the main sessions that do not work now
+and wait for you:
+
+| Badge | Meaning |
+|---|---|
+| needs approval (red) | Orca's status is "permission". |
+| unread | Orca marks the session unread. |
+| interrupted | An agent of the session was interrupted. |
+| finished | The producer saw the session work and then stop, and it was not the session shown in Orca then. |
+
+Worker sessions (worktrees with a parent) are never listed. A click on a row
+opens the session in Orca. **Clear** marks the session read in Orca; it is
+listed again only after it works and stops again.
+
+## Requirements
+
+- Orca, installed in `/Applications/Orca.app` or `~/Applications/Orca.app`
+  (or its `orca` tool in `PATH`, or the path in the `ORCA_BIN` variable of
+  the job).
+- Node.js 18 or later.
+
+Without Orca the widget shows "needs Orca" and the steps to set it up; the
+list fills at the first poll after Orca is installed.
+
+## Install
+
+```sh
+producers/agents/install.sh
+```
+
+It copies the producer to `~/.local/share/freedesk/producers/agents/`,
+writes `~/.local/bin/freedesk-agents` (it runs the producer with the Node.js
+that install.sh found), and starts the launchd job
+`dev.freedesk.producer.agents`. Run it again after an update of this folder.
+When a job of that name already exists and runs another program, install.sh
+leaves it unchanged and says so; `--replace` replaces it and keeps the old
+file as `dev.freedesk.producer.agents.plist.before-install`.
+
+Then add the widget in FreeDesk: Settings › Widget gallery › Agents. The
+gallery adds these entries to `config.json` when they are missing:
+
+```json
+"widgets": { "custom": [
+  { "id": "agents", "file": "agents.widget.json", "surfaces": ["dock"], "dismissUntilChanged": true }
+] },
+"actions": {
+  "agents.clear": { "command": ["freedesk-agents", "clear", "{itemId}", "{itemVersion}"] },
+  "agents.open": { "command": ["freedesk-agents", "open", "{itemId}"] }
+}
+```
+
+FreeDesk finds `freedesk-agents` in `~/.local/bin`.
+
+## Settings
+
+`~/Library/Application Support/FreeDesk/agents-config.json` (optional):
+
+```json
+{ "hide": ["scratch", "my-repo/experiment"], "pollSeconds": 10 }
+```
+
+- `hide`: sessions that are never listed, by name (any project) or by
+  `<project>/<name>`. The panel's note lists the hidden ones, so they can be
+  found again.
+- `pollSeconds`: seconds between polls, at least 3.
+
+## Files
+
+In `~/Library/Application Support/FreeDesk/` (or in `FREEDESK_SUPPORT_DIR`):
+
+| File | Meaning |
+|---|---|
+| `widgets/agents.widget.json` | The widget; written with a temporary file and a rename. |
+| `producers/agents-state.json` | The poll counter, each session's last stop, and the clears. |
+| `producers/agents.lock` | A folder; one run at a time reads and writes the state. |
+| `agents-config.json` | The settings above. |
+
+How a clear and the ordering of polls work is described at the top of
+`freedesk-agents-emit.mjs`.
+
+## Tests
+
+```sh
+node --test producers/agents/
+```
+
+The tests use synthetic Orca readings and a fake `orca` program in a
+temporary folder.

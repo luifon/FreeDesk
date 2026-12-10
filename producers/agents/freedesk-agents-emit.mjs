@@ -1,0 +1,514 @@
+#!/usr/bin/env node
+// freedesk-agents-emit: the producer of the FreeDesk "agents" widget (a
+// file-fed `list` widget, freedesk.widget/1). It lists the coding-agent
+// sessions in Orca (orca.dev) that wait for you, read through Orca's
+// command-line tool. Installed by producers/agents/install.sh; see
+// producers/agents/README.md.
+//
+// Commands:
+//   freedesk-agents-emit.mjs watch                    poll Orca every pollSeconds (launchd job)
+//   freedesk-agents-emit.mjs [emit]                   one poll
+//   freedesk-agents-emit.mjs clear <itemId> <version> clear the row the user saw
+//   freedesk-agents-emit.mjs open <itemId>            open the session in Orca
+// FreeDesk runs clear and open through the actions "agents.clear" and
+// "agents.open" in its config.json.
+//
+// Without Orca's command-line tool (Orca not installed), every poll writes a
+// widget that says so and how to set it up; the list fills at the first poll
+// after Orca is installed.
+//
+// Identity. A session is one Orca worktree instance: the item id and the
+// state key are Orca's identity key ("wt2:<host>:<instanceId>"), and Orca
+// commands select it with "identity:<key>". A worktree created again at the
+// same path has a new instance id, so it is a new session: it does not get
+// the old session's clear, and a clear of the old row cannot reach it.
+//
+// What is listed: main sessions (no parentWorktreeId, not archived), minus
+// the hide list, that do not work now and wait on the user:
+//   needs approval  Orca status "permission"
+//   unread          Orca's unread flag
+//   interrupted     an agent was interrupted
+//   finished        this producer saw the session working and then stopped,
+//                   and the session was not the one shown in Orca then
+//
+// Order of events. Every poll and every clear takes the next number of one
+// counter (`seq`) in the state file, under the lock, before the poll reads
+// Orca. All ordering uses these numbers; no Orca time and no clock time is
+// compared. A poll that sees status "working" records `workingSeq`; the next
+// poll that sees the session not working records a stop (`stopSeq`) and the
+// working poll that came before it (`stopWorkingSeq`).
+//
+// Clear. A cleared session is listed again ONLY when this producer saw it
+// working at a poll that started after the clear (stopWorkingSeq > clear.seq)
+// and then saw it stop. A changed prompt, pane, Orca time or unread flag never
+// lists it again. A turn that starts and ends between two polls is not seen;
+// polls run every 10 seconds (agents-config.json "pollSeconds").
+// The row's version is its stopSeq. "clear" refuses when the session stopped
+// again after the user saw the row (the version differs), so a newer turn
+// is never hidden by a click on an older row. "clear" first records the clear
+// in the state file and rewrites the widget (under the lock), then marks the
+// session read in Orca; if Orca refuses, it removes that clear again.
+//
+// Files (all in ~/Library/Application Support/FreeDesk/, or in the folder
+// that FREEDESK_SUPPORT_DIR names, as for FreeDesk itself):
+//   widgets/agents.widget.json   output (temp file + rename)
+//   producers/agents-state.json  counter, sessions, clears, last Orca reading
+//   agents-config.json           { "hide": ["<name>" or "<project>/<name>"], "pollSeconds": 10 }
+// Times in the widget (changedAt, "stopped hh:mm") are clock times for
+// display and for FreeDesk's own dismissal only.
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFile } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { withLock } from "./freedesk-producer-lock.mjs";
+
+export const ORCA_BUNDLE_ID = "com.stablyai.orca";
+export const STATE_VERSION = 2;
+export const MAX_ROWS = 500;          // FreeDesk shows at most 500 list items
+const STALE_AFTER_S = 120;
+const REWRITE_AFTER_MS = 60_000;      // rewrite an unchanged widget this often (asOf)
+const FORGET_AFTER_POLLS = 30 * 24 * 360;   // about 30 days at one poll per 10 s
+
+export function paths(home = os.homedir(), env = process.env) {
+  const override = env.FREEDESK_SUPPORT_DIR;
+  const fd = override && path.isAbsolute(override) ? override : path.join(home, "Library/Application Support/FreeDesk");
+  return {
+    fd,
+    widget: path.join(fd, "widgets/agents.widget.json"),
+    state: path.join(fd, "producers/agents-state.json"),
+    config: path.join(fd, "agents-config.json"),
+    lock: path.join(fd, "producers/agents.lock"),
+  };
+}
+
+const log = (m) => console.log(`${new Date().toISOString()} agents: ${m}`);
+
+// ---------- pure logic (tested in freedesk-agents-emit.test.mjs) ----------
+
+export const isMain = (w) => !w.parentWorktreeId && w.isArchived !== true;
+export const projectOf = (w) => w.repo || path.basename(w.path || "") || "session";
+export const nameOf = (w) => w.displayName || (w.branch || "").replace(/^refs\/heads\//, "") || path.basename(w.path || "") || projectOf(w);
+
+/// The session key: Orca's identity key, else the worktree id with the
+/// instance id.
+export function keyOf(w) {
+  if (w.identity?.key) return w.identity.key;
+  return `${w.worktreeId}|${w.worktreeInstanceId ?? ""}`;
+}
+
+/// The Orca selector for a session.
+export function selectorOf(w) {
+  return w.identity?.key ? `identity:${w.identity.key}` : `id:${w.worktreeId}`;
+}
+
+/// True when the hide list names this session: "<name>" for any project, or
+/// "<project>/<name>".
+export function isHidden(w, hide) {
+  const name = nameOf(w).toLowerCase();
+  const full = `${projectOf(w)}/${nameOf(w)}`.toLowerCase();
+  return hide.some((h) => {
+    const x = String(h).trim().toLowerCase();
+    return x !== "" && (x === name || x === full);
+  });
+}
+
+/// The fields of one Orca row that the widget needs (no prompts or answers).
+export function trim(w) {
+  return {
+    worktreeId: w.worktreeId, worktreeInstanceId: w.worktreeInstanceId ?? null,
+    identity: w.identity?.key ? { key: w.identity.key } : null,
+    repo: w.repo, path: w.path, branch: w.branch, displayName: w.displayName,
+    parentWorktreeId: w.parentWorktreeId ?? null, childWorktreeIds: w.childWorktreeIds || [],
+    isArchived: w.isArchived === true, isActive: w.isActive === true, unread: w.unread === true,
+    status: w.status, lastActivityAt: w.lastActivityAt ?? null,
+    agents: (w.agents || []).map((a) => ({ state: a.state, agentType: a.agentType, interrupted: a.interrupted === true, stateStartedAt: a.stateStartedAt ?? null })),
+  };
+}
+
+/// A clock time for the label of a session's last stop when this producer
+/// did not see the stop itself (first reading): Orca's latest agent state
+/// time, else its last activity. Used for display only.
+export function labelTime(w, now) {
+  let t = null;
+  for (const a of w.agents || []) if (a.state !== "working" && typeof a.stateStartedAt === "number" && (t === null || a.stateStartedAt > t)) t = a.stateStartedAt;
+  t ??= typeof w.lastActivityAt === "number" ? w.lastActivityAt : now;
+  return Math.min(t, now);
+}
+
+export function emptyState() {
+  return { version: STATE_VERSION, seq: 0, sessions: {}, last: [] };
+}
+
+/// Upgrades a state file of the first version (keyed by worktreeId, with
+/// clock times). Its clears are kept as clears made before the first poll of
+/// the new version, so those sessions stay cleared until they work again.
+export function migrate(raw) {
+  if (raw?.version === STATE_VERSION) return raw;
+  const s = emptyState();
+  s.legacyClears = {};
+  for (const [id, v] of Object.entries(raw?.sessions || {})) {
+    if (v?.clearedAt != null && (v.stoppedAt ?? 0) <= v.clearedAt) s.legacyClears[id] = v.clearedAt;
+  }
+  return s;
+}
+
+/// Advances the state for one poll numbered `seq` (already taken from the
+/// counter) at clock time `now`. Returns a new state.
+export function advance(state, worktrees, seq, now) {
+  const prev = state.sessions || {};
+  const sessions = {};
+  const legacy = { ...(state.legacyClears || {}) };
+  for (const w of worktrees) {
+    if (!isMain(w)) continue;
+    const key = keyOf(w);
+    const p = prev[key];
+    const working = w.status === "working";
+    let s;
+    if (!p) {
+      s = { selector: selectorOf(w), working, workingSeq: working ? seq : null, stopSeq: working ? null : seq,
+            stopWall: working ? null : labelTime(w, now), stopWorkingSeq: null, finished: false, clear: null };
+      if (legacy[w.worktreeId] != null) {
+        s.clear = { seq, wall: legacy[w.worktreeId], version: String(s.stopSeq) };
+        delete legacy[w.worktreeId];
+      }
+    } else {
+      s = { ...p, selector: selectorOf(w) };
+      if (working) {
+        s.working = true;
+        s.workingSeq = seq;
+        s.finished = false;
+      } else if (p.working) {
+        s.working = false;
+        s.stopSeq = seq;
+        s.stopWall = now;
+        s.stopWorkingSeq = p.workingSeq;
+        s.finished = w.isActive !== true;
+      }
+    }
+    if (w.isActive === true) s.finished = false;
+    s.seenSeq = seq;
+    sessions[key] = s;
+  }
+  // Keep sessions missing from this reading (Orca can omit a host for a
+  // while); forget them after about 30 days of polls.
+  for (const [key, s] of Object.entries(prev)) {
+    if (!(key in sessions) && seq - (s.seenSeq ?? 0) < FORGET_AFTER_POLLS) sessions[key] = s;
+  }
+  const out = { version: STATE_VERSION, seq: Math.max(state.seq || 0, seq), sessions, last: worktrees.filter(isMain).map(trim) };
+  if (Object.keys(legacy).length) out.legacyClears = legacy;
+  return out;
+}
+
+/// True while a clear covers the session's current state.
+export function isCleared(s) {
+  if (!s?.clear) return false;
+  const workedAfter = s.stopWorkingSeq != null && s.stopWorkingSeq > s.clear.seq;
+  return !(workedAfter && s.stopSeq > s.clear.seq);
+}
+
+/// Why the session waits on the user, or null.
+export function waitingState(w, s) {
+  if (w.status === "working") return null;
+  if (w.status === "permission") return "needs approval";
+  if (w.unread === true) return "unread";
+  if ((w.agents || []).some((a) => a.interrupted === true)) return "interrupted";
+  if (s?.finished) return "finished";
+  return null;
+}
+
+/// The row's version: the observation number of the stop it shows.
+export const versionOf = (s) => String(s?.stopSeq ?? 0);
+
+/// The clock time FreeDesk compares with its dismissal. A row that shows
+/// while a clear exists (it worked after the clear, or it is a newer stop
+/// than the cleared row) must be later than that dismissal, whatever the
+/// clock did since.
+export function changedAtOf(s, now) {
+  const stop = s?.stopWall ?? now;
+  return s?.clear ? Math.max(stop, s.clear.wall + 1000) : stop;
+}
+
+const iso = (ms) => new Date(ms).toISOString();
+
+function clock(ms, now) {
+  const d = new Date(ms);
+  const sameDay = new Date(now).toDateString() === d.toDateString();
+  const hm = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return sameDay ? hm : `${d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} ${hm}`;
+}
+
+/// The widget document for an Orca reading and the state after it.
+export function buildWidget(worktrees, state, hide, now) {
+  const main = worktrees.filter(isMain);
+  const present = new Set(worktrees.map((w) => w.worktreeId));
+  const rows = [];
+  const hidden = [];
+  const working = [];
+  for (const w of main) {
+    if (isHidden(w, hide)) { hidden.push(nameOf(w)); continue; }
+    if (w.status === "working") { working.push(`${projectOf(w)}/${nameOf(w)}`); continue; }
+    const s = state.sessions?.[keyOf(w)];
+    const st = waitingState(w, s);
+    if (!st || isCleared(s)) continue;
+    rows.push({ w, s, st });
+  }
+  // Needs approval first, then the latest stop first (observation order).
+  rows.sort((a, b) => (a.st === "needs approval" ? 0 : 1) - (b.st === "needs approval" ? 0 : 1)
+    || (b.s?.stopSeq ?? 0) - (a.s?.stopSeq ?? 0));
+  const approvals = rows.filter((r) => r.st === "needs approval").length;
+  const items = rows.slice(0, MAX_ROWS).map(({ w, s, st }) => {
+    const engine = (w.agents || []).at(-1)?.agentType || "";
+    const workers = (w.childWorktreeIds || []).filter((c) => present.has(c)).length;
+    const meta = [projectOf(w), engine, workers ? `${workers} worker${workers === 1 ? "" : "s"}` : "no workers",
+      `stopped ${clock(s?.stopWall ?? now, now)}`].filter(Boolean).join(" · ");
+    return {
+      id: keyOf(w),
+      version: versionOf(s),
+      changedAt: iso(changedAtOf(s, now)),
+      title: nameOf(w),
+      meta,
+      badge: { text: st, level: st === "needs approval" ? "bad" : "warn" },
+      open: { action: "agents.open" },
+      actions: [{ id: "agents.clear", label: "Clear", dismiss: true }],
+    };
+  });
+  const n = rows.length;
+  const note = [
+    `Hidden by your list: ${hidden.length ? hidden.join(", ") : "none"}.`,
+    `Working now (not listed): ${working.length ? working.join(", ") : "none"}.`,
+    "A click on a row opens that session in Orca. Clear marks it read in Orca; it returns only after it works and stops again.",
+  ];
+  if (n > MAX_ROWS) note.unshift(`The first ${MAX_ROWS} of ${n} are listed.`);
+  return {
+    format: "freedesk.widget/1",
+    id: "agents",
+    title: "Agents",
+    asOf: iso(now),
+    staleAfter: STALE_AFTER_S,
+    tile: { kind: "text", label: "Agents", value: `${n} waiting`, ...(n ? { level: approvals ? "bad" : "warn" } : {}) },
+    panel: {
+      kind: "list",
+      header: `${n} waiting · main sessions only`,
+      empty: "All main sessions clear. Workers (worktrees with a parent) are never listed.",
+      groups: [{ items }],
+      note: note.join(" "),
+    },
+  };
+}
+
+/// Records a clear of `key` at the version the user saw. Returns
+/// { state, clear } or throws when the row changed.
+export function recordClear(state, key, version, now) {
+  const s = state.sessions?.[key];
+  if (!s) throw new Error("this session is no longer in Orca's list");
+  if (versionOf(s) !== String(version)) throw new Error("the session stopped again after this row was shown; the list now shows the new stop");
+  const seq = (state.seq || 0) + 1;
+  const clear = { seq, wall: now, version: String(version) };
+  return {
+    state: { ...state, seq, sessions: { ...state.sessions, [key]: { ...s, clear, finished: false } } },
+    clear,
+  };
+}
+
+/// Removes a clear again (Orca refused to mark the session read), when it is
+/// still the same clear.
+export function undoClear(state, key, clear) {
+  const s = state.sessions?.[key];
+  if (!s?.clear || s.clear.seq !== clear.seq) return state;
+  return { ...state, sessions: { ...state.sessions, [key]: { ...s, clear: null } } };
+}
+
+/// The document without asOf, to tell whether a rewrite is needed.
+export const contentOf = (doc) => JSON.stringify({ ...doc, asOf: null });
+
+// ---------- files, Orca ----------
+
+export function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) {
+    if (e.code === "ENOENT") return fallback;
+    throw new Error(`cannot read ${file}: ${e.message}`);
+  }
+}
+
+export function writeJsonAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+export function readConfig(file) {
+  const c = readJson(file, {});
+  return {
+    hide: Array.isArray(c.hide) ? c.hide.filter((x) => typeof x === "string") : [],
+    pollSeconds: Number.isFinite(c.pollSeconds) && c.pollSeconds >= 3 ? c.pollSeconds : 10,
+  };
+}
+
+/// Orca's command-line tool: ORCA_BIN, the tool inside Orca.app (in
+/// /Applications or ~/Applications), then `orca` in the usual folders and in
+/// PATH. null when none exists (Orca is not installed).
+export function orcaPath(env = process.env, home = os.homedir(), exists = fs.existsSync) {
+  const candidates = [
+    env.ORCA_BIN,
+    "/Applications/Orca.app/Contents/Resources/bin/orca",
+    path.join(home, "Applications/Orca.app/Contents/Resources/bin/orca"),
+    "/usr/local/bin/orca", "/opt/homebrew/bin/orca", path.join(home, ".local/bin/orca"),
+    ...(env.PATH || "").split(":").filter((d) => path.isAbsolute(d)).map((d) => path.join(d, "orca")),
+  ];
+  for (const p of candidates) if (p && exists(p)) return p;
+  return null;
+}
+
+/// The message of the widget while Orca is not installed.
+export const NO_ORCA = {
+  tile: "needs Orca",
+  empty: "Orca is not installed. This widget lists the coding-agent sessions in Orca that wait for you.",
+  note: "To set it up: install Orca from orca.dev and open it once. This producer looks for Orca's command-line tool "
+    + "in /Applications/Orca.app (or ~/Applications/Orca.app); the list fills at the next poll, within 10 seconds. "
+    + "Details: producers/agents/README.md in the FreeDesk repository.",
+};
+
+/// The widget document while Orca is not installed.
+export function noOrcaWidget(now) {
+  return {
+    format: "freedesk.widget/1",
+    id: "agents",
+    title: "Agents",
+    asOf: iso(now),
+    staleAfter: STALE_AFTER_S,
+    tile: { kind: "text", label: "Agents", value: NO_ORCA.tile, level: "warn" },
+    panel: { kind: "list", header: "Orca not found", empty: NO_ORCA.empty, groups: [], note: NO_ORCA.note },
+  };
+}
+
+function requireOrca() {
+  const p = orcaPath();
+  if (!p) throw new Error("Orca is not installed (orca.dev)");
+  return p;
+}
+
+export function run(program, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(program, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({ ok: !err, code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr), error: err });
+    });
+  });
+}
+
+/// The first useful line of a failed command, for FreeDesk's item status.
+export function failureLine(r) {
+  let text = r.stderr.trim() || r.stdout.trim();
+  try {
+    const j = JSON.parse(r.stdout);
+    if (j?.error?.message) text = j.error.message;
+  } catch {}
+  return (text.split("\n").find((l) => l.trim()) || r.error?.message || `exit ${r.code}`).trim().slice(0, 300);
+}
+
+async function readOrca() {
+  const r = await run(requireOrca(), ["worktree", "ps", "--json", "--limit", "5000"], 8_000);
+  if (!r.ok) throw new Error(`orca worktree ps failed: ${failureLine(r)}`);
+  const wts = JSON.parse(r.stdout)?.result?.worktrees;
+  if (!Array.isArray(wts)) throw new Error("orca worktree ps: no worktrees in the answer");
+  return wts;
+}
+
+function loadState(p) {
+  return migrate(readJson(p.state, emptyState()));
+}
+
+let lastWrite = { content: null, at: 0 };
+
+function publish(p, doc, force = false) {
+  const content = contentOf(doc);
+  const t = performance.now();
+  if (!force && content === lastWrite.content && t - lastWrite.at < REWRITE_AFTER_MS) return false;
+  writeJsonAtomic(p.widget, doc);
+  lastWrite = { content, at: t };
+  return true;
+}
+
+/// One poll: under the lock, take the next number, read Orca, advance, write.
+export async function poll(p = paths(), { force = true, findOrca = orcaPath } = {}) {
+  return withLock(p.lock, async () => {
+    if (!findOrca()) {
+      // Orca is not installed: say so in the widget; the state stays as it is.
+      const doc = noOrcaWidget(Date.now());
+      publish(p, doc, force);
+      return doc;
+    }
+    let state = loadState(p);
+    const seq = (state.seq || 0) + 1;
+    state = { ...state, seq };
+    // Save the number before reading Orca: a clear that waits for this lock
+    // gets a later number than this poll.
+    writeJsonAtomic(p.state, state);
+    const worktrees = await readOrca();
+    const now = Date.now();
+    state = advance(state, worktrees, seq, now);
+    writeJsonAtomic(p.state, state);
+    const doc = buildWidget(worktrees, state, readConfig(p.config).hide, now);
+    publish(p, doc, force);
+    return doc;
+  });
+}
+
+export async function clear(key, version, p = paths()) {
+  // 1. Record the clear and rewrite the widget from the last reading.
+  const recorded = await withLock(p.lock, async () => {
+    const { state, clear } = recordClear(loadState(p), key, version, Date.now());
+    writeJsonAtomic(p.state, state);
+    publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
+    return { clear, selector: state.sessions[key].selector };
+  });
+  // 2. Mark it read in Orca; undo the clear when Orca refuses.
+  const r = await run(requireOrca(), ["worktree", "set", "--worktree", recorded.selector, "--read", "--json"], 10_000);
+  if (r.ok) { log(`cleared ${key} at observation ${recorded.clear.seq}`); return; }
+  await withLock(p.lock, async () => {
+    const state = undoClear(loadState(p), key, recorded.clear);
+    writeJsonAtomic(p.state, state);
+    publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
+  });
+  throw new Error(`Orca did not mark it read: ${failureLine(r)}`);
+}
+
+export async function open(key, p = paths()) {
+  const s = loadState(p).sessions?.[key];
+  const selector = s?.selector || `identity:${key}`;
+  const r = await run(requireOrca(), ["worktree", "activate", "--worktree", selector, "--json"], 10_000);
+  if (!r.ok) throw new Error(`Orca did not open it: ${failureLine(r)}`);
+  await run("/usr/bin/open", ["-b", ORCA_BUNDLE_ID], 5_000);
+}
+
+async function watch(p = paths()) {
+  log("watching");
+  for (;;) {
+    const started = performance.now();
+    try { await poll(p, { force: false }); } catch (e) { log(e.message); }
+    const waitMs = readConfig(p.config).pollSeconds * 1000 - (performance.now() - started);
+    await new Promise((r) => setTimeout(r, Math.max(1000, waitMs)));
+  }
+}
+
+async function main(argv) {
+  const [cmd = "emit", id, version] = argv;
+  try {
+    if (cmd === "watch") await watch();
+    else if (cmd === "emit") { const doc = await poll(); log(`wrote ${doc.tile.value}`); }
+    else if (cmd === "clear" && id && version !== undefined) await clear(id, version);
+    else if (cmd === "open" && id) await open(id);
+    else {
+      console.error("usage: freedesk-agents-emit.mjs watch | emit | clear <itemId> <version> | open <itemId>");
+      process.exit(2);
+    }
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  await main(process.argv.slice(2));
+}
