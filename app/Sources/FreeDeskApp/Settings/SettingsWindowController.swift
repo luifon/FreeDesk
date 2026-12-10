@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import FreeDeskCore
 import SwiftUI
 
 /// Opens and keeps the one Settings window.
@@ -37,9 +38,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // A menu item's action runs while the menu is still closing; the
         // activation is done on the next turn of the run loop.
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.bringForward(attempt: 1) }
+            MainActor.assumeIsolated {
+                self?.request = ActivationRequest()
+                self?.bringForward()
+            }
         }
     }
+
+    /// The pending request to bring Settings forward. It records whether
+    /// FreeDesk became active since the request, so the check 0.3 seconds
+    /// later does not take focus back after the user switched to another
+    /// app (`ActivationRequest`).
+    private var request: ActivationRequest?
+    private var activeObserver: NSObjectProtocol?
 
     /// Opens the widget gallery; `welcome` adds the note for a new install.
     func showGallery(welcome: Bool) {
@@ -48,8 +59,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         show(tab: .gallery)
     }
 
-    private func bringForward(attempt: Int) {
+    private func bringForward() {
         guard let window else { return }
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                                    object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.request?.didBecomeActive() }
+            }
+        }
+        request?.sent()
+        // Already active (opened from FreeDesk's own window): no
+        // notification comes, and nothing needs to be retried.
+        if NSApp.isActive { request?.didBecomeActive() }
         NSApp.activate(ignoringOtherApps: true)
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
@@ -57,13 +78,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         clearInitialFocus()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let window = self.window, window.isVisible else { return }
-                if NSApp.isActive && window.isKeyWindow { return }
-                if attempt < 2 {
-                    freedeskLog("settings: the window did not get focus (app active: \(NSApp.isActive)); trying again")
-                    self.bringForward(attempt: attempt + 1)
-                } else {
-                    freedeskLog("settings: the window is in front but has no keyboard focus (app active: \(NSApp.isActive))")
+                guard let self, let window = self.window, window.isVisible, let request = self.request else { return }
+                switch request.check() {
+                case .done:
+                    self.request = nil
+                case .retry:
+                    freedeskLog("settings: FreeDesk did not become active after the request; trying again")
+                    self.bringForward()
+                case .giveUp:
+                    self.request = nil
+                    freedeskLog("settings: FreeDesk did not become active; the window is in front without keyboard focus")
                 }
             }
         }
