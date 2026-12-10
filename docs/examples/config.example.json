@@ -129,5 +129,5 @@
     "en": "opt+shift+space",
     "command": ["/usr/local/bin/example-dictate"]
   },
-  "notch": { "pages": ["meetings", "news", "weather", "finance"] }
+  "notch": { "enabled": true, "pages": ["meetings", "news", "weather", "finance"] }
 }

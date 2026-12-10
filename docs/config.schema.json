@@ -47,6 +47,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "enabled": { "type": "boolean", "description": "false: FreeDesk shows no notch bar and no notch panel; the pages are kept. Default true." },
         "pages": {
           "type": "array",
           "minItems": 1,

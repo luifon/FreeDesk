@@ -188,6 +188,13 @@ An empty list turns dictation off. Details (keys, paste, Secure Input) are in
 
 ### `notch`
 
+`enabled` (default `true`): `false` turns the notch off. FreeDesk then
+draws no bar in the menu bar and no notch panel, and the notch does not read
+the calendar. `pages` stays in the file, so `true` brings the bar back with
+the same pages, at once. Settings › Widgets › Notch has the same switch. With
+the notch off, Settings opens from the Dock's right-click menu or by opening
+FreeDesk again.
+
 `pages`: the expanded notch pages in order: `meetings`, or the id of a
 `widgets.custom` entry whose `surfaces` include `notch` (news, weather and
 finance are such widgets; see `docs/widgets.md`). A widget page is shown once

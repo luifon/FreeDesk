@@ -22,7 +22,13 @@ struct WidgetsTab: View {
         VStack(alignment: .leading, spacing: 4) {
             TabTitle(text: "Widgets")
 
-            SectionTitle(text: "Notch pages")
+            SectionTitle(text: "Notch")
+            FieldRow(label: "Notch bar") {
+                FDCheckbox(label: "Show the bar around the camera notch and its panel", isOn: $model.draft.notch.enabled)
+            }
+            Note(text: model.draft.notch.enabled
+                 ? "The bar shows the next meeting or the dictation state; hover over it to open the pages below."
+                 : "Off: FreeDesk shows nothing in the menu bar. The pages below are kept and come back when the bar is turned on. Settings stays available from the Dock's right-click menu and by opening FreeDesk again.")
             FieldRow(label: "Pages, in order", issues: model.issues(under: JSONPath("notch.pages"))) {
                 WrapLayout(spacing: 4) {
                     ForEach(model.draft.notch.pages, id: \.self) { page in

@@ -7,6 +7,10 @@ one page per entry of
 `notch.pages` in `config.json` (meetings, news, weather, finance, and any
 file-fed widget with the `notch` surface).
 
+`notch.enabled: false` in `config.json` (Settings › Widgets › Notch, "Show
+the bar around the camera notch") removes the bar and the panel; `true`
+brings them back with the same pages (`docs/config.md`).
+
 The look follows the Nucleus terminal and tiles style of the approved mock:
 JetBrains Mono, a near-black panel, amber page dots, and the header of the
 panels above the Dock (`┌── TITLE` in the accent amber, the header text at

@@ -207,7 +207,7 @@ struct ConfigValidationTests {
         ("unknown built-in quick action", { $0["quickActions"] = .array([.object(JSONObject([
             ("label", .string("x")), ("icon", .string("bolt")), ("builtIn", .string("teleport"))]))]) },
          "quickActions[0].builtIn",
-         "unknown built-in action \"teleport\"; expected one of dictate-pt, dictate-en, focus-start, mic-mute, switch-workspace, save-layout"),
+         "unknown built-in action \"teleport\"; expected one of dictate-pt, dictate-en, focus-start, mic-mute, switch-workspace, save-layout, dock-settings"),
         ("dictation key", { $0["dictation"]?["pt"] = .string("opt+space+x") },
          "dictation.pt", "\"opt+space+x\" has two keys (\"space\" and \"x\"); use one"),
         ("dictation key equals workspace key", { $0["dictation"]?["en"] = .string("cmd+opt+2") },

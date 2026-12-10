@@ -33,7 +33,8 @@ extension FreeDeskConfig {
         }
         if let o = r.object("dictation") { c.dictation = DictationSettings.read(o) }
         if let o = r.object("notch") {
-            c.notch = NotchSettings(pages: o.stringList("pages", default: NotchSettings().pages))
+            c.notch = NotchSettings(enabled: o.bool("enabled", default: true),
+                                    pages: o.stringList("pages", default: NotchSettings().pages))
             o.finish()
         } else {
             // Without a notch section: the default pages that this file's
@@ -58,7 +59,7 @@ extension FreeDeskConfig {
         o["actions"] = .object(actionsObject)
         o["quickActions"] = .array(quickActions.map { $0.json() })
         o["dictation"] = dictation.json()
-        o["notch"] = .object(JSONObject([("pages", .strings(notch.pages))]))
+        o["notch"] = .object(JSONObject([("enabled", .bool(notch.enabled)), ("pages", .strings(notch.pages))]))
         return unknownKeys.applied(to: .object(o))
     }
 }

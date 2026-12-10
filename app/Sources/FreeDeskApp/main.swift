@@ -57,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appConfig: AppConfig!
     private var settings: SettingsWindowController!
     private var configSubscription: AnyCancellable?
+    private var notchEnabledSubscription: AnyCancellable?
+    /// `notch.enabled`: false shows no notch bar and no notch panel.
+    private var notchEnabled = true
     /// Notch pages from the configuration, in order.
     private var notchPages: [String] = NotchSettings().pages
     /// A feature that reads the calendar is turned on (`usesCalendar`): the
@@ -114,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         space.windows = [panel]
 
         applyCollapsedFrame()
+        applyNotchEnabled()
         openSettingsFromEnvironment()
 
         startDictationState()
@@ -188,8 +192,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The Dock (P3): its windows, the macOS Dock hiding and restore.
         DockRuntime.shared.start(appConfig: appConfig) { [weak self] tab in self?.settings.show(tab: tab) }
         notchPages = appConfig.active.notch.pages
+        notchEnabled = appConfig.active.notch.enabled
         calendarInUse = appConfig.active.usesCalendar
         startWidgets()
+        notchEnabledSubscription = appConfig.$config
+            .map { $0.active.notch.enabled }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                self.notchEnabled = enabled
+                self.applyNotchEnabled()
+            }
         configSubscription = appConfig.$config
             .map { ($0.active.notch.pages, $0.active.usesCalendar) }
             .removeDuplicates { $0 == $1 }
@@ -488,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// card. It changes only the flashing parts.
     private func updateFlash() {
         guard bandView != nil, carousel != nil else { return }
-        let needed = NotchFlash.needsTimer(bar: bandView.state, cards: lastCards, acknowledged: acknowledged,
+        let needed = notchEnabled && NotchFlash.needsTimer(bar: bandView.state, cards: lastCards, acknowledged: acknowledged,
                                            expanded: isExpanded, meetingsPageShown: carousel.showsMeetings)
         if needed {
             if flashTimer == nil {
@@ -612,7 +626,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Shows or removes the notch bar for `notch.enabled`. Off: the panel
+    /// is collapsed and taken off the screen, so nothing of it shows and it
+    /// takes no hover or click; the flash timer stops. On: the bar is
+    /// ordered in again at its collapsed size.
+    private func applyNotchEnabled() {
+        guard panel != nil else { return }
+        if notchEnabled {
+            openWork?.cancel()
+            applyCollapsedFrame()
+            panel.orderFrontRegardless()
+            // Put the window into the space above the menu bar again, as
+            // at start (after it was ordered in).
+            space.windows = []
+            space.windows = [panel]
+            log("notch: on")
+        } else {
+            openWork?.cancel()
+            closeWork?.cancel()
+            if isExpanded { setExpanded(false) }
+            panel.orderOut(nil)
+            flashTimer?.invalidate()
+            flashTimer = nil
+            log("notch: off (notch.enabled is false)")
+        }
+    }
+
     private func setExpanded(_ expanded: Bool, force: Bool = false) {
+        if expanded && !notchEnabled { return }
         guard expanded != isExpanded || force else { return }
         if !expanded {
             endReasonMode()

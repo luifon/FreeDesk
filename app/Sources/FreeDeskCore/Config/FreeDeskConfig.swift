@@ -556,9 +556,15 @@ public struct NotchSettings: Equatable, Sendable {
     /// Pages that FreeDesk draws itself. Every other page is the id of a
     /// `widgets.custom` entry whose surfaces include `notch`.
     public static let builtInPages = ["meetings"]
+    /// False: FreeDesk draws no notch bar and no notch panel. The pages
+    /// stay in the file, so turning it on again restores them.
+    public var enabled: Bool
     /// Pages of the expanded notch panel, in order.
     public var pages: [String]
-    public init(pages: [String] = NotchSettings.builtInPages) { self.pages = pages }
+    public init(enabled: Bool = true, pages: [String] = NotchSettings.builtInPages) {
+        self.enabled = enabled
+        self.pages = pages
+    }
 
     /// The pages the configuration can list: the built-in pages and the
     /// custom widgets shown in the notch.
