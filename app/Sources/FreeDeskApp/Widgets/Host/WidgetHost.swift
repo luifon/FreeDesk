@@ -283,6 +283,16 @@ final class WidgetHost {
         for tile in liveTiles { tile.isOpen = machine.openTile == key(tile) }
     }
 
+    /// Opens the panel of the first tile of `widgetId`, as a click does
+    /// (`FREEDESK_MOCK_OPEN_WIDGET`, for screenshots). False when no tile
+    /// of that widget is on screen.
+    @discardableResult
+    func openPanel(widgetId: String) -> Bool {
+        guard let t = liveTiles.first(where: { $0.widgetId == widgetId && $0.window != nil }) else { return false }
+        clicked(t, at: ProcessInfo.processInfo.systemUptime)
+        return true
+    }
+
     private func openPanel(for tile: WidgetTileView) {
         closePanel(notifyMachine: false)
         let source: WidgetPanelSource = builtIn(tile.widgetId)?.makePanel()

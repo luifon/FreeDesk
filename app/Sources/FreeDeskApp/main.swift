@@ -136,6 +136,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showWidgetStripFromEnvironment()
             }
             updateCalendarUse()
+            if let id = ProcessInfo.processInfo.environment["FREEDESK_MOCK_OPEN_WIDGET"], !id.isEmpty {
+                // Opens one Dock widget's panel, as a click on its tile,
+                // once the Dock has laid out its tiles.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    MainActor.assumeIsolated {
+                        if self?.widgetHost.openPanel(widgetId: id) != true {
+                            self?.log("FREEDESK_MOCK_OPEN_WIDGET: no tile of \(id) in the Dock")
+                        }
+                    }
+                }
+            }
             if ProcessInfo.processInfo.environment["FREEDESK_MOCK_EXPAND"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self else { return }

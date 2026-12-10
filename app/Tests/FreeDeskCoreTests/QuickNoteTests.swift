@@ -150,6 +150,35 @@ private func line(_ id: String, _ text: String, _ at: String) -> String {
         #expect(pruned?.removed == 1)
     }
 
+    // MARK: Remove
+
+    @Test func removingDropsEveryLineOfTheIdAndKeepsTheRest() {
+        let text = "garbage line\n"
+            + line("a", "keep", "2026-10-01T10:00:00Z")
+            + line("b", "remove", "2026-10-02T10:00:00Z")
+            + line("b", "copy of the same id", "2026-10-03T10:00:00Z")
+        let result = QuickNoteQueue.removing(Data(text.utf8), id: "b")
+        #expect(result.map { String(decoding: $0.data, as: UTF8.self) }
+                == "garbage line\n" + line("a", "keep", "2026-10-01T10:00:00Z"))
+        #expect(result?.removed == 2)
+        #expect(QuickNoteQueue.removing(Data(text.utf8), id: "missing") == nil)
+    }
+
+    @Test func storeRemoveRewritesTheQueueFile() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuickNoteStore(folder: folder)
+        let a = try store.append(text: "first", now: qnDate("2026-12-04T13:00:00Z"), id: "a")
+        _ = try store.append(text: "second", now: qnDate("2026-12-04T13:01:00Z"), id: "b")
+        #expect(try store.remove(id: "b") == 1)
+        #expect(try store.readQueue().notes == [a])
+        #expect(try store.remove(id: "b") == 0)
+        let attributes = try FileManager.default.attributesOfItem(atPath: store.queueURL.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".tmp") }
+        #expect(leftovers.isEmpty)
+    }
+
     // MARK: Store
 
     @Test func appendCreatesTheFileAndAddsOneLinePerNote() throws {

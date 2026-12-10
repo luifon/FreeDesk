@@ -390,3 +390,11 @@ are never in this repo. Both commands log to
   check the change while FreeDesk runs).
 - `FREEDESK_TEST_DOCK_RESTART`: simulated launchctl failures for the macOS
   Dock restart (see "The macOS Dock").
+- `FREEDESK_SUPPORT_DIR=<absolute folder>`: FreeDesk reads and writes all its
+  files (config.json, widget files, notes) in that folder in place of
+  `~/Library/Application Support/FreeDesk/`. A missing `config.json` is
+  created with the new-install defaults, so with `FREEDESK_MOCK=1` this
+  shows a new install without touching the user's files.
+- `FREEDESK_MOCK_OPEN_WIDGET=<widget id>` (mock mode): opens the panel of
+  that widget's first Dock tile 1.5 seconds after the start, as a click
+  does, for screenshots.

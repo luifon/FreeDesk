@@ -17,7 +17,7 @@ final class QuickNotePanelView: NSView, WidgetPanelContent {
     static let noteFont = Theme.mono(10)
     static let inputHeight: CGFloat = 3 * 15 + 10
     static let gap: CGFloat = 6
-    static let note = "A note leaves this list when the program that sorts the queue marks it done. "
+    static let note = "A note leaves this list when the program that sorts the queue marks it done, or when you remove it with ×. "
         + "The queue is quick-notes.jsonl in FreeDesk's support folder."
 
     private let inputScroll = NSScrollView()
@@ -324,10 +324,47 @@ final class QuickNoteRowsView: NSView {
 
     private func timeWidth() -> CGFloat { ceil(PanelDrawing.width("28 Nov 2025", Self.timeFont)) }
 
+    // MARK: Remove
+
+    static let removeSymbol = "×"
+    static let removeSize: CGFloat = 16
+    static let confirmText = "Remove this note from the queue?"
+    static let confirmYes = "Remove"
+    static let confirmNo = "Keep"
+    static let buttonFont = Theme.mono(10)
+
+    /// The note whose Remove was clicked: its row asks for a confirmation.
+    private var confirming: String?
+    /// The control under the pointer.
+    private enum Control: Equatable { case remove(String), yes(String), no(String) }
+    private var hoverControl: Control?
+    /// The control frames of the last draw.
+    private var controls: [(control: Control, rect: NSRect)] = []
+
+    /// The time, a gap, the Remove button.
+    private func rightColumnWidth() -> CGFloat { timeWidth() + 8 + Self.removeSize + 6 }
+
+    private var confirmLineHeight: CGFloat { 22 + 4 }
+
+    private func buttonWidth(_ title: String) -> CGFloat { ceil(PanelDrawing.width(title, Self.buttonFont)) + 16 }
+
+    private func drawButton(_ title: String, _ rect: NSRect, hover: Bool, destructive: Bool) {
+        let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+        let accent = destructive ? Theme.down : Theme.amber
+        (hover ? accent.withAlphaComponent(0.12) : NSColor(hex: 0x1b1b1b)).setFill()
+        path.fill()
+        path.lineWidth = 1
+        (hover ? accent : Theme.border2).setStroke()
+        path.stroke()
+        let a = NSAttributedString(string: title, attributes: [.font: Self.buttonFont, .foregroundColor: hover ? accent : Theme.ink])
+        let s = a.size()
+        a.draw(at: NSPoint(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2))
+    }
+
     /// Every wrapped line of the note; each line of the note wraps on its
     /// own, so line breaks show.
     private func allLines(_ note: QuickNote, width: CGFloat) -> [String] {
-        let w = width - timeWidth() - 8
+        let w = width - rightColumnWidth()
         var out: [String] = []
         for part in note.text.split(separator: "\n", omittingEmptySubsequences: true) {
             out += PanelDrawing.wrapped(String(part), width: w, font: Self.textFont, maxLines: QuickNoteText.maxExpandedLines)
@@ -342,21 +379,28 @@ final class QuickNoteRowsView: NSView {
         var lines = Array(all.prefix(shown))
         var last = lines.removeLast()
         if last.hasSuffix("…") { last.removeLast() }
-        lines.append(PanelDrawing.truncate(last + "…", width - timeWidth() - 8, Self.textFont))
+        lines.append(PanelDrawing.truncate(last + "…", width - rightColumnWidth(), Self.textFont))
         return (lines, true)
     }
 
     func contentHeight(width: CGFloat) -> CGFloat {
         let n = notes
         guard !n.isEmpty else { return lineH + Self.rowPad * 2 }
-        return n.reduce(0) { $0 + CGFloat(shownLines($1, width: width).lines.count) * lineH + Self.rowPad * 2 }
+        return n.reduce(0) { $0 + rowHeight($1, width: width) }
+    }
+
+    private func rowHeight(_ note: QuickNote, width: CGFloat) -> CGFloat {
+        CGFloat(shownLines(note, width: width).lines.count) * lineH + Self.rowPad * 2
+            + (confirming == note.id ? confirmLineHeight : 0)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width
         let n = notes
         rowFrames = []
+        controls = []
         expanded.formIntersection(n.map(\.id))
+        if let c = confirming, !n.contains(where: { $0.id == c }) { confirming = nil }
         guard !n.isEmpty else {
             PanelDrawing.text(Self.empty, NSPoint(x: 0, y: Self.rowPad), Self.textFont, Theme.faint)
             return
@@ -365,9 +409,20 @@ final class QuickNoteRowsView: NSView {
         var y: CGFloat = 0
         for (i, note) in n.enumerated() {
             let (lines, foldable) = shownLines(note, width: w)
-            let h = CGFloat(lines.count) * lineH + Self.rowPad * 2
+            let h = rowHeight(note, width: w)
             let rect = NSRect(x: 0, y: y, width: w, height: h)
             rowFrames.append((note.id, rect, foldable))
+            let removeRect = NSRect(x: w - Self.removeSize, y: y + Self.rowPad + (lineH - Self.removeSize) / 2,
+                                    width: Self.removeSize, height: Self.removeSize)
+            controls.append((.remove(note.id), removeRect))
+            let confirmY = y + Self.rowPad + CGFloat(lines.count) * lineH + 4
+            let noW = buttonWidth(Self.confirmNo), yesW = buttonWidth(Self.confirmYes)
+            let noRect = NSRect(x: w - noW, y: confirmY, width: noW, height: 22)
+            let yesRect = NSRect(x: noRect.minX - 6 - yesW, y: confirmY, width: yesW, height: 22)
+            if confirming == note.id {
+                controls.append((.yes(note.id), yesRect))
+                controls.append((.no(note.id), noRect))
+            }
             defer { y += h }
             guard y + h >= dirtyRect.minY, y <= dirtyRect.maxY else { continue }
             if foldable && hoverId == note.id {
@@ -386,7 +441,25 @@ final class QuickNoteRowsView: NSView {
             let time = NSAttributedString(string: QuickNoteText.time(note.createdAt, now: now),
                                           attributes: [.font: Self.timeFont, .foregroundColor: Theme.faint])
             let ts = time.size()
-            time.draw(at: NSPoint(x: w - ts.width, y: y + Self.rowPad + (lineH - ts.height) / 2))
+            time.draw(at: NSPoint(x: removeRect.minX - 6 - ts.width, y: y + Self.rowPad + (lineH - ts.height) / 2))
+            // Remove: a × in a small box, red with a pointer on hover.
+            let removeHover = hoverControl == .remove(note.id) || confirming == note.id
+            let box = NSBezierPath(roundedRect: removeRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            if removeHover {
+                Theme.down.withAlphaComponent(0.12).setFill(); box.fill()
+                box.lineWidth = 1
+                Theme.down.setStroke(); box.stroke()
+            }
+            let x = NSAttributedString(string: Self.removeSymbol,
+                                       attributes: [.font: Self.textFont, .foregroundColor: removeHover ? Theme.down : Theme.faint])
+            let xs = x.size()
+            x.draw(at: NSPoint(x: removeRect.midX - xs.width / 2, y: removeRect.midY - xs.height / 2))
+            if confirming == note.id {
+                let q = NSAttributedString(string: Self.confirmText, attributes: [.font: Self.buttonFont, .foregroundColor: Theme.ink])
+                q.draw(at: NSPoint(x: 0, y: yesRect.midY - q.size().height / 2))
+                drawButton(Self.confirmYes, yesRect, hover: hoverControl == .yes(note.id), destructive: true)
+                drawButton(Self.confirmNo, noRect, hover: hoverControl == .no(note.id), destructive: false)
+            }
         }
     }
 
@@ -405,19 +478,39 @@ final class QuickNoteRowsView: NSView {
         rowFrames.first { $0.foldable && $0.rect.contains(p) }?.id
     }
 
+    private func control(at p: NSPoint) -> Control? {
+        controls.first { $0.rect.contains(p) }?.control
+    }
+
     override func mouseMoved(with event: NSEvent) {
-        let id = foldableRow(at: convert(event.locationInWindow, from: nil))
-        if id != hoverId { hoverId = id; needsDisplay = true }
-        (id != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+        let p = convert(event.locationInWindow, from: nil)
+        let c = control(at: p)
+        let id = c == nil ? foldableRow(at: p) : nil
+        if id != hoverId || c != hoverControl { hoverId = id; hoverControl = c; needsDisplay = true }
+        (id != nil || c != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hoverId != nil { hoverId = nil; needsDisplay = true }
+        if hoverId != nil || hoverControl != nil { hoverId = nil; hoverControl = nil; needsDisplay = true }
         NSCursor.arrow.set()
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let id = foldableRow(at: convert(event.locationInWindow, from: nil)) else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if let c = control(at: p) {
+            switch c {
+            case .remove(let id): confirming = confirming == id ? nil : id
+            case .no: confirming = nil
+            case .yes(let id):
+                confirming = nil
+                MainActor.assumeIsolated { widget.removeNote(id) }
+            }
+            hoverControl = nil
+            onHeightChange?()
+            needsDisplay = true
+            return
+        }
+        guard let id = foldableRow(at: p) else { return }
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
         onHeightChange?()
         needsDisplay = true

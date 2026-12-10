@@ -227,12 +227,31 @@ public struct QuickNoteStore: Sendable {
                       retention: TimeInterval = QuickNoteQueue.retention) throws -> Int {
         guard let data = FileManager.default.contents(atPath: queueURL.path) else { return 0 }
         guard let result = QuickNoteQueue.pruned(data, done: done, now: now, retention: retention) else { return 0 }
+        try replaceQueue(with: result.data)
+        return result.removed
+    }
+
+    /// Removes the note `id` from the queue file (the panel's Remove), in
+    /// the same way as a prune: a new file written and flushed, renamed over
+    /// the queue, the folder flushed. Returns the number of lines removed (0
+    /// when the file has no such note).
+    @discardableResult
+    public func remove(id: String) throws -> Int {
+        guard let data = FileManager.default.contents(atPath: queueURL.path),
+              let result = QuickNoteQueue.removing(data, id: id) else { return 0 }
+        try replaceQueue(with: result.data)
+        return result.removed
+    }
+
+    /// Writes `data` to a new temporary file in the folder, flushes it,
+    /// renames it over the queue file and flushes the folder.
+    private func replaceQueue(with data: Data) throws {
         let dir = queueURL.deletingLastPathComponent()
         let temporary = dir.appendingPathComponent(".\(queueURL.lastPathComponent).\(UUID().uuidString).tmp")
         let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw StoreError.io("cannot create \(temporary.lastPathComponent): \(String(cString: strerror(errno)))") }
         var problem: String?
-        result.data.withUnsafeBytes { buffer in
+        data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
                 let n = operations.write(fd, buffer.baseAddress.map { $0 + offset }, buffer.count - offset)
@@ -256,10 +275,9 @@ public struct QuickNoteStore: Sendable {
             try? FileManager.default.removeItem(at: temporary)
             throw StoreError.io("cannot replace \(queueURL.lastPathComponent): \(message)")
         }
-        // The rename is done: the pruned notes are gone for readers. A
+        // The rename is done: the removed notes are gone for readers. A
         // failed folder sync means the old file can come back after a power
         // loss, which loses nothing; it is reported.
         if let reason = syncDirectory(dir) { throw StoreError.io(reason) }
-        return result.removed
     }
 }

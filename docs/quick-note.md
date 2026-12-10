@@ -32,6 +32,11 @@ that the panel describes; it is white otherwise.
   pointer (hover background, pointer cursor).
   Times: `14:05` today, `Tue 14:05` in the last 6 days, `28 Nov 14:05`
   earlier this year, `28 Nov 2025` before.
+- Each row has a × button at the right (red border and pointer on hover).
+  A click asks "Remove this note from the queue?" below the note, with
+  **Remove** and **Keep**. Remove deletes the note from
+  `quick-notes.jsonl` (see "Removing a note"), so no consumer gets it; Keep
+  or a second click on × closes the question. A failed removal shows in red.
 - A red line when an add failed (for example a full disk). The text stays
   in the field. When the note's line reached the file but could not be
   flushed to disk, the line says so; ⌘↩ again with the same text uses the
@@ -73,7 +78,8 @@ How FreeDesk writes it:
   (`O_APPEND`), then `fsync`. The file is created with mode 0600; when the
   append creates the file, the folder is flushed to disk too. FreeDesk shows a note
   as added only after these syncs.
-- FreeDesk rewrites the whole file only to prune done notes (see below). It
+- FreeDesk rewrites the whole file only to prune done notes and to remove
+  a note the user removed in the panel (see below). It
   writes the new content to a new temporary file in the same folder, syncs
   it, renames it over `quick-notes.jsonl`, and syncs the folder.
 - If the file does not end with a newline, FreeDesk completes the last line
@@ -164,6 +170,16 @@ it. A consumer may remove a done entry only when its id has been absent from
 lock, record the time the id was first seen absent, remove it on a later
 run). Removing an entry while the note is still in the queue brings the
 note back into the panel.
+
+### Removing a note
+
+The panel's Remove rewrites `quick-notes.jsonl` without every line of that
+note id, in the same way as a prune (new file, flushed, renamed, folder
+flushed). Unreadable lines and every other note stay. A consumer that read
+the note before the removal can still finish it and write a done entry for
+its id; FreeDesk ignores done entries whose id is not in the queue. A
+consumer should read the queue again before it acts on a note, so a note
+removed in the meantime is not filed.
 
 ## Synthetic data
 

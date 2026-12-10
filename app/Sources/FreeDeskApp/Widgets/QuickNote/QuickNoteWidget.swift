@@ -138,6 +138,22 @@ final class QuickNoteWidget: BuiltInWidgetProvider {
         }
     }
 
+    /// Removes the note `id` from the queue (the panel's Remove, after its
+    /// confirmation). The note is deleted from `quick-notes.jsonl`, so no
+    /// consumer gets it. A failure shows in red in the panel.
+    func removeNote(_ id: String) {
+        guard let store else { return }
+        do {
+            let removed = try store.remove(id: id)
+            freedeskLog("quick-note: removed note \(id) from the queue (\(removed) line\(removed == 1 ? "" : "s"))")
+            addError = nil
+        } catch {
+            addError = "Not removed: \(error)"
+            freedeskLog("quick-note: \(addError ?? "")")
+        }
+        reload()
+    }
+
     // MARK: Files
 
     /// Reads both files, removes expired done notes from the queue file,

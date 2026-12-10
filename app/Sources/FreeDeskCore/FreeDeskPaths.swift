@@ -28,9 +28,28 @@ public struct FreeDeskPaths: Sendable, Equatable {
         legacyDirectory = supportDirectory.appendingPathComponent("legacy", isDirectory: true)
     }
 
-    /// Paths for the current user's home folder; the demo folder in demo
-    /// mode (`FREEDESK_DEMO=1`).
+    /// Paths in another support folder (`FREEDESK_SUPPORT_DIR`); the legacy
+    /// folder is inside it, so nothing outside it is read or written.
+    public init(supportDirectory: URL) {
+        self.supportDirectory = supportDirectory
+        legacyDirectory = supportDirectory.appendingPathComponent("legacy", isDirectory: true)
+    }
+
+    /// The environment variable that moves every FreeDesk file to another
+    /// folder, for checks of a new install without the user's files.
+    public static let supportDirectoryVariable = "FREEDESK_SUPPORT_DIR"
+
+    /// Paths for the current user's home folder; the folder in
+    /// `FREEDESK_SUPPORT_DIR` when it is set to an absolute path; the demo
+    /// folder in demo mode (`FREEDESK_DEMO=1`).
     public static var standard: FreeDeskPaths {
+        standard(environment: ProcessInfo.processInfo.environment)
+    }
+
+    public static func standard(environment: [String: String]) -> FreeDeskPaths {
+        if let dir = environment[supportDirectoryVariable], dir.hasPrefix("/") {
+            return FreeDeskPaths(supportDirectory: URL(fileURLWithPath: dir, isDirectory: true))
+        }
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         return DemoMode.isOn ? FreeDeskPaths(demoHome: home) : FreeDeskPaths(home: home)
     }

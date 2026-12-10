@@ -264,28 +264,43 @@ public enum QuickNoteQueue {
     /// is added.
     public static func pruned(_ data: Data, done: [String: QuickNoteDone], now: Date,
                               retention: TimeInterval = retention) -> (data: Data, removed: Int)? {
-        var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true { lines.removeLast() }
+        let lines = fileLines(data)
         var count: [String: Int] = [:]
         for raw in lines {
             if case .success(let note) = parseLine(Data(raw)) { count[note.id, default: 0] += 1 }
         }
-        var kept: [Data] = []
+        return rewritten(lines) { note in
+            count[note.id] == 1 && isExpired(note.id, done: done, now: now, retention: retention)
+        }
+    }
+
+    /// The queue file's new bytes without the note `id` and the number of
+    /// lines removed, or `nil` when no readable line has that id. Every line
+    /// of the id goes (a copy on a second line is the same note); every other
+    /// line stays as it is, unreadable lines included.
+    public static func removing(_ data: Data, id: String) -> (data: Data, removed: Int)? {
+        rewritten(fileLines(data)) { $0.id == id }
+    }
+
+    private static func fileLines(_ data: Data) -> [Data.SubSequence] {
+        var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines
+    }
+
+    /// The lines without the readable notes for which `drop` is true, each
+    /// ending with a newline; `nil` when nothing is dropped.
+    private static func rewritten(_ lines: [Data.SubSequence], drop: (QuickNote) -> Bool) -> (data: Data, removed: Int)? {
+        var out = Data()
         var removed = 0
         for raw in lines {
-            if case .success(let note) = parseLine(Data(raw)), count[note.id] == 1,
-               isExpired(note.id, done: done, now: now, retention: retention) {
+            if case .success(let note) = parseLine(Data(raw)), drop(note) {
                 removed += 1
                 continue
             }
-            kept.append(Data(raw))
-        }
-        guard removed > 0 else { return nil }
-        var out = Data()
-        for line in kept {
-            out.append(line)
+            out.append(Data(raw))
             out.append(0x0A)
         }
-        return (out, removed)
+        return removed > 0 ? (out, removed) : nil
     }
 }
