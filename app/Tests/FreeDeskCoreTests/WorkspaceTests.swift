@@ -95,6 +95,8 @@ final class WorkspaceTests: XCTestCase {
         s.records.append(WindowRecord(windowId: 1, pid: 100, app: "com.example.browser", workspace: "work",
                                       frame: CGRect(x: 0, y: 30, width: 800, height: 600), display: builtIn,
                                       firstSeen: t0, lastSeen: t0))
+        // The switch that left Work minimized it.
+        s.records[0].minimizedByFreeDesk = true
         let key = WindowKey(pid: 100, windowId: 1)
         _ = SwitchPlanner.begin(&s, to: "work", now: t0)
         XCTAssertEqual(s.records[0].goal, .visible)
@@ -635,9 +637,10 @@ final class WorkspaceTests: XCTestCase {
         s = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(s))
         XCTAssertEqual(s.records.first { $0.windowId == 2 }?.goal, .minimized)
 
-        // Chrome answers again; its Work window is on screen and focused.
+        // Chrome answers again at the first scan after the restart; its Work
+        // window is on screen and focused.
         observed[1].isFocused = true
-        let r = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init())
+        let r = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init(startup: .restart))
         XCTAssertEqual(r.adopted.count, 0, "a window with an open minimize goal is never adopted")
         XCTAssertTrue(r.reminimize.contains(WindowKey(pid: 11, windowId: 2)))
         XCTAssertTrue(r.retryRestore.contains(WindowKey(pid: 11, windowId: 4)), "the Personal window is still minimized")

@@ -2,17 +2,26 @@ import AppKit
 import ApplicationServices
 import FreeDeskCore
 
-/// The running apps that have a macOS Dock icon, with their start arguments.
+/// The running apps, with their start arguments.
 @MainActor
 final class RunningApps {
     /// Start arguments do not change while a process runs; they are read once
     /// per process id.
     private var argumentCache: [pid_t: [String]] = [:]
 
-    func snapshot() -> [RunningProcess] {
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
-        let live = Set(apps.map(\.processIdentifier))
+    /// The running apps that have a Dock icon (activation policy regular).
+    func snapshot() -> [RunningProcess] { processes(regularOnly: true) }
+
+    /// Every running app with a bundle id, whatever its activation policy:
+    /// also apps without a Dock icon (accessory apps, for example a helper
+    /// process that opens one window), for window rules.
+    func snapshotAll() -> [RunningProcess] { processes(regularOnly: false) }
+
+    private func processes(regularOnly: Bool) -> [RunningProcess] {
+        let running = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let live = Set(running.map(\.processIdentifier))
         argumentCache = argumentCache.filter { live.contains($0.key) }
+        let apps = running.filter { regularOnly ? $0.activationPolicy == .regular : $0.bundleIdentifier != nil }
         return apps.map { app in
             let pid = app.processIdentifier
             if argumentCache[pid] == nil, let args = ProcessArguments.read(pid: pid) { argumentCache[pid] = args }

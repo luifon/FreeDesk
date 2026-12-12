@@ -233,8 +233,21 @@ final class SettingsModel: ObservableObject {
     /// written, so a later workspace can never show it.
     func removeWorkspace(at index: Int) {
         guard draft.workspaces.indices.contains(index) else { return }
-        removedWorkspaces.insert(draft.workspaces[index].id)
+        let id = draft.workspaces[index].id
+        removedWorkspaces.insert(id)
         draft.workspaces.remove(at: index)
+        // A rule for a workspace that no longer exists would not be valid.
+        draft.windowRules.removeAll { $0.workspace == id }
+    }
+
+    /// A new window rule for `app`, for a workspace that is not active (the
+    /// usual reason for a rule: keep a window out of the workspace in use).
+    func addWindowRule(app: AppRef) {
+        let ids = Set(draft.windowRules.map(\.id))
+        var n = draft.windowRules.count + 1
+        while ids.contains("rule-\(n)") { n += 1 }
+        let workspace = draft.workspaces.first { $0.id != activeWorkspace }?.id ?? draft.workspaces.first?.id ?? ""
+        draft.windowRules.append(WindowRule(id: "rule-\(n)", app: app, workspace: workspace))
     }
 
     private func retireRemovedLayouts() {

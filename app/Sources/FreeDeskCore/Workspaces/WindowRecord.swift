@@ -89,6 +89,16 @@ public struct WindowRecord: Codable, Equatable, Sendable {
     /// minimized by the operator; a window that a switch is still restoring
     /// does not. Optional so that older `windows.json` files still read.
     public var shownSinceActive: Bool?
+    /// Who minimized the window, as far as FreeDesk knows: `true` when
+    /// FreeDesk minimized it (a switch, a window rule, "Move to", a
+    /// re-minimize), `false` when a scan found it minimized and FreeDesk had
+    /// not done it (its app or the operator did), `nil` when the window was
+    /// on screen at the last scan. FreeDesk un-minimizes only a window that
+    /// it minimized itself: an app can hide a window by minimizing it and
+    /// ordering it out, and un-minimizing such a window puts it on screen
+    /// (measured 2026-12-12). Optional so that older `windows.json` files
+    /// still read.
+    public var minimizedByFreeDesk: Bool?
     /// Front-to-back position when the window was last on screen in its
     /// workspace (0 is the front window). A switch restores the windows from
     /// back to front, so the front window ends at the front again.
@@ -103,6 +113,10 @@ public struct WindowRecord: Codable, Equatable, Sendable {
     public var goneSince: Date?
 
     public var isAlive: Bool { goneSince == nil }
+
+    /// A switch to the window's workspace leaves it minimized: the operator
+    /// minimized it there, or its app minimized it (FreeDesk did not).
+    public var staysMinimized: Bool { minimized || minimizedByFreeDesk == false }
 
     public init(windowId: UInt32, pid: Int32, app: String, title: String? = nil, document: String? = nil,
                 subrole: String? = "AXStandardWindow", workspace: String, frame: CGRect, display: String?,

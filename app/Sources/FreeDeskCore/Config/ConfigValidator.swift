@@ -10,6 +10,7 @@ public enum ConfigValidator {
     public static func validate(_ c: FreeDeskConfig) -> [ConfigIssue] {
         var v = Collector()
         validateWorkspaces(c, &v)
+        validateWindowRules(c, &v)
         validateDock(c, &v)
         validateWidgets(c, &v)
         validateActions(c, &v)
@@ -74,6 +75,41 @@ public enum ConfigValidator {
 
             validateItems(w, path: JSONPath("workspaces").appending(n).appending("items"),
                           instanceIds: instanceIds, widgetIds: widgetIds, c, &v)
+        }
+    }
+
+    /// Window rules: a valid unique id, an app that is a bundle id or a known
+    /// instance rule, a title text that is not blank when present, and an
+    /// existing workspace.
+    static func validateWindowRules(_ c: FreeDeskConfig, _ v: inout Collector) {
+        var ids: [String: Int] = [:]
+        let instanceIds = Set(c.dock.instances.map(\.id))
+        let workspaceIds = c.workspaces.map(\.id)
+        for (n, rule) in c.windowRules.enumerated() {
+            let p = JSONPath("windowRules").appending(n)
+            if !isValidId(rule.id) {
+                v.add(p.appending("id"), rule.id.isEmpty ? "must not be empty" : "\"\(rule.id)\" may use only \(idPattern)")
+            } else if let first = ids[rule.id] {
+                v.add(p.appending("id"), "\"\(rule.id)\" is already the id of windowRules[\(first)]")
+            } else { ids[rule.id] = n }
+            switch rule.app {
+            case .bundle(let id):
+                if isBlank(id) { v.add(p.appending("app"), "must not be empty") }
+                else if id.contains(" ") || id.contains("/") {
+                    v.add(p.appending("app"), "\"\(id)\" is not a bundle id (for example com.apple.mail)")
+                }
+            case .instance(let id):
+                if !instanceIds.contains(id) {
+                    v.add(p.appending("instance"), "there is no instance rule \"\(id)\" in dock.instances")
+                }
+            }
+            if let t = rule.titleContains, isBlank(t) {
+                v.add(p.appending("titleContains"), "must not be empty; remove the key to match every window of the app")
+            }
+            if !workspaceIds.contains(rule.workspace) {
+                v.add(p.appending("workspace"), rule.workspace.isEmpty ? "must not be empty"
+                      : "no workspace has the id \"\(rule.workspace)\"; expected one of \(workspaceIds.joined(separator: ", "))")
+            }
         }
     }
 

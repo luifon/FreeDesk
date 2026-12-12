@@ -43,6 +43,15 @@
       ]
     }
   ],
+  "windowRules": [
+    {
+      "id": "chat-calls",
+      "app": "com.example.chat",
+      "titleContains": "Call",
+      "workspace": "personal"
+    },
+    { "id": "research-windows", "instance": "research", "workspace": "work" }
+  ],
   "dock": {
     "displays": "one",
     "display": "built-in",

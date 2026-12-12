@@ -95,8 +95,10 @@ public enum SwitchPlanner {
             let ref = WindowKey(pid: r.pid, windowId: r.windowId)
             guard let w = seen[ref], w.app == r.app else { unreachable += 1; unreachableWindows.append(ref); continue }
             if w.isFullScreen { continue }
-            // The operator minimized it in this workspace: it stays so.
-            if w.isMinimized && r.minimized { continue }
+            // The operator or its app minimized it (FreeDesk did not): it
+            // stays so. An app can hide a window by minimizing it and
+            // ordering it out; un-minimizing it would show it.
+            if w.isMinimized && r.staysMinimized { continue }
             var frame: CGRect?
             var display: CGRect?
             var source = FrameSource.noTarget
@@ -106,7 +108,8 @@ public enum SwitchPlanner {
                 frame = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
                 display = current
                 source = .record
-            } else if let layout,
+            } else if r.display != nil, // nil: its app put the window on no display; it stays there.
+                      let layout,
                       let i = SavedLayoutMatcher.entry(app: r.app, title: r.title, document: r.document, layout: layout,
                                                        connected: connectedDisplays, taken: taken),
                       let current = displays[layout.windows[i].display] {
@@ -140,7 +143,7 @@ public enum SwitchPlanner {
         }
         let visible = state.alive(in: to).filter { r in
             guard let w = seen[WindowKey(pid: r.pid, windowId: r.windowId)] else { return false }
-            return !w.isFullScreen && !(w.isMinimized && r.minimized)
+            return !w.isFullScreen && !(w.isMinimized && r.staysMinimized)
         }
         var front: WindowKey?
         var frontIndex = Int.max
@@ -167,7 +170,7 @@ public enum SwitchPlanner {
         for i in state.records.indices where state.records[i].isAlive {
             if state.records[i].workspace == to {
                 state.records[i].shownSinceActive = false
-                state.records[i].goal = state.records[i].minimized ? nil : .visible
+                state.records[i].goal = state.records[i].staysMinimized ? nil : .visible
             } else if state.records[i].workspace == from && from != to {
                 state.records[i].goal = .minimized
             }

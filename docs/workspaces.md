@@ -54,8 +54,16 @@ Every accessibility element gets its own messaging timeout (0.3 s when
 reading, 1 s when acting). Apps are read and acted on at the same time, each
 app at most 1 second per scan; an app that times out twice gets no further
 calls in that switch, in any phase, and a switch stops calling apps after 8
-seconds. No accessibility call runs on the main thread, and FreeDesk
-registers no accessibility observers in other apps.
+seconds. No accessibility call runs on the main thread. FreeDesk registers
+accessibility observers only in the processes that a window rule names (see
+"Window rules").
+
+A switch un-minimizes only windows that FreeDesk minimized itself. A window
+that its app or the operator minimized stays minimized. An app can hide a
+window by minimizing it and then ordering it out; Accessibility still lists
+such a window as an ordinary minimized window, and un-minimizing it puts it
+back on screen (measured on 2026-12-12). FreeDesk therefore records who
+minimized each window (`minimizedByFreeDesk` in `windows.json`).
 
 ## Apps whose window list is incomplete
 
@@ -78,7 +86,8 @@ Quitting and reopening the app usually makes it list its windows again.
 
 ## Which window belongs where
 
-- A new window belongs to the workspace that is active when it appears.
+- A new window belongs to the workspace that is active when it appears,
+  unless a window rule names another workspace.
 - "Move windows to <workspace>" in an app's right-click menu in the Dock moves
   the app's windows of the active workspace; the moved windows are minimized.
 - A window of another workspace that is un-minimized by hand (from the app's
@@ -90,6 +99,51 @@ Quitting and reopening the app usually makes it list its windows again.
   and whose windows are all in other workspaces. The preview panel shows the
   active workspace's windows as cards and one entry "N in <workspace>" for the
   others.
+
+### Window rules
+
+A window rule (`windowRules` in `config.json`, Settings → Workspaces →
+Window rules) names an app, optionally a text that the window title
+contains, and a workspace. A window that matches a rule always belongs to
+that workspace:
+
+- when it appears, when FreeDesk matches it to the record of a window it
+  replaces, and on every scan (a rule added later moves the window);
+- while that workspace is not active, the window is minimized as soon as it
+  appears, and every time its app un-minimizes it or brings it back on
+  screen. The "left alone after 3 times in a minute" loop guard does not
+  apply. The first 3 times in a minute are immediate; after that the
+  immediate reaction waits 1, 2, 4 … at most 30 seconds, and the scan every
+  2 seconds still minimizes the window;
+- a ruled window that is un-minimized by hand does not join the active
+  workspace; it is minimized again;
+- a switch to the rule's workspace restores the window as any other window
+  of that workspace.
+
+The app is a bundle id (the app's processes that no instance rule claims) or
+an instance rule of `dock.instances`, which names one process of an app by a
+start argument. Use an instance rule when the window comes from a helper
+process of the app: such a process often has the same bundle id and window
+title as the app, and often runs without a Dock icon (an accessory app).
+FreeDesk reads the windows of a process that a rule names whatever its
+activation policy, and records only its ruled windows. The title text is
+compared without case; without it every window of the app matches. An app
+that `dock.hideApps` removes takes no part in workspaces, and rules do not
+apply to it.
+
+For each process that a rule names, FreeDesk registers an `AXObserver`
+(window created, un-minimized, moved, title changed, focused and main window
+changed, app shown and activated) from the moment macOS lists the process,
+and checks the process's windows at once and again 0.15 and 0.5 seconds
+after each notification. Measured on 2026-12-12: a window was minimized 0.1
+seconds after the window-created notification (about 0.12 s after the window
+was ordered front; the minimize animation of macOS then takes about 0.5 s),
+and an un-minimized window was minimized again 3 to 20 ms after the
+un-minimize notification. Each such minimize is logged with these times:
+
+```
+workspaces: window rule chat-calls: window 35098 of com.example.chat minimized 24 ms after AXWindowCreated, 322 ms after the process started (it belongs to Personal)
+```
 
 ### Windows that an app recreates
 
@@ -109,7 +163,26 @@ quit (the app or the Mac restarted); a window that a running app closed is
 matched by document, title or position, and only for 10 minutes. Two windows
 of one app with identical titles, no document and changed positions can
 swap places. A matched window keeps its workspace:
-it is minimized at once when that workspace is not active.
+it is minimized at once when that workspace is not active. A window rule
+wins over the record's workspace.
+
+## Restarts of the macOS Dock
+
+A restart of the macOS Dock process un-minimizes every minimized window of
+every app, also a window that its app had minimized and ordered out to hide
+it (measured on 2026-12-12). FreeDesk restarts the Dock when it hides it at
+start and when it restores it at stop, so every FreeDesk restart restarts
+the Dock twice. FreeDesk minimizes again, in every workspace:
+
+- after a Dock restart while it runs (10 seconds): the windows that were
+  minimized at the scan before the restart;
+- at a start within 2 minutes of the last write of `windows.json` (a
+  FreeDesk restart; 15 seconds): the windows that `windows.json` shows
+  minimized and that are on screen.
+
+A window un-minimized by hand during those seconds is minimized again too.
+Windows of processes that FreeDesk does not read (apps without a Dock icon
+that no window rule names) stay on screen.
 
 ## Where windows go back to
 
@@ -136,6 +209,9 @@ were written. When a display is connected again in another place of the
 arrangement (same UUID, new position), a window's frame moves with the
 display. Every frame FreeDesk sets is kept inside the display's usable area;
 an app that keeps another size gets its position corrected for that size.
+A window that is on no display (its app moved it off every display, usually
+to hide it) is not moved to a saved entry, by a switch, or back to its frame
+after a switch.
 
 ## Displays
 
@@ -153,8 +229,9 @@ on a connected display, or stays where macOS put it.
 `~/Library/Application Support/FreeDesk/windows.json` holds the active
 workspace, a pending switch (if any) and one record per window: window id,
 process id, app, title, document, workspace, display UUID, frame, whether it
-was minimized by hand, front-to-back order, creation order, first and last
-seen, and when it closed. Only FreeDesk writes it (temporary file and rename).
+was minimized by hand, whether FreeDesk minimized it (`minimizedByFreeDesk`),
+front-to-back order, creation order, first and last seen, and when it
+closed. Only FreeDesk writes it (temporary file and rename).
 A file that cannot be read is renamed to `windows.json.damaged-<time>`;
 FreeDesk then starts with no records and every open window joins the active
 workspace.

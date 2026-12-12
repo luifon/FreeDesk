@@ -41,6 +41,21 @@ enum SystemCatalog {
             .compactMap(\.bundleIdentifier)
     }
 
+    /// Running apps with a bundle id, with a Dock icon or without one
+    /// (accessory apps, such as a helper process that opens a window now
+    /// and then), by name, without FreeDesk itself.
+    static func runningAppsForRules() -> [(bundleId: String, name: String)] {
+        var seen = Set<String>()
+        var out: [(bundleId: String, name: String)] = []
+        for app in NSWorkspace.shared.runningApplications
+        where app.activationPolicy != .prohibited && !app.isTerminated && app.processIdentifier != getpid() {
+            guard let id = app.bundleIdentifier, seen.insert(id.lowercased()).inserted else { continue }
+            let name = app.localizedName ?? appName(id)
+            out.append((id, app.activationPolicy == .regular ? name : "\(name) (no Dock icon)"))
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     /// Asks for an app in `/Applications` and returns its bundle id.
     static func chooseApp() -> String? {
         let panel = NSOpenPanel()

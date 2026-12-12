@@ -169,10 +169,7 @@ enum WindowScanner {
             guard AX.string(element, kAXRoleAttribute) == kAXWindowRole else { return }
             let subrole = AX.string(element, kAXSubroleAttribute)
             let minimized = (AX.value(element, kAXMinimizedAttribute) as Bool?) ?? false
-            // macOS 27 reports some apps' minimized standard windows (Mail,
-            // Finder) with the subrole AXDialog; a minimized dialog is taken
-            // as a standard window.
-            guard subrole == kAXStandardWindowSubrole || (minimized && subrole == kAXDialogSubrole),
+            guard takesPart(subrole: subrole, minimized: minimized),
                   let id = windowId(element), !seen.contains(id), let frame = AX.frame(element) else { return }
             seen.insert(id)
             out.observed.append(ObservedWindow(
@@ -220,6 +217,13 @@ enum WindowScanner {
         }
         out.degraded = !missing.isEmpty
         return out
+    }
+
+    /// Only standard windows take part in workspaces. macOS 27 reports some
+    /// apps' minimized standard windows (Mail, Finder) with the subrole
+    /// AXDialog; a minimized dialog is taken as a standard window.
+    static func takesPart(subrole: String?, minimized: Bool) -> Bool {
+        subrole == kAXStandardWindowSubrole || (minimized && subrole == kAXDialogSubrole)
     }
 
     /// The window-server id of an accessibility window (private
@@ -270,6 +274,8 @@ final class WindowActuator: @unchecked Sendable {
     struct Report: Sendable {
         var minimized = 0
         var restored = 0
+        /// The windows whose un-minimize call succeeded.
+        var restoredWindows: [WindowKey] = []
         var framesSet = 0
         /// Windows that refused to minimize.
         var refusedMinimize: [WindowKey] = []
@@ -285,6 +291,7 @@ final class WindowActuator: @unchecked Sendable {
         mutating func merge(_ o: Report) {
             minimized += o.minimized
             restored += o.restored
+            restoredWindows += o.restoredWindows
             framesSet += o.framesSet
             refusedMinimize += o.refusedMinimize
             refusedSize += o.refusedSize
@@ -348,7 +355,10 @@ final class WindowActuator: @unchecked Sendable {
         prepare(element)
         let err = AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         health.note(err, ref.pid)
-        if err == .success { report.restored += 1 }
+        if err == .success {
+            report.restored += 1
+            report.restoredWindows.append(ref)
+        }
     }
 
     /// Position, size, then position again: a window that moves to a smaller

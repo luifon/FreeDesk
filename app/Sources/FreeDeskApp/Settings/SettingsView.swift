@@ -65,7 +65,7 @@ struct SettingsView: View {
     private func tabRoots(_ tab: SettingsTab) -> [JSONPath] {
         switch tab {
         case .gallery: return []
-        case .workspaces: return [JSONPath("workspaces")]
+        case .workspaces: return [JSONPath("workspaces"), JSONPath("windowRules")]
         case .dock: return [JSONPath("dock")]
         case .widgets: return [JSONPath("widgets"), JSONPath("actions"), JSONPath("notch")]
         case .quickActions: return [JSONPath("quickActions")]

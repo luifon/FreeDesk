@@ -19,6 +19,7 @@ struct WorkspacesTab: View {
                 Button("Add workspace") { model.addWorkspace() }.buttonStyle(FDButtonStyle())
             }
             Note(text: "Names, shortcuts and each workspace's Dock list (apps, groups, widgets, folders and links in one order) can be changed here, in config.json, or by dragging in the Dock; each change appears in the others at once. The id stays the same when the name changes: saved layouts refer to it.")
+            WindowRulesSection(model: model)
         }
     }
 }

@@ -109,6 +109,34 @@ first, then the folders, the links and the widgets, each in its old order
 (the order in which version 2 showed them), and the old text is kept as
 `config.json.v2.bak`.
 
+### `windowRules`
+
+Optional; written only when it has entries. A list of rules; a window that
+matches a rule always belongs to the rule's workspace, and is minimized as
+soon as it appears and every time it comes back while that workspace is not
+active. What the rules do is in [workspaces.md](workspaces.md), "Window
+rules".
+
+| Key | Meaning |
+|---|---|
+| `id` | Stable id: `a-z`, `0-9`, `-`. Unique among the rules. |
+| `app` or `instance` | Exactly one. `app`: a bundle id (the app's processes that no instance rule claims). `instance`: the id of a `dock.instances` entry (the processes it matches by start argument). |
+| `titleContains` | Optional. Text that the window title contains; case does not matter. Not empty; without it every window of the app matches. |
+| `workspace` | The id of an existing workspace. |
+
+```json
+"windowRules": [
+  { "id": "chat-calls", "app": "com.example.chat", "titleContains": "Call", "workspace": "personal" },
+  { "id": "helper-window", "instance": "helper", "workspace": "personal" }
+]
+```
+
+Settings → Workspaces → Window rules adds, edits and removes rules; the app
+menu lists running apps (also apps without a Dock icon), instance rules and
+installed apps. Removing a workspace or an instance rule in Settings removes
+the rules that name it. The key needs no migration: a file without it has no
+rules.
+
 ### Hotkeys
 
 Modifier names and one key joined by `+`: `cmd` (`command`), `ctrl`

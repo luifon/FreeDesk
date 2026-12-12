@@ -27,6 +27,9 @@ extension FreeDeskConfig {
         if let items = r.list("workspaces") {
             c.workspaces = items.compactMap { Workspace.read($1, path: $0, sink: sink) }
         }
+        if let items = r.list("windowRules") {
+            c.windowRules = items.compactMap { WindowRule.read($1, path: $0, sink: sink) }
+        }
         if let o = r.object("dock") { c.dock = DockSettings.read(o) }
         if let o = r.object("widgets") { c.widgets = WidgetSettings.read(o) }
         if let v = r.raw("actions") { c.actions = ConfiguredAction.readAll(v, path: JSONPath("actions"), sink: sink) }
@@ -54,6 +57,9 @@ extension FreeDeskConfig {
         var o = JSONObject()
         o["schemaVersion"] = .int(schemaVersion)
         o["workspaces"] = .array(workspaces.map { $0.json() })
+        // Written only when there are rules, so a file without the key stays
+        // unchanged.
+        if !windowRules.isEmpty { o["windowRules"] = .array(windowRules.map { $0.json() }) }
         o["dock"] = dock.json()
         o["widgets"] = widgets.json()
         var actionsObject = JSONObject()
@@ -114,6 +120,40 @@ extension Workspace {
             ("id", .string(id)), ("name", .string(name)), ("shortcut", .string(shortcut)),
             ("items", .array(items.map { $0.json() })),
         ]))
+    }
+}
+
+extension WindowRule {
+    static func read(_ v: JSONValue, path: JSONPath, sink: IssueSink) -> WindowRule? {
+        guard let r = ObjectReader.make(v, path: path, sink: sink) else { return nil }
+        defer { r.finish() }
+        let id = r.string("id")
+        let bundle = r.optionalString("app"), instance = r.optionalString("instance")
+        let app: AppRef
+        switch (bundle, instance) {
+        case let (b?, nil): app = .bundle(b)
+        case let (nil, i?): app = .instance(i)
+        case (_?, _?):
+            sink.add(path, "set either \"app\" or \"instance\", not both")
+            return nil
+        case (nil, nil):
+            sink.add(path, "needs \"app\" (a bundle id) or \"instance\" (the id of a dock.instances entry)")
+            return nil
+        }
+        return WindowRule(id: id, app: app, titleContains: r.optionalString("titleContains"),
+                          workspace: r.string("workspace"))
+    }
+
+    func json() -> JSONValue {
+        var o = JSONObject()
+        o["id"] = .string(id)
+        switch app {
+        case .bundle(let b): o["app"] = .string(b)
+        case .instance(let i): o["instance"] = .string(i)
+        }
+        if let titleContains { o["titleContains"] = .string(titleContains) }
+        o["workspace"] = .string(workspace)
+        return .object(o)
     }
 }
 

@@ -80,6 +80,10 @@ public struct ReconcileResult: Equatable, Sendable {
     /// Windows whose goal is "visible" and that are still minimized (the app
     /// answered late, refused, or was not reachable): un-minimize again.
     public var retryRestore: [WindowKey] = []
+    /// The windows of `reminimize` and of the placements to minimize that a
+    /// window rule keeps out of the active workspace. They are minimized
+    /// every time they come back; the loop guard never leaves them alone.
+    public var ruled: Set<WindowKey> = []
     /// Records whose window is gone in this scan.
     public var gone: Int = 0
     /// Something in the state changed (it needs to be written).
@@ -88,6 +92,7 @@ public struct ReconcileResult: Equatable, Sendable {
     public static func == (a: ReconcileResult, b: ReconcileResult) -> Bool {
         a.placements == b.placements && a.gone == b.gone && a.changed == b.changed
             && a.adopted.map(\.windowId) == b.adopted.map(\.windowId) && a.reminimize == b.reminimize && a.retryRestore == b.retryRestore
+            && a.ruled == b.ruled
     }
 }
 
@@ -103,6 +108,12 @@ public struct ReconcileResult: Equatable, Sendable {
 ///   window that macOS or its app restored by focus: the operator's window
 ///   is the focused window of the frontmost app; any other one is minimized
 ///   again.
+/// - A window that matches a window rule (2026-12-12) always belongs to the
+///   rule's workspace: when it appears, when it is matched to an old
+///   record, and on every scan. While that workspace is not active it is
+///   minimized every time it is on screen; it is never adopted.
+/// - FreeDesk un-minimizes only windows that it minimized itself
+///   (`WindowRecord.minimizedByFreeDesk`).
 /// - FreeDesk's own windows, processes that a hide rule removes from the
 ///   Dock, and windows that are not standard windows (panels, sheets,
 ///   dialogs) take no part; the scanner leaves them out.
@@ -133,14 +144,32 @@ public enum WindowRegistry {
         /// every minimized window, so on-screen windows of other workspaces
         /// are minimized again instead of joining the active workspace.
         public var dockRestarted: Bool
+        /// Windows that were minimized just before the macOS Dock restarted
+        /// (in any workspace, the active one included). While
+        /// `dockRestarted` holds, such a window on screen was un-minimized
+        /// by the restart, not by its app or the operator: it is minimized
+        /// again and keeps its record.
+        public var minimizedBeforeDockRestart: Set<WindowKey>
+        /// The window rules (`config.json` `windowRules`).
+        public var rules: [WindowRule]
+        /// Windows that FreeDesk minimized in the last seconds, also ones
+        /// that have no record yet (a window rule minimized a new window as
+        /// soon as it appeared): a scan that finds them minimized takes the
+        /// minimize as FreeDesk's.
+        public var minimizedByFreeDesk: Set<WindowKey>
 
         public init(firstScan: Bool = false, startup: Startup? = nil, allowAdoption: Bool = true,
-                    refusedMinimize: Set<UInt32> = [], layouts: SavedLayouts = SavedLayouts(), dockRestarted: Bool = false) {
+                    refusedMinimize: Set<UInt32> = [], layouts: SavedLayouts = SavedLayouts(), dockRestarted: Bool = false,
+                    minimizedBeforeDockRestart: Set<WindowKey> = [], rules: [WindowRule] = [],
+                    minimizedByFreeDesk: Set<WindowKey> = []) {
+            self.minimizedByFreeDesk = minimizedByFreeDesk
             self.startup = startup ?? (firstScan ? .firstUse : .running)
             self.allowAdoption = allowAdoption
             self.refusedMinimize = refusedMinimize
             self.layouts = layouts
             self.dockRestarted = dockRestarted
+            self.minimizedBeforeDockRestart = minimizedBeforeDockRestart
+            self.rules = rules
         }
     }
 
@@ -177,17 +206,37 @@ public enum WindowRegistry {
             r.subrole = w.subrole
             r.lastSeen = now
             r.creationRank = rank[w.windowId] ?? r.creationRank
+            let key = WindowKey(pid: w.pid, windowId: w.windowId)
+            // A window rule decides the workspace whatever happened before.
+            let ruled = ruleWorkspace(for: w, options: options)
+            if let rw = ruled, r.workspace != rw {
+                r.workspace = rw
+                r.goal = nil
+                r.shownSinceActive = false
+            }
+            // A Dock restart un-minimized it: not the app's or the
+            // operator's doing, so the record stays as it was.
+            let undoneByDockRestart = options.dockRestarted && !w.isMinimized && !w.isFullScreen
+                && options.minimizedBeforeDockRestart.contains(key) && !options.refusedMinimize.contains(w.windowId)
+            if !undoneByDockRestart {
+                noteMinimizedBy(&r, w, firstScan: options.firstScan, active: active,
+                                byFreeDesk: options.minimizedByFreeDesk.contains(key))
+            }
             if w.isFullScreen {
                 // A full-screen window has its own Space; its frame is not
                 // a position to restore.
+            } else if undoneByDockRestart {
+                result.reminimize.append(key)
+                if ruled != nil && ruled != active { result.ruled.insert(key) }
             } else if r.workspace == active {
-                let key = WindowKey(pid: w.pid, windowId: w.windowId)
                 if !w.isMinimized {
                     r.minimized = false
                     r.shownSinceActive = true
                     if r.goal == .visible { r.goal = nil }
-                    if options.startup == .restart, let saved = layoutFrame(for: w, workspace: active, state: state,
-                                                                           options: options, scan: scan),
+                    // A window on no display was put there by its app (to
+                    // hide it): it is not moved onto a display.
+                    if options.startup == .restart, w.display != nil,
+                       let saved = layoutFrame(for: w, workspace: active, state: state, options: options, scan: scan),
                        !sameFrame(saved.frame, w.frame) {
                         // After a FreeDesk restart the saved layout is the
                         // target of the active workspace's windows.
@@ -199,10 +248,16 @@ public enum WindowRegistry {
                     } else {
                         follow(&r, w, scan: scan)
                     }
-                } else if r.goal == .visible {
+                } else if r.goal == .visible && r.minimizedByFreeDesk != false {
                     // A switch wants it on screen and it is not yet: not the
                     // operator's minimize.
                     result.retryRestore.append(key)
+                } else if r.goal == .visible {
+                    // FreeDesk did not minimize it, or restored it and its
+                    // app minimized it again: it stays minimized, so a
+                    // window that its app hid does not come back.
+                    r.goal = nil
+                    r.minimized = true
                 } else if r.shownSinceActive == true {
                     // It was on screen in this workspace and is minimized
                     // now: the operator minimized it.
@@ -212,6 +267,12 @@ public enum WindowRegistry {
             } else if w.isMinimized {
                 if r.goal == .minimized { r.goal = nil }
                 if r.goal == .visible { r.goal = nil }
+            } else if ruled != nil {
+                // A window rule keeps it out of the active workspace: it is
+                // minimized again every time it comes back, whatever has
+                // focus and however often.
+                result.reminimize.append(key)
+                result.ruled.insert(key)
             } else if r.goal == .minimized {
                 // The last switch minimized it, or tried to; it is on screen
                 // again or still. It keeps its workspace whatever has focus.
@@ -260,6 +321,11 @@ public enum WindowRegistry {
             r.goneSince = nil
             r.lastSeen = now
             r.creationRank = rank[w.windowId] ?? r.creationRank
+            // A new window: minimized by its app, unless FreeDesk just did it.
+            let key = WindowKey(pid: w.pid, windowId: w.windowId)
+            r.minimizedByFreeDesk = w.isMinimized ? options.minimizedByFreeDesk.contains(key) : nil
+            let ruled = ruleWorkspace(for: w, options: options)
+            if let rw = ruled { r.workspace = rw }
             // The saved layout is the target after a restart; the record's
             // own frame otherwise.
             var target: CGRect?
@@ -280,24 +346,35 @@ public enum WindowRegistry {
             }
             state.records[m.record] = r
             // The frame is set now only for a window that stays on screen;
-            // a window of another workspace gets it at the next switch.
-            var place = inActive && !w.isMinimized && !w.isFullScreen ? target : nil
+            // a window of another workspace gets it at the next switch. A
+            // window on no display was put there by its app: not moved.
+            var place = inActive && !w.isMinimized && !w.isFullScreen && w.display != nil ? target : nil
             if let t = place, sameFrame(t, w.frame) { place = nil }
+            let minimize = !inActive && !w.isMinimized && !w.isFullScreen
+            if minimize && ruled != nil { result.ruled.insert(WindowKey(pid: w.pid, windowId: w.windowId)) }
             result.placements.append(WindowPlacement(
                 windowId: w.windowId, pid: w.pid, workspace: r.workspace, arrival: .rejoined(m.reason),
-                frame: place, minimize: !inActive && !w.isMinimized && !w.isFullScreen))
+                frame: place, minimize: minimize))
         }
         for (i, w) in unmatched.enumerated() where !matchedWindows.contains(i) {
+            // A new window joins the active workspace, unless a window rule
+            // names another one.
+            let workspace = ruleWorkspace(for: w, options: options) ?? active
+            let inActive = workspace == active
+            // Minimized by FreeDesk (a window rule, at once) or by its app.
+            let byFreeDesk = w.isMinimized && options.minimizedByFreeDesk.contains(WindowKey(pid: w.pid, windowId: w.windowId))
             var r = WindowRecord(windowId: w.windowId, pid: w.pid, app: w.app, title: w.title, document: w.document,
-                                 subrole: w.subrole, workspace: active, frame: w.frame, display: w.display,
-                                 minimized: w.isMinimized, zIndex: w.zIndex, creationRank: rank[w.windowId] ?? 0,
-                                 firstSeen: now, lastSeen: now)
-            r.shownSinceActive = !w.isMinimized
+                                 subrole: w.subrole, workspace: workspace, frame: w.frame, display: w.display,
+                                 minimized: w.isMinimized && !byFreeDesk, zIndex: w.zIndex,
+                                 creationRank: rank[w.windowId] ?? 0, firstSeen: now, lastSeen: now)
+            r.shownSinceActive = inActive && !w.isMinimized
+            r.minimizedByFreeDesk = w.isMinimized ? byFreeDesk : nil
             r.displayFrame = w.display.flatMap { scan.displayFrames[$0] }
             var frame: CGRect?
             // First use: windows stay where they are. After a restart or
-            // later: a saved-layout entry places the window.
-            if options.startup != .firstUse, !w.isMinimized, !w.isFullScreen,
+            // later: a saved-layout entry places the window. A window on no
+            // display was put there by its app (to hide it): not moved.
+            if inActive, options.startup != .firstUse, !w.isMinimized, !w.isFullScreen, w.display != nil,
                let saved = layoutFrame(for: w, workspace: active, state: state, options: options, scan: scan),
                !sameFrame(saved.frame, w.frame) {
                 frame = saved.frame
@@ -306,9 +383,11 @@ public enum WindowRegistry {
                 r.displayFrame = scan.displayFrames[saved.display]
             }
             state.records.append(r)
-            result.placements.append(WindowPlacement(windowId: w.windowId, pid: w.pid, workspace: active,
+            let minimize = !inActive && !w.isMinimized && !w.isFullScreen
+            if minimize { result.ruled.insert(WindowKey(pid: w.pid, windowId: w.windowId)) }
+            result.placements.append(WindowPlacement(windowId: w.windowId, pid: w.pid, workspace: workspace,
                                                      arrival: options.firstScan ? .found : .new,
-                                                     frame: frame, minimize: false))
+                                                     frame: frame, minimize: minimize))
         }
 
         prune(&state, now: now)
@@ -336,6 +415,29 @@ public enum WindowRegistry {
             r.displacedFrame = nil
         }
         r.zIndex = w.zIndex
+    }
+
+    /// The workspace that a window rule gives the window, or `nil`.
+    static func ruleWorkspace(for w: ObservedWindow, options: Options) -> String? {
+        WindowRuleMatcher.rule(appKey: w.app, title: w.title, rules: options.rules)?.workspace
+    }
+
+    /// Keeps `minimizedByFreeDesk` in step with what the scan sees: on
+    /// screen → `nil`; minimized while the record says it was on screen →
+    /// `false` (FreeDesk marks its own minimizes `true` before it makes
+    /// them). On the first scan after a start, `nil` can also be a record
+    /// from before the field existed: a minimized window of another
+    /// workspace, or one that a switch still wants on screen, is then taken
+    /// as minimized by FreeDesk, as before.
+    static func noteMinimizedBy(_ r: inout WindowRecord, _ w: ObservedWindow, firstScan: Bool, active: String,
+                                byFreeDesk: Bool = false) {
+        guard w.isMinimized else {
+            r.minimizedByFreeDesk = nil
+            return
+        }
+        if byFreeDesk { r.minimizedByFreeDesk = true; return }
+        guard r.minimizedByFreeDesk == nil else { return }
+        r.minimizedByFreeDesk = firstScan && (r.workspace != active || r.goal == .visible)
     }
 
     /// Two frames within 1 point of each other (Accessibility rounds).
@@ -387,7 +489,43 @@ public enum WindowRegistry {
         state.records[i].workspace = workspace
         let minimize = workspace != state.active && !state.records[i].minimized
         state.records[i].goal = minimize ? .minimized : nil
+        if minimize { state.records[i].minimizedByFreeDesk = true }
         return minimize
+    }
+
+    /// The windows that the records show minimized at the last scan: by
+    /// FreeDesk or by its app (`minimizedByFreeDesk` is set), or by the
+    /// operator in the active workspace. After a FreeDesk restart, such a
+    /// window on screen was un-minimized by the macOS Dock restart that
+    /// FreeDesk's stop made (measured 2026-12-12: a Dock restart
+    /// un-minimizes every minimized window, also one that its app had
+    /// minimized and ordered out).
+    public static func minimizedAtLastScan(_ state: WorkspaceState) -> Set<WindowKey> {
+        Set(state.records.filter { r in
+            r.isAlive && (r.minimizedByFreeDesk != nil || (r.workspace == state.active && r.minimized))
+        }.map { WindowKey(pid: $0.pid, windowId: $0.windowId) })
+    }
+
+    /// FreeDesk is about to minimize these windows: their records say so
+    /// before the call, so a scan that runs between the call and its report
+    /// does not take the minimize for the app's.
+    public static func markMinimizedByFreeDesk(_ state: inout WorkspaceState, _ keys: [WindowKey]) {
+        let set = Set(keys)
+        for i in state.records.indices where state.records[i].isAlive
+            && set.contains(WindowKey(pid: state.records[i].pid, windowId: state.records[i].windowId)) {
+            state.records[i].minimizedByFreeDesk = true
+        }
+    }
+
+    /// FreeDesk un-minimized these windows (the calls succeeded). If one is
+    /// minimized again before a scan sees it on screen, its app did it, and
+    /// the next scan leaves it minimized.
+    public static func markRestored(_ state: inout WorkspaceState, _ keys: [WindowKey]) {
+        let set = Set(keys)
+        for i in state.records.indices where state.records[i].isAlive
+            && set.contains(WindowKey(pid: state.records[i].pid, windowId: state.records[i].windowId)) {
+            state.records[i].minimizedByFreeDesk = nil
+        }
     }
 
     /// Workspaces were removed from the configuration: their windows join
@@ -403,7 +541,7 @@ public enum WindowRegistry {
         var restore: [WindowRecord] = []
         for i in state.records.indices where !validSet.contains(state.records[i].workspace) {
             state.records[i].workspace = state.active
-            if state.records[i].isAlive && !state.records[i].minimized { restore.append(state.records[i]) }
+            if state.records[i].isAlive && !state.records[i].staysMinimized { restore.append(state.records[i]) }
         }
         return restore
     }
@@ -412,4 +550,27 @@ public enum WindowRegistry {
 extension SavedWindow.Frame {
     public var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     public init(_ r: CGRect) { self.init(x: r.minX, y: r.minY, width: r.width, height: r.height) }
+}
+
+/// The loop guard for windows that keep coming back on screen: a window of
+/// another workspace that was minimized again more than 3 times in a minute
+/// is left alone (its app restores it in a loop). A window that a window
+/// rule keeps out of the active workspace is never left alone; the growing
+/// interval of `RetryBackoff` and `RuleEnforcementPacer` limits how often it
+/// is minimized.
+public struct ReminimizeLoopGuard: Sendable {
+    public static var limit: Int { 3 }
+    public static var window: TimeInterval { 60 }
+
+    private var history: [WindowKey: [Date]] = [:]
+
+    public init() {}
+
+    /// Records this scan's re-minimizes and returns the windows to leave
+    /// alone.
+    public mutating func record(_ keys: [WindowKey], ruled: Set<WindowKey>, now: Date) -> Set<WindowKey> {
+        history = history.mapValues { $0.filter { now.timeIntervalSince($0) < Self.window } }.filter { !$0.value.isEmpty }
+        for key in keys { history[key, default: []].append(now) }
+        return Set(history.filter { $0.value.count > Self.limit && !ruled.contains($0.key) }.keys)
+    }
 }

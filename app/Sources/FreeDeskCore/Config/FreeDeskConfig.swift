@@ -17,6 +17,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
 
     public var schemaVersion: Int
     public var workspaces: [Workspace]
+    /// Windows that always belong to one workspace (`WindowRule`).
+    public var windowRules: [WindowRule] = []
     public var dock: DockSettings
     public var widgets: WidgetSettings
     /// Commands that widget items can run, by id. A widget file can only name

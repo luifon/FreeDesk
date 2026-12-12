@@ -166,6 +166,7 @@ private struct InstanceCard: View {
                     for w in model.draft.workspaces.indices {
                         model.draft.workspaces[w].removeApp(.instance(id))
                     }
+                    model.draft.windowRules.removeAll { $0.app == .instance(id) }
                 }
             }
             field("Id", "id") { FDTextField("job-search", text: rule.id, width: 200, invalid: bad("id")) }

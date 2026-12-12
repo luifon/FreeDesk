@@ -452,10 +452,16 @@ final class DockController {
     /// Brings the app forward. An app with one process gets the macOS Dock's
     /// behavior (LaunchServices sends it a reopen event, so an app without
     /// windows opens one). With several processes of one app, the entry's own
-    /// process is activated directly.
+    /// process is activated directly. Processes without a Dock icon count
+    /// too: the reopen event goes to the bundle, not to a process, and an
+    /// app's helper process (for example one that shows a window only now
+    /// and then) can get it and un-minimize a window that it hid.
     func activate(_ app: DockAppEntry) {
         guard let pid = app.pids.first, let running = NSRunningApplication(processIdentifier: pid) else { return }
-        let sameBundle = processes.filter { $0.bundlePath == running.bundleURL?.standardizedFileURL.path }
+        let bundlePath = running.bundleURL?.standardizedFileURL.path
+        let sameBundle = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.bundleURL?.standardizedFileURL.path == bundlePath
+        }
         if sameBundle.count == 1, let url = running.bundleURL {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true

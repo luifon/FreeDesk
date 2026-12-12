@@ -13,6 +13,11 @@
       "minItems": 1,
       "items": { "$ref": "#/$defs/workspace" }
     },
+    "windowRules": {
+      "type": "array",
+      "description": "Windows that always belong to one workspace. While that workspace is not active, a matching window is minimized as soon as it appears and every time it comes back. See docs/workspaces.md, \"Window rules\".",
+      "items": { "$ref": "#/$defs/windowRule" }
+    },
     "dock": { "$ref": "#/$defs/dock" },
     "widgets": { "$ref": "#/$defs/widgets" },
     "actions": {
@@ -87,6 +92,19 @@
           "items": { "$ref": "#/$defs/dockItem" }
         }
       }
+    },
+    "windowRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workspace"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id", "description": "Stable id, unique among the rules." },
+        "app": { "type": "string", "minLength": 1, "description": "A bundle id: the app's processes that no instance rule matches." },
+        "instance": { "$ref": "#/$defs/id", "description": "The id of an entry of dock.instances: the processes that rule matches." },
+        "titleContains": { "type": "string", "minLength": 1, "description": "Text that the window title contains (case does not matter). Absent: every window of the app." },
+        "workspace": { "$ref": "#/$defs/id", "description": "The id of the workspace the matching windows belong to." }
+      },
+      "oneOf": [{ "required": ["app"] }, { "required": ["instance"] }]
     },
     "appItem": {
       "type": "object",

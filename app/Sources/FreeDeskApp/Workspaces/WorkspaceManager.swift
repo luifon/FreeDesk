@@ -18,8 +18,9 @@ import FreeDeskCore
 ///   window changes; a FreeDesk that stopped during a switch finishes it at
 ///   its next start.
 /// - Windows are scanned every 2 seconds and on app launch, quit and
-///   activation (no `AXObserver`: P5 registers nothing in other apps). A
-///   scan keeps the records in step
+///   activation. An `AXObserver` is registered only in processes that a
+///   window rule names (`WindowRuleEnforcer`). A scan keeps the records in
+///   step
 ///   (`WindowRegistry`): a new window joins the active workspace and goes to
 ///   its saved-layout entry; a recreated window rejoins its workspace.
 /// - Accessibility calls to other apps run on one serial queue, never on the
@@ -92,8 +93,29 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     /// `windows.json` existed at start: the first scan is a restart, not a
     /// first use.
     private var hadStateFile = false
+    /// When `windows.json` was last written before this start: a start soon
+    /// after (a FreeDesk restart) follows the macOS Dock restart that the
+    /// stop made.
+    private var stateFileWritten: Date?
+    /// A start within this time of the last write is a restart: windows that
+    /// the records show minimized and that are on screen were un-minimized
+    /// by the Dock restart of the stop, and are minimized again.
+    static let quickRestart: TimeInterval = 120
     /// When each window was minimized again lately (loop guard).
-    private var reminimized: [WindowKey: [Date]] = [:]
+    private var loopGuard = ReminimizeLoopGuard()
+    /// Window rules: minimizes ruled windows as soon as they appear.
+    private let enforcer = WindowRuleEnforcer()
+    private var runningAppsObservation: NSKeyValueObservation?
+    /// Processes without a Dock icon that take part only because a window
+    /// rule names them: only their ruled windows are recorded.
+    private var ruledOnlyPids = Set<pid_t>()
+    /// Windows that FreeDesk minimized lately, with the time (also ones
+    /// without a record yet), for `WindowRegistry.Options.minimizedByFreeDesk`.
+    private var recentMinimizes: [WindowKey: Date] = [:]
+    /// The windows that were minimized at the last scan, and the ones that
+    /// were minimized just before the last macOS Dock restart.
+    private var lastMinimizedKeys = Set<WindowKey>()
+    private var restartMinimized = Set<WindowKey>()
     /// Seconds from the switch request to the end of its scan.
     private var lastScanSeconds: Double = 0
 
@@ -101,7 +123,9 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         self.appConfig = appConfig
         self.mock = mock
         changed.sink { [weak self] in
-            guard let self, self.activeId != self.lastPostedActive else { return }
+            guard let self else { return }
+            self.updateRuleTargets()
+            guard self.activeId != self.lastPostedActive else { return }
             self.lastPostedActive = self.activeId
             NotificationCenter.default.post(name: Self.activeChanged, object: nil)
         }.store(in: &subscriptions)
@@ -125,6 +149,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             case .loaded(let s):
                 state = s
                 hadStateFile = true
+                stateFileWritten = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
                 let alive = s.records.filter(\.isAlive).count
                 freedeskLog("workspaces: windows.json read: active \(s.active), \(alive) window records")
             case .missing:
@@ -171,7 +196,67 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.requestScan(after: 0) }
         }
+        // Window rules: a ruled process is observed from the moment macOS
+        // lists it, before it has finished starting.
+        enforcer.onMinimized = { [weak self] events in self?.ruleMinimized(events) }
+        runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications, options: []) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateRuleTargets() } }
+        }
+        appConfig.$config.map { ($0.active.windowRules, $0.active.dock.instances) }
+            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
+            .dropFirst()
+            .sink { [weak self] _ in
+                // After the new value is stored.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        freedeskLog("workspaces: window rules: \(self.config.windowRules.count) rules")
+                        self.updateRuleTargets()
+                        self.requestScan(after: 0)
+                    }
+                }
+            }
+            .store(in: &subscriptions)
+        updateRuleTargets()
         requestScan(after: 0)
+    }
+
+    // MARK: window rules
+
+    /// The processes that a window rule names, whatever their activation
+    /// policy, for the enforcer.
+    private func ruleTargets() -> [pid_t: WindowRuleEnforcer.Target] {
+        let rules = config.windowRules
+        guard !rules.isEmpty, !mock else { return [:] }
+        let own = getpid()
+        var out: [pid_t: WindowRuleEnforcer.Target] = [:]
+        for p in RunMode.filterForDemo(runningApps.snapshotAll(), config: config) where p.pid != own {
+            guard let key = WorkspaceAppKey.key(for: p, settings: config.dock),
+                  WindowRuleMatcher.names(appKey: key, rules: rules) else { continue }
+            out[p.pid] = .init(appKey: key, launched: p.launchTime.map { Date(timeIntervalSinceReferenceDate: $0) }
+                                   ?? WindowRuleEnforcer.processStart(p.pid))
+        }
+        return out
+    }
+
+    private func updateRuleTargets() {
+        guard !mock, AXIsProcessTrusted() else { return }
+        enforcer.update(rules: config.windowRules, active: activeId, targets: ruleTargets())
+    }
+
+    /// The enforcer minimized ruled windows: their records (or the next
+    /// scan's new records) take the minimize as FreeDesk's.
+    private func ruleMinimized(_ events: [WindowRuleEnforcer.Event]) {
+        let now = Date()
+        for e in events {
+            recentMinimizes[e.key] = now
+            let launch = e.sinceLaunch.map { String(format: ", %.0f ms after the process started", $0 * 1000) } ?? ""
+            freedeskLog("workspaces: window rule \(e.ruleId): window \(e.key.windowId) of \(e.appKey) minimized "
+                        + String(format: "%.0f ms after %@", e.seconds * 1000, e.cause) + launch
+                        + " (it belongs to \(name(e.workspace)))")
+        }
+        WindowRegistry.markMinimizedByFreeDesk(&state, events.map(\.key))
+        requestScan(after: 0.3)
     }
 
     /// Follows the configuration: an active workspace that was removed is
@@ -224,6 +309,14 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         for p in RunMode.filterForDemo(runningApps.snapshot(), config: config) where p.pid != own {
             if let key = WorkspaceAppKey.key(for: p, settings: config.dock) { out[p.pid] = key }
         }
+        // A process without a Dock icon takes part when a window rule names
+        // it (only its ruled windows are recorded).
+        var ruledOnly = Set<pid_t>()
+        for (pid, target) in ruleTargets() where out[pid] == nil {
+            out[pid] = target.appKey
+            ruledOnly.insert(pid)
+        }
+        ruledOnlyPids = ruledOnly
         return out
     }
 
@@ -288,19 +381,45 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     }
 
     private func reconcile(_ out: WindowScanOutput, allowAdoption: Bool) {
+        var out = out
+        // A process without a Dock icon that a rule names: only its ruled
+        // windows take part.
+        let rules = config.windowRules
+        out.scan.observed.removeAll { w in
+            ruledOnlyPids.contains(w.pid) && WindowRuleMatcher.rule(appKey: w.app, title: w.title, rules: rules) == nil
+        }
+        let minimizedNow = Set(out.scan.observed.filter(\.isMinimized).map { WindowKey(pid: $0.pid, windowId: $0.windowId) })
         let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
         if !firstScanDone || dock != dockPid {
             // FreeDesk's start restarts the Dock a moment later; a restart
-            // un-minimizes windows during the next seconds.
+            // un-minimizes windows during the next seconds. The windows that
+            // were minimized before it are minimized again, in every
+            // workspace.
             reminimizeUntil = Date().addingTimeInterval(firstScanDone ? 10 : 15)
-            if firstScanDone { freedeskLog("workspaces: the macOS Dock restarted; other workspaces' windows that it un-minimizes are minimized again") }
+            restartMinimized = firstScanDone ? lastMinimizedKeys : minimizedNow
+            if !firstScanDone, let written = stateFileWritten, Date().timeIntervalSince(written) < Self.quickRestart {
+                // FreeDesk's stop restored the macOS Dock (a restart) a moment
+                // ago: windows minimized at the last scan before the stop.
+                let before = WindowRegistry.minimizedAtLastScan(state)
+                restartMinimized.formUnion(before)
+                let back = before.filter { k in out.scan.observed.contains { $0.windowId == k.windowId && $0.pid == k.pid && !$0.isMinimized } }
+                if !back.isEmpty {
+                    freedeskLog("workspaces: \(back.count) windows that were minimized before FreeDesk restarted are on screen (the macOS Dock restart un-minimized them); minimized again")
+                }
+            }
+            if firstScanDone { freedeskLog("workspaces: the macOS Dock restarted; windows that it un-minimizes are minimized again (\(restartMinimized.count) were minimized)") }
         }
         dockPid = dock
+        lastMinimizedKeys = minimizedNow
+        let now0 = Date()
+        recentMinimizes = recentMinimizes.filter { now0.timeIntervalSince($0.value) < 10 }
         var corrections: [SwitchPlan.Restore] = []
         if let v = verify, Date() >= v.notBefore {
             verify = nil
             if Date() < v.until {
-                for w in out.scan.observed where !w.isMinimized && !w.isFullScreen {
+                // A window on no display was moved there by its app after the
+                // restore (to hide it): not moved back.
+                for w in out.scan.observed where !w.isMinimized && !w.isFullScreen && w.display != nil {
                     let key = WindowKey(pid: w.pid, windowId: w.windowId)
                     if let target = v.targets[key], !WindowRegistry.sameFrame(target, w.frame) {
                         corrections.append(SwitchPlan.Restore(window: key, unminimize: false, frame: target, source: .record))
@@ -317,7 +436,10 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             allowAdoption: allowAdoption && state.pendingSwitch == nil && Date() >= adoptionBlockedUntil,
             refusedMinimize: refusedMinimize,
             layouts: appConfig.layouts.active,
-            dockRestarted: Date() < reminimizeUntil)
+            dockRestarted: Date() < reminimizeUntil,
+            minimizedBeforeDockRestart: restartMinimized,
+            rules: rules,
+            minimizedByFreeDesk: Set(recentMinimizes.keys))
         let hiddenBefore = hiddenSignature()
         var result = WindowRegistry.reconcile(&state, scan: out.scan, options: options)
         firstScanDone = true
@@ -361,17 +483,20 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         }
 
         // An app that restores the same window again and again is left
-        // alone after 3 times in a minute (no loop).
-        reminimized = reminimized.mapValues { $0.filter { now.timeIntervalSince($0) < 60 } }.filter { !$0.value.isEmpty }
-        for key in result.reminimize { reminimized[key, default: []].append(now) }
-        let looping = Set(reminimized.filter { $0.value.count > 3 }.keys)
+        // alone after 3 times in a minute (no loop), except a window that a
+        // window rule keeps out of the active workspace.
+        let looping = loopGuard.record(result.reminimize, ruled: result.ruled, now: now)
         if !looping.isEmpty {
             result.reminimize.removeAll { looping.contains($0) }
             refusedMinimize.formUnion(looping.map(\.windowId))
             freedeskLog("workspaces: windows \(looping.map(\.windowId).sorted()) keep coming back on screen; left alone")
         }
-        if !result.reminimize.isEmpty {
-            freedeskLog("workspaces: \(result.reminimize.count) windows of other workspaces came back on screen without being focused (Dock restart or the app); minimized again")
+        let ruledAgain = result.reminimize.filter { result.ruled.contains($0) }
+        if ruledAgain.count < result.reminimize.count {
+            freedeskLog("workspaces: \(result.reminimize.count - ruledAgain.count) windows came back on screen without being focused (Dock restart or the app); minimized again")
+        }
+        if !ruledAgain.isEmpty {
+            freedeskLog("workspaces: \(ruledAgain.count) windows that a window rule keeps in another workspace are on screen; minimized again")
         }
         // Windows that a scan placed or that belong to another workspace.
         let minimize = result.placements.filter(\.minimize).map { WindowKey(pid: $0.pid, windowId: $0.windowId) } + result.reminimize
@@ -573,6 +698,22 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private func run(minimize: [WindowKey], restore: [SwitchPlan.Restore], front: WindowKey?,
                      done: @escaping (WindowActuator.Report) -> Void) {
         let elements = self.elements
+        // The records say "minimized by FreeDesk" before the calls, so a scan
+        // between a call and its report does not take it for the app's.
+        let now = Date()
+        for key in minimize { recentMinimizes[key] = now }
+        WindowRegistry.markMinimizedByFreeDesk(&state, minimize)
+        // A window that FreeDesk un-minimizes on purpose is not one that a
+        // Dock restart un-minimized.
+        restartMinimized.subtract(restore.filter(\.unminimize).map(\.window))
+        let done: (WindowActuator.Report) -> Void = { [weak self] report in
+            // A restored window that its app minimizes again before a scan
+            // saw it on screen stays minimized (`WindowRegistry`).
+            if let self, !report.restoredWindows.isEmpty {
+                WindowRegistry.markRestored(&self.state, report.restoredWindows)
+            }
+            done(report)
+        }
         queue.async {
             // One health state for all phases: an app that stopped answering
             // in one phase is not called in the next ones.
