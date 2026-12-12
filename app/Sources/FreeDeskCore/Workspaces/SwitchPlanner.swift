@@ -102,7 +102,12 @@ public enum SwitchPlanner {
             var frame: CGRect?
             var display: CGRect?
             var source = FrameSource.noTarget
-            if let d = r.display, let current = displays[d] {
+            // On screen on no display: its app moved it off every display
+            // (to hide it); it stays there.
+            let offScreen = !w.isMinimized && w.display == nil
+            if offScreen {
+                // No frame.
+            } else if let d = r.display, let current = displays[d] {
                 // The display may be connected in another place of the
                 // arrangement now: the frame moves with it and stays on it.
                 frame = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
@@ -200,7 +205,9 @@ public enum DisplayReturn {
         for r in state.alive(in: state.active) {
             guard let d = r.display, let current = displays[d], let displaced = r.displacedFrame else { continue }
             let ref = WindowKey(pid: r.pid, windowId: r.windowId)
-            guard let w = seen[ref], !w.isMinimized, !w.isFullScreen, WindowMatcher.near(displaced, w.frame) else { continue }
+            // A window on no display was moved there by its app: not moved.
+            guard let w = seen[ref], !w.isMinimized, !w.isFullScreen, w.display != nil,
+                  WindowMatcher.near(displaced, w.frame) else { continue }
             out.append(SwitchPlan.Restore(window: ref, unminimize: false,
                                           frame: ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current),
                                           source: .record, display: current))

@@ -118,7 +118,16 @@ that workspace:
 - a ruled window that is un-minimized by hand does not join the active
   workspace; it is minimized again;
 - a switch to the rule's workspace restores the window as any other window
-  of that workspace.
+  of that workspace. During a switch, neither the rule observer nor the scan
+  before the switch minimizes a window of the target workspace; a switch
+  that does not start (`windows.json` cannot be written) leaves the rules
+  acting for the old workspace only;
+- when a rule is removed or no longer matches a window (its app or title
+  changed, or the title text was narrowed), the window goes back to the
+  workspace it had before the rule moved it (for a window that a rule placed
+  when it appeared: the workspace that was active then). If that workspace
+  is active and FreeDesk minimized the window for the rule, it is restored;
+  otherwise it is minimized.
 
 The app is a bundle id (the app's processes that no instance rule claims) or
 an instance rule of `dock.instances`, which names one process of an app by a
@@ -210,8 +219,8 @@ arrangement (same UUID, new position), a window's frame moves with the
 display. Every frame FreeDesk sets is kept inside the display's usable area;
 an app that keeps another size gets its position corrected for that size.
 A window that is on no display (its app moved it off every display, usually
-to hide it) is not moved to a saved entry, by a switch, or back to its frame
-after a switch.
+to hide it) is not moved to a saved entry, by a switch, back to its frame
+after a switch, or back to a display that is connected again.
 
 ## Displays
 
@@ -229,7 +238,10 @@ on a connected display, or stays where macOS put it.
 `~/Library/Application Support/FreeDesk/windows.json` holds the active
 workspace, a pending switch (if any) and one record per window: window id,
 process id, app, title, document, workspace, display UUID, frame, whether it
-was minimized by hand, whether FreeDesk minimized it (`minimizedByFreeDesk`),
+was minimized by hand, whether FreeDesk minimized it (`minimizedByFreeDesk`;
+a file from before this field gets it once when it is read, marked by
+`ownershipRecorded`), the workspace it had before a window rule moved it
+(`ruleOrigin`),
 front-to-back order, creation order, first and last seen, and when it
 closed. Only FreeDesk writes it (temporary file and rename).
 A file that cannot be read is renamed to `windows.json.damaged-<time>`;

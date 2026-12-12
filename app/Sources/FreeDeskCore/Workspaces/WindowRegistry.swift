@@ -157,12 +157,16 @@ public enum WindowRegistry {
         /// soon as it appeared): a scan that finds them minimized takes the
         /// minimize as FreeDesk's.
         public var minimizedByFreeDesk: Set<WindowKey>
+        /// The scan just before a switch to this workspace: its windows are
+        /// not minimized by the scan.
+        public var switchingTo: String?
 
         public init(firstScan: Bool = false, startup: Startup? = nil, allowAdoption: Bool = true,
                     refusedMinimize: Set<UInt32> = [], layouts: SavedLayouts = SavedLayouts(), dockRestarted: Bool = false,
                     minimizedBeforeDockRestart: Set<WindowKey> = [], rules: [WindowRule] = [],
-                    minimizedByFreeDesk: Set<WindowKey> = []) {
+                    minimizedByFreeDesk: Set<WindowKey> = [], switchingTo: String? = nil) {
             self.minimizedByFreeDesk = minimizedByFreeDesk
+            self.switchingTo = switchingTo
             self.startup = startup ?? (firstScan ? .firstUse : .running)
             self.allowAdoption = allowAdoption
             self.refusedMinimize = refusedMinimize
@@ -210,17 +214,33 @@ public enum WindowRegistry {
             // A window rule decides the workspace whatever happened before.
             let ruled = ruleWorkspace(for: w, options: options)
             if let rw = ruled, r.workspace != rw {
+                // The workspace it had before a rule moved it, to go back to
+                // when no rule matches it any more.
+                if r.ruleOrigin == nil { r.ruleOrigin = r.workspace }
                 r.workspace = rw
                 r.goal = nil
                 r.shownSinceActive = false
+            } else if ruled == nil, let origin = r.ruleOrigin {
+                // The rule was removed or narrowed: the window goes back to
+                // the workspace it had before the rule moved it.
+                r.ruleOrigin = nil
+                if r.workspace != origin {
+                    r.workspace = origin
+                    r.shownSinceActive = false
+                    if origin == active {
+                        // FreeDesk minimized it for the rule: restored.
+                        r.goal = w.isMinimized && r.minimizedByFreeDesk == true ? .visible : nil
+                    } else {
+                        r.goal = w.isMinimized ? nil : .minimized
+                    }
+                }
             }
             // A Dock restart un-minimized it: not the app's or the
             // operator's doing, so the record stays as it was.
             let undoneByDockRestart = options.dockRestarted && !w.isMinimized && !w.isFullScreen
                 && options.minimizedBeforeDockRestart.contains(key) && !options.refusedMinimize.contains(w.windowId)
             if !undoneByDockRestart {
-                noteMinimizedBy(&r, w, firstScan: options.firstScan, active: active,
-                                byFreeDesk: options.minimizedByFreeDesk.contains(key))
+                noteMinimizedBy(&r, w, byFreeDesk: options.minimizedByFreeDesk.contains(key))
             }
             if w.isFullScreen {
                 // A full-screen window has its own Space; its frame is not
@@ -325,7 +345,15 @@ public enum WindowRegistry {
             let key = WindowKey(pid: w.pid, windowId: w.windowId)
             r.minimizedByFreeDesk = w.isMinimized ? options.minimizedByFreeDesk.contains(key) : nil
             let ruled = ruleWorkspace(for: w, options: options)
-            if let rw = ruled { r.workspace = rw }
+            if let rw = ruled {
+                if r.workspace != rw {
+                    if r.ruleOrigin == nil { r.ruleOrigin = r.workspace }
+                    r.workspace = rw
+                }
+            } else if let origin = r.ruleOrigin {
+                r.workspace = origin
+                r.ruleOrigin = nil
+            }
             // The saved layout is the target after a restart; the record's
             // own frame otherwise.
             var target: CGRect?
@@ -369,6 +397,7 @@ public enum WindowRegistry {
                                  creationRank: rank[w.windowId] ?? 0, firstSeen: now, lastSeen: now)
             r.shownSinceActive = inActive && !w.isMinimized
             r.minimizedByFreeDesk = w.isMinimized ? byFreeDesk : nil
+            if !inActive { r.ruleOrigin = active }
             r.displayFrame = w.display.flatMap { scan.displayFrames[$0] }
             var frame: CGRect?
             // First use: windows stay where they are. After a restart or
@@ -390,6 +419,19 @@ public enum WindowRegistry {
                                                      frame: frame, minimize: minimize))
         }
 
+        // A switch to `switchingTo` is starting: its windows are about to be
+        // shown, so this scan does not minimize them (the switch plan works
+        // from the same scan and would not un-minimize them).
+        if let target = options.switchingTo {
+            let inTarget = Set(state.records.filter { $0.isAlive && $0.workspace == target }
+                .map { WindowKey(pid: $0.pid, windowId: $0.windowId) })
+            result.reminimize.removeAll { inTarget.contains($0) }
+            result.ruled.subtract(inTarget)
+            for i in result.placements.indices where result.placements[i].workspace == target {
+                result.placements[i].minimize = false
+            }
+        }
+
         prune(&state, now: now)
         result.changed = state != before
         return result
@@ -405,7 +447,10 @@ public enum WindowRegistry {
     static func follow(_ r: inout WindowRecord, _ w: ObservedWindow, scan: WindowScan) {
         let connected = scan.connectedDisplays
         if let d = r.display, !connected.contains(d) {
-            r.displacedFrame = w.frame
+            // A window on no display was moved there by its app (to hide
+            // it), not by macOS: nothing to move back when the display
+            // returns.
+            r.displacedFrame = w.display == nil ? nil : w.frame
         } else if let displaced = r.displacedFrame, WindowMatcher.near(displaced, w.frame) {
             // Waiting for the move back to the returned display.
         } else {
@@ -425,19 +470,15 @@ public enum WindowRegistry {
     /// Keeps `minimizedByFreeDesk` in step with what the scan sees: on
     /// screen → `nil`; minimized while the record says it was on screen →
     /// `false` (FreeDesk marks its own minimizes `true` before it makes
-    /// them). On the first scan after a start, `nil` can also be a record
-    /// from before the field existed: a minimized window of another
-    /// workspace, or one that a switch still wants on screen, is then taken
-    /// as minimized by FreeDesk, as before.
-    static func noteMinimizedBy(_ r: inout WindowRecord, _ w: ObservedWindow, firstScan: Bool, active: String,
-                                byFreeDesk: Bool = false) {
+    /// them). Records from before the field existed get it once when
+    /// `windows.json` is read (`WorkspaceState.migrateOwnership`).
+    static func noteMinimizedBy(_ r: inout WindowRecord, _ w: ObservedWindow, byFreeDesk: Bool = false) {
         guard w.isMinimized else {
             r.minimizedByFreeDesk = nil
             return
         }
         if byFreeDesk { r.minimizedByFreeDesk = true; return }
-        guard r.minimizedByFreeDesk == nil else { return }
-        r.minimizedByFreeDesk = firstScan && (r.workspace != active || r.goal == .visible)
+        if r.minimizedByFreeDesk == nil { r.minimizedByFreeDesk = false }
     }
 
     /// Two frames within 1 point of each other (Accessibility rounds).
@@ -487,6 +528,8 @@ public enum WindowRegistry {
         guard let i = state.records.firstIndex(where: { $0.isAlive && $0.windowId == windowId && $0.pid == pid }),
               state.records[i].workspace != workspace else { return false }
         state.records[i].workspace = workspace
+        // Moved by hand: no rule to go back from.
+        state.records[i].ruleOrigin = nil
         let minimize = workspace != state.active && !state.records[i].minimized
         state.records[i].goal = minimize ? .minimized : nil
         if minimize { state.records[i].minimizedByFreeDesk = true }
@@ -539,6 +582,9 @@ public enum WindowRegistry {
             state.pendingSwitch = nil
         }
         var restore: [WindowRecord] = []
+        for i in state.records.indices {
+            if let origin = state.records[i].ruleOrigin, !validSet.contains(origin) { state.records[i].ruleOrigin = state.active }
+        }
         for i in state.records.indices where !validSet.contains(state.records[i].workspace) {
             state.records[i].workspace = state.active
             if state.records[i].isAlive && !state.records[i].staysMinimized { restore.append(state.records[i]) }
@@ -572,5 +618,33 @@ public struct ReminimizeLoopGuard: Sendable {
         history = history.mapValues { $0.filter { now.timeIntervalSince($0) < Self.window } }.filter { !$0.value.isEmpty }
         for key in keys { history[key, default: []].append(now) }
         return Set(history.filter { $0.value.count > Self.limit && !ruled.contains($0.key) }.keys)
+    }
+}
+
+/// The windows that FreeDesk minimized in the last seconds, for
+/// `WindowRegistry.Options.minimizedByFreeDesk` (a scan may find a window
+/// minimized before its record says so, or before it has a record). A
+/// successful un-minimize removes the window: if its app minimizes it again
+/// at once, that minimize is the app's, not FreeDesk's.
+public struct RecentMinimizes: Sendable {
+    public static var lifetime: TimeInterval { 10 }
+
+    private var times: [WindowKey: Date] = [:]
+
+    public init() {}
+
+    public mutating func minimized(_ keys: [WindowKey], now: Date) {
+        for key in keys { times[key] = now }
+    }
+
+    public mutating func restored(_ keys: [WindowKey]) {
+        for key in keys { times[key] = nil }
+    }
+
+    /// The windows minimized within `lifetime` of `now`; older entries are
+    /// dropped.
+    public mutating func current(now: Date) -> Set<WindowKey> {
+        times = times.filter { now.timeIntervalSince($0.value) < Self.lifetime }
+        return Set(times.keys)
     }
 }

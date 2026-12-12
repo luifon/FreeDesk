@@ -242,12 +242,14 @@ final class SettingsModel: ObservableObject {
 
     /// A new window rule for `app`, for a workspace that is not active (the
     /// usual reason for a rule: keep a window out of the workspace in use).
-    func addWindowRule(app: AppRef) {
+    /// It is not added to the configuration: the Settings card adds it when
+    /// the operator presses "Add rule".
+    func newWindowRule(app: AppRef) -> WindowRule {
         let ids = Set(draft.windowRules.map(\.id))
         var n = draft.windowRules.count + 1
         while ids.contains("rule-\(n)") { n += 1 }
         let workspace = draft.workspaces.first { $0.id != activeWorkspace }?.id ?? draft.workspaces.first?.id ?? ""
-        draft.windowRules.append(WindowRule(id: "rule-\(n)", app: app, workspace: workspace))
+        return WindowRule(id: "rule-\(n)", app: app, workspace: workspace)
     }
 
     private func retireRemovedLayouts() {

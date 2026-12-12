@@ -248,17 +248,21 @@ struct WindowRulesTests {
         #expect(restore.map(\.windowId) == [1])
     }
 
-    @Test("Records from before the field: a minimized window of another workspace counts as minimized by FreeDesk")
-    func olderRecordsAtFirstScan() throws {
+    @Test("Records from before the field: a window of another workspace counts as minimized by FreeDesk, once, when the file is read")
+    func olderRecordsWhenRead() throws {
         var s = WorkspaceState(active: "work")
-        s.records = [record(1, workspace: "personal"), record(2, workspace: "work")]
-        s.records[1].shownSinceActive = false
-        _ = WindowRegistry.reconcile(&s, scan: scan([w(1, min: true), w(2, min: true)]), options: .init(startup: .restart))
-        #expect(s.records[0].minimizedByFreeDesk == true)
-        #expect(s.records[1].minimizedByFreeDesk == false)
-        // The field survives windows.json.
-        let back = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(s))
-        #expect(back.records.map(\.minimizedByFreeDesk) == [true, false])
+        s.records = [record(1, workspace: "personal"), record(2, workspace: "work"), record(3, workspace: "work", minimized: true)]
+        // A file written before the field: no `ownershipRecorded` key.
+        s.ownershipRecorded = nil
+        var back = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(s))
+        #expect(back.records.map(\.minimizedByFreeDesk) == [true, nil, false])
+        #expect(back.ownershipRecorded == true)
+        // A scan later: the Work window minimized meanwhile was not FreeDesk's.
+        _ = WindowRegistry.reconcile(&back, scan: scan([w(1, min: true), w(2, min: true), w(3, min: true)]), options: .init())
+        #expect(back.records.map(\.minimizedByFreeDesk) == [true, false, false])
+        // A current file is not migrated again.
+        let again = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(back))
+        #expect(again.records.map(\.minimizedByFreeDesk) == [true, false, false])
     }
 
     @Test("After a macOS Dock restart, windows of the active workspace that were minimized are minimized again")

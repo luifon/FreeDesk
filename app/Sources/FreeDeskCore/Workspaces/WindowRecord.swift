@@ -99,6 +99,11 @@ public struct WindowRecord: Codable, Equatable, Sendable {
     /// (measured 2026-12-12). Optional so that older `windows.json` files
     /// still read.
     public var minimizedByFreeDesk: Bool?
+    /// The workspace the window had before a window rule moved it (for a
+    /// new window: the workspace that was active when it appeared). When no
+    /// rule matches the window any more, it goes back there. `nil` when no
+    /// rule moved it.
+    public var ruleOrigin: String?
     /// Front-to-back position when the window was last on screen in its
     /// workspace (0 is the front window). A switch restores the windows from
     /// back to front, so the front window ends at the front again.
@@ -180,6 +185,10 @@ public struct WorkspaceState: Codable, Equatable, Sendable {
     public var active: String
     public var pendingSwitch: PendingSwitch?
     public var records: [WindowRecord]
+    /// The records carry `minimizedByFreeDesk`. Absent in files written
+    /// before 2026-12-12; `migrateOwnership` sets it once when such a file
+    /// is read. Older FreeDesk versions ignore the key.
+    public var ownershipRecorded: Bool?
 
     public init(schemaVersion: Int = WorkspaceState.currentSchemaVersion, active: String = "",
                 pendingSwitch: PendingSwitch? = nil, records: [WindowRecord] = []) {
@@ -187,6 +196,26 @@ public struct WorkspaceState: Codable, Equatable, Sendable {
         self.active = active
         self.pendingSwitch = pendingSwitch
         self.records = records
+        self.ownershipRecorded = true
+    }
+
+    /// For a file from before `minimizedByFreeDesk`: a window of another
+    /// workspace, or one that a switch still wants on screen, was minimized
+    /// by FreeDesk (a switch was the only thing that minimized such
+    /// windows); a window of the active workspace minimized by hand was
+    /// minimized by the operator. Done once, whether or not a scan reaches
+    /// the window soon (its app may not answer at first).
+    public mutating func migrateOwnership() {
+        guard ownershipRecorded != true else { return }
+        for i in records.indices where records[i].isAlive && records[i].minimizedByFreeDesk == nil {
+            let r = records[i]
+            if r.workspace != active || r.goal == .visible {
+                records[i].minimizedByFreeDesk = true
+            } else if r.minimized {
+                records[i].minimizedByFreeDesk = false
+            }
+        }
+        ownershipRecorded = true
     }
 
     /// The live record of a window, if any.

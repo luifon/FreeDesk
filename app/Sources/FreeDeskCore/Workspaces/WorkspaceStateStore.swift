@@ -55,10 +55,11 @@ public enum WorkspaceStateStore {
     public static func decode(_ data: Data) throws -> WorkspaceState {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let state = try decoder.decode(WorkspaceState.self, from: data)
+        var state = try decoder.decode(WorkspaceState.self, from: data)
         guard state.schemaVersion == WorkspaceState.currentSchemaVersion else {
             throw WorkspaceStateError.invalid("schema version \(state.schemaVersion) is not \(WorkspaceState.currentSchemaVersion)")
         }
+        state.migrateOwnership()
         return state
     }
 

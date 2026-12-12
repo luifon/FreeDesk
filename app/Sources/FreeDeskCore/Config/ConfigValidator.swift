@@ -95,8 +95,15 @@ public enum ConfigValidator {
             switch rule.app {
             case .bundle(let id):
                 if isBlank(id) { v.add(p.appending("app"), "must not be empty") }
-                else if id.contains(" ") || id.contains("/") {
-                    v.add(p.appending("app"), "\"\(id)\" is not a bundle id (for example com.apple.mail)")
+                else if id.hasPrefix(Workspace.instancePrefix) {
+                    // `app` is a bundle id; the written form of an instance
+                    // would name an instance rule without checking it.
+                    let name = String(id.dropFirst(Workspace.instancePrefix.count))
+                    v.add(p.appending("app"), instanceIds.contains(name)
+                          ? "use \"instance\": \"\(name)\" for an instance rule; \"app\" takes a bundle id"
+                          : "there is no instance rule \"\(name)\" in dock.instances, and \"app\" takes a bundle id")
+                } else if id.contains(" ") || id.contains("/") {
+                    v.add(p.appending("app"), "\"\(id)\" is not a bundle id (for example com.example.mail)")
                 }
             case .instance(let id):
                 if !instanceIds.contains(id) {
@@ -128,7 +135,7 @@ public enum ConfigValidator {
                 let key = p.appending("app")
                 if isBlank(id) { v.add(key, "must not be empty"); return }
                 if id.contains(" ") || id.contains("/") {
-                    v.add(key, "\"\(id)\" is not a bundle id (for example com.apple.mail)")
+                    v.add(key, "\"\(id)\" is not a bundle id (for example com.example.mail)")
                     return
                 }
             case .instance(let id):

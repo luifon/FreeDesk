@@ -265,7 +265,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     func testRestartedAppWindowsRejoinTheirWorkspaces() {
-        // Chrome quit with one Work and one Personal window; Personal is
+        // The browser quit with one Work and one Personal window; Personal is
         // active... no: Work is active and the Personal window comes back.
         var s = state(active: "work")
         s.records = [
@@ -329,6 +329,9 @@ final class WorkspaceTests: XCTestCase {
             w(4, pid: 11, frame: s.records[3].frame, display: wide, min: true),
             w(5, pid: 13, app: "com.example.chat", frame: CGRect(x: 200, y: 80, width: 900, height: 700), min: true),
         ]
+        // The switch that left Personal minimized its windows.
+        s.records[3].minimizedByFreeDesk = true
+        s.records[4].minimizedByFreeDesk = true
         return (s, observed)
     }
 
@@ -624,7 +627,7 @@ final class WorkspaceTests: XCTestCase {
 
     func testUnreachableWindowKeepsItsGoalAcrossARestartAndIsNotAdopted() throws {
         var (s, observed) = sample()
-        // Chrome (pid 11) does not answer during Work → Personal.
+        // The browser (pid 11) does not answer during Work → Personal.
         let reachable = observed.filter { $0.pid != 11 }
         let plan = SwitchPlanner.plan(state: s, from: "work", to: "personal", observed: reachable,
                                       displays: frames, layouts: SavedLayouts())
@@ -637,7 +640,7 @@ final class WorkspaceTests: XCTestCase {
         s = try WorkspaceStateStore.decode(WorkspaceStateStore.encode(s))
         XCTAssertEqual(s.records.first { $0.windowId == 2 }?.goal, .minimized)
 
-        // Chrome answers again at the first scan after the restart; its Work
+        // The browser answers again at the first scan after the restart; its Work
         // window is on screen and focused.
         observed[1].isFocused = true
         let r = WindowRegistry.reconcile(&s, scan: scan(observed), options: .init(startup: .restart))

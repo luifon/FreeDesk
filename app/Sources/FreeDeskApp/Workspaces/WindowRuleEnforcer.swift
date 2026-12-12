@@ -61,24 +61,38 @@ final class WindowRuleEnforcer: @unchecked Sendable {
 
     // State below: only on `queue`.
     private var rules: [WindowRule] = []
-    private var active = ""
+    /// Workspaces whose windows are not minimized: the committed active
+    /// workspace, and during a switch also its target.
+    private var shown: Set<String> = []
     private var targets: [pid_t: Target] = [:]
     private var observers: [pid_t: AXObserver] = [:]
+    /// The one registration chain of each process that is not observed yet
+    /// (its token), and the processes whose chain gave up.
+    private var chains: [pid_t: UUID] = [:]
+    private var gaveUp = Set<pid_t>()
     private var pacer = RuleEnforcementPacer<WindowKey>()
     private var delayed = Set<WindowKey>()
     private var pendingChecks = Set<PendingCheck>()
 
-    /// Called on the main thread when the rules, the active workspace or
+    /// Called on the main thread when the rules, the shown workspaces or
     /// the ruled processes change.
-    func update(rules: [WindowRule], active: String, targets: [pid_t: Target]) {
+    func update(rules: [WindowRule], shownWorkspaces: Set<String>, targets: [pid_t: Target]) {
         queue.async { [self] in
-            let recheck = rules != self.rules || active != self.active
+            let recheck = rules != self.rules || shownWorkspaces != self.shown
             self.rules = rules
-            self.active = active
+            self.shown = shownWorkspaces
             let old = self.targets
             self.targets = targets
-            for pid in old.keys where targets[pid] == nil || targets[pid]?.appKey != old[pid]?.appKey { unobserve(pid) }
-            for (pid, _) in targets where observers[pid] == nil { observe(pid, attempt: 0) }
+            for pid in old.keys where targets[pid] == nil || targets[pid]?.appKey != old[pid]?.appKey {
+                unobserve(pid)
+                chains[pid] = nil
+                gaveUp.remove(pid)
+            }
+            for (pid, _) in targets where observers[pid] == nil && chains[pid] == nil && !gaveUp.contains(pid) {
+                let token = UUID()
+                chains[pid] = token
+                observe(pid, attempt: 0, token: token)
+            }
             if recheck { for pid in targets.keys { checkProcess(pid, cause: "check", at: Date()) } }
             pacer.retain { targets[$0.pid] != nil }
         }
@@ -86,8 +100,8 @@ final class WindowRuleEnforcer: @unchecked Sendable {
 
     // MARK: observers (on `queue`)
 
-    private func observe(_ pid: pid_t, attempt: Int) {
-        guard targets[pid] != nil, observers[pid] == nil else { return }
+    private func observe(_ pid: pid_t, attempt: Int, token: UUID) {
+        guard chains[pid] == token, targets[pid] != nil, observers[pid] == nil else { return }
         var observer: AXObserver?
         let callback: AXObserverCallback = { _, element, notification, refcon in
             guard let refcon else { return }
@@ -97,7 +111,7 @@ final class WindowRuleEnforcer: @unchecked Sendable {
             enforcer.queue.async { enforcer.handle(element, notification: name, at: received) }
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {
-            retryObserve(pid, attempt: attempt)
+            retryObserve(pid, attempt: attempt, token: token)
             return
         }
         let app = AXUIElementCreateApplication(pid)
@@ -109,25 +123,32 @@ final class WindowRuleEnforcer: @unchecked Sendable {
         }
         // A process that has just started may not answer Accessibility yet.
         guard added > 0 else {
-            retryObserve(pid, attempt: attempt)
+            retryObserve(pid, attempt: attempt, token: token)
             return
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         observers[pid] = observer
+        chains[pid] = nil
         checkProcess(pid, cause: "check", at: Date())
     }
 
     /// A process answers Accessibility only once its main loop runs, which
     /// can be after it opened its first window: tried again every 20 ms for
-    /// 2 seconds, then after 0.25, 0.5, 1, 2 and 3 seconds.
-    private func retryObserve(_ pid: pid_t, attempt: Int) {
+    /// 2 seconds, then after 0.25, 0.5, 1, 2 and 3 seconds. One chain per
+    /// process; a target refresh does not start another one. After the last
+    /// try the process is left to the periodic scan until it quits.
+    private func retryObserve(_ pid: pid_t, attempt: Int, token: UUID) {
         let fast = 100
         guard attempt < fast + 5, targets[pid] != nil else {
-            if targets[pid] != nil { freedeskLog("window rules: cannot observe pid \(pid); the periodic scan still applies its rules") }
+            if targets[pid] != nil {
+                gaveUp.insert(pid)
+                freedeskLog("window rules: cannot observe pid \(pid); the periodic scan still applies its rules")
+            }
+            chains[pid] = nil
             return
         }
         let delay = attempt < fast ? 0.02 : min(0.25 * pow(2, Double(attempt - fast)), 3)
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.observe(pid, attempt: attempt + 1) }
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.observe(pid, attempt: attempt + 1, token: token) }
     }
 
     private func unobserve(_ pid: pid_t) {
@@ -186,7 +207,7 @@ final class WindowRuleEnforcer: @unchecked Sendable {
               let id = WindowScanner.windowId(element) else { return nil }
         let title = AX.string(element, kAXTitleAttribute)
         guard let rule = WindowRuleMatcher.rule(appKey: target.appKey, title: title, rules: rules),
-              rule.workspace != active else { return nil }
+              !shown.contains(rule.workspace) else { return nil }
         let key = WindowKey(pid: pid, windowId: id)
         let wait = pacer.delay(key, now: Date())
         if wait > 0 {

@@ -111,7 +111,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private var ruledOnlyPids = Set<pid_t>()
     /// Windows that FreeDesk minimized lately, with the time (also ones
     /// without a record yet), for `WindowRegistry.Options.minimizedByFreeDesk`.
-    private var recentMinimizes: [WindowKey: Date] = [:]
+    private var recentMinimizes = RecentMinimizes()
     /// The windows that were minimized at the last scan, and the ones that
     /// were minimized just before the last macOS Dock restart.
     private var lastMinimizedKeys = Set<WindowKey>()
@@ -159,8 +159,13 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             }
         }
         applyConfig(force: true)
+        // `$config` publishes before the new value is stored (willSet):
+        // `applyConfig` runs after it, so it reads the new workspaces (and a
+        // removed workspace's windows are reassigned and restored).
         appConfig.$config.map(\.active.workspaces).removeDuplicates()
-            .sink { [weak self] _ in self?.applyConfig(force: false) }
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.applyConfig(force: false) } }
+            }
             .store(in: &subscriptions)
         WindowPreviewSources.workspaces = self
 
@@ -241,7 +246,13 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
 
     private func updateRuleTargets() {
         guard !mock, AXIsProcessTrusted() else { return }
-        enforcer.update(rules: config.windowRules, active: activeId, targets: ruleTargets())
+        // The committed active workspace; during a switch also its target,
+        // whose windows the switch is about to show. A switch that does not
+        // start leaves only the old workspace.
+        var shown: Set<String> = [state.active]
+        if let target = switchTarget { shown.insert(target) }
+        if switching, let pending = state.pendingSwitch { shown.formUnion([pending.from, pending.to]) }
+        enforcer.update(rules: config.windowRules, shownWorkspaces: shown, targets: ruleTargets())
     }
 
     /// The enforcer minimized ruled windows: their records (or the next
@@ -249,7 +260,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
     private func ruleMinimized(_ events: [WindowRuleEnforcer.Event]) {
         let now = Date()
         for e in events {
-            recentMinimizes[e.key] = now
+            recentMinimizes.minimized([e.key], now: now)
             let launch = e.sinceLaunch.map { String(format: ", %.0f ms after the process started", $0 * 1000) } ?? ""
             freedeskLog("workspaces: window rule \(e.ruleId): window \(e.key.windowId) of \(e.appKey) minimized "
                         + String(format: "%.0f ms after %@", e.seconds * 1000, e.cause) + launch
@@ -380,7 +391,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         }
     }
 
-    private func reconcile(_ out: WindowScanOutput, allowAdoption: Bool) {
+    private func reconcile(_ out: WindowScanOutput, allowAdoption: Bool, switchingTo: String? = nil) {
         var out = out
         // A process without a Dock icon that a rule names: only its ruled
         // windows take part.
@@ -411,8 +422,6 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         }
         dockPid = dock
         lastMinimizedKeys = minimizedNow
-        let now0 = Date()
-        recentMinimizes = recentMinimizes.filter { now0.timeIntervalSince($0.value) < 10 }
         var corrections: [SwitchPlan.Restore] = []
         if let v = verify, Date() >= v.notBefore {
             verify = nil
@@ -439,7 +448,8 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             dockRestarted: Date() < reminimizeUntil,
             minimizedBeforeDockRestart: restartMinimized,
             rules: rules,
-            minimizedByFreeDesk: Set(recentMinimizes.keys))
+            minimizedByFreeDesk: recentMinimizes.current(now: Date()),
+            switchingTo: switchingTo)
         let hiddenBefore = hiddenSignature()
         var result = WindowRegistry.reconcile(&state, scan: out.scan, options: options)
         firstScanDone = true
@@ -595,7 +605,9 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             guard let self else { return }
             self.lastScanSeconds = Date().timeIntervalSince(started)
             // The leaving workspace's records get its last frames and order.
-            self.reconcile(out, allowAdoption: true)
+            // The target's windows are not minimized by this scan: the plan
+            // below works from the same scan.
+            self.reconcile(out, allowAdoption: true, switchingTo: id)
             let before = self.state
             _ = SwitchPlanner.begin(&self.state, to: id, now: started)
             self.switchTarget = nil
@@ -701,7 +713,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
         // The records say "minimized by FreeDesk" before the calls, so a scan
         // between a call and its report does not take it for the app's.
         let now = Date()
-        for key in minimize { recentMinimizes[key] = now }
+        recentMinimizes.minimized(minimize, now: now)
         WindowRegistry.markMinimizedByFreeDesk(&state, minimize)
         // A window that FreeDesk un-minimizes on purpose is not one that a
         // Dock restart un-minimized.
@@ -711,6 +723,7 @@ final class WorkspaceManager: WindowPreviewWorkspaceProvider {
             // saw it on screen stays minimized (`WindowRegistry`).
             if let self, !report.restoredWindows.isEmpty {
                 WindowRegistry.markRestored(&self.state, report.restoredWindows)
+                self.recentMinimizes.restored(report.restoredWindows)
             }
             done(report)
         }

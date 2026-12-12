@@ -133,7 +133,10 @@ rules".
 
 Settings → Workspaces → Window rules adds, edits and removes rules; the app
 menu lists running apps (also apps without a Dock icon), instance rules and
-installed apps. Removing a workspace or an instance rule in Settings removes
+installed apps. A new rule, and a change to a rule, stays in its card until
+**Add rule** or **Save** is pressed (FreeDesk moves windows as soon as a
+rule is saved). `"app"` takes a bundle id only; `"app": "instance:<id>"` is
+refused, use `"instance"`. Removing a workspace or an instance rule in Settings removes
 the rules that name it. The key needs no migration: a file without it has no
 rules.
 
