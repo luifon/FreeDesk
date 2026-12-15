@@ -17,6 +17,8 @@
 #   FREEDESK_CODESIGN_IDENTITY   signing identity name (default: search below)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # -> app/
+VERSION="${FREEDESK_VERSION:-0.1.0}"
+[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 2
 export PATH="/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin:$PATH"
 
 # Bundle id and signing identity. Both stay at the values the operator's macOS
@@ -56,7 +58,10 @@ PREVIOUS="FreeDesk.previous.app"
 rm -rf "$STAGE" "$PREVIOUS"
 trap 'rm -rf "$STAGE"' EXIT
 
+mkdir -p "$STAGE/Contents/Frameworks"
+ditto .build/release/Sparkle.framework "$STAGE/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
+cp .build/checkouts/Sparkle/LICENSE "$STAGE/Contents/Resources/Sparkle-LICENSE.txt"
 cp .build/release/FreeDesk "$STAGE/Contents/MacOS/FreeDesk"
 cp .build/release/FreeDeskDockGuard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
 # "Turn off FreeDesk…" runs the bundle's copy of freedesk-off.
@@ -79,8 +84,16 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>SUFeedURL</key><string>https://github.com/luifon/FreeDesk/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>Fq31wg3iUjs+MXxj8Iafl3jPG0N5pr905koedmwacio=</string>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSCalendarsUsageDescription</key>
@@ -99,7 +112,7 @@ plutil -lint "$STAGE/Contents/Info.plist" >/dev/null
 # The helper executable is signed on its own first, then the bundle.
 codesign --force --sign "$IDENTITY" --identifier dev.freedesk.dockguard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
 codesign --force --sign "$IDENTITY" "$STAGE"
-codesign --verify --strict "$STAGE"
+codesign --verify --deep --strict "$STAGE"
 
 # A different designated requirement (bundle id or certificate) than the
 # installed bundle means macOS will ask for every privacy grant again.

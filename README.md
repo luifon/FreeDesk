@@ -41,7 +41,7 @@ provider.
 
 ## Status
 
-In daily use on one Mac; built from source only. The repo was named
+In daily use on one Mac. The repo was named
 notch-widget before the rename to FreeDesk. The bundle id is still
 `com.notchwidget.dev`, so that the privacy grants of the earlier app stay
 valid.
@@ -49,9 +49,42 @@ valid.
 ## Requirements
 
 - macOS 14 or later
-- Xcode with Swift 6 (the package uses Swift Testing)
+- Xcode with Swift 6 for source builds
 
-FreeDesk is built from source only. There are no notarized releases.
+## Packages and updates
+
+[GitHub Releases](https://github.com/luifon/FreeDesk/releases) hosts Apple
+silicon ZIP packages. Extract FreeDesk.app to a writable Applications
+folder before launching it. The packages are self-signed and have no Apple
+notarization. Gatekeeper may block the first launch. The source build
+instructions below remain available.
+
+Right-click the notch or the Dock background for **Check for Updates…**
+and **Automatically Update FreeDesk**. Sparkle checks daily by default,
+downloads updates in the background and installs them on quit. It can
+offer to relaunch FreeDesk sooner. Disabling automatic updates leaves
+manual checks available. The feed follows the latest stable GitHub release.
+FreeDesk verifies signatures on both the feed and ZIP before extraction.
+Updating replaces the app bundle, including its bundled scripts. Separate
+producer jobs and the files in Application Support stay in place.
+
+### Publishing a stable version
+
+On the release Mac, use a clean checkout of the commit tagged on GitHub.
+The release key lives in the macOS Keychain under `dev.freedesk.app`.
+The package script builds into `app/FreeDesk.app` and verifies both assets.
+
+```sh
+tag=$(git describe --tags --exact-match --match 'v[0-9]*')
+./app/tools/package-release.sh "$tag"
+gh release create "$tag" --verify-tag --generate-notes \
+  "app/.build/releases/$tag/FreeDesk-${tag#v}-arm64.zip" \
+  "app/.build/releases/$tag/appcast.xml"
+```
+
+Use stable tags such as `v0.1.0`. The numeric portion sets both bundle
+versions. Publish both assets together so the latest feed always points
+to a versioned package.
 
 ## Build and run
 

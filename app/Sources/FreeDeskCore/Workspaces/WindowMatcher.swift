@@ -7,7 +7,6 @@ public enum MatchReason: String, Codable, Equatable, Sendable {
     case title
     case normalizedTitle
     case frame
-    case order
 }
 
 /// Matches windows that an app recreated (new window id) to the records of
@@ -21,25 +20,15 @@ public enum MatchReason: String, Codable, Equatable, Sendable {
 /// 1. same app key (bundle id, or instance rule) — always required;
 /// 2. same `AXDocument` path;
 /// 3. same title (exact), then same normalized title (`normalize`);
-/// 4. frame and size within 8 points;
-/// 5. same position in the app's window order (creation order).
+/// 4. frame and size within 8 points.
 ///
 /// When several records or windows share a document or title in one step,
 /// the pairs are chosen by frame distance (position and size), then by
 /// order; so two windows with the same title on different displays keep
 /// their workspaces even when the app recreates them in another order.
 ///
-/// Step 5 is weak evidence: any two windows of an app have an order. It is
-/// used only for records of a process that is no longer running (the app
-/// quit and started again, or the Mac restarted). A window that its own
-/// running process closed is matched by document, title or frame, and only
-/// for `sameProcessMemory` seconds after it closed; otherwise a new window
-/// of a running app could take the workspace of a window that was closed
-/// long ago.
-///
-/// Two windows of one app with identical titles, no document and frames
-/// that changed by more than 8 points are matched by order and can swap
-/// places.
+/// Creation order only breaks ties. A closed window from the same running
+/// process is eligible for at most sameProcessMemory seconds.
 public enum WindowMatcher {
     public static let frameTolerance: CGFloat = 8
     public static let sameProcessMemory: TimeInterval = 600
@@ -67,27 +56,23 @@ public enum WindowMatcher {
 
         func processGone(_ r: WindowRecord) -> Bool { runningApps[r.pid] != r.app }
 
-        func strongAllowed(_ r: WindowRecord, _ w: ObservedWindow) -> Bool {
+        func eligible(_ r: WindowRecord, _ w: ObservedWindow) -> Bool {
             guard r.app == w.app else { return false }
             if processGone(r) || r.pid != w.pid { return true }
             guard let gone = r.goneSince else { return false }
             return now.timeIntervalSince(gone) <= sameProcessMemory
         }
 
-        func weakAllowed(_ r: WindowRecord, _ w: ObservedWindow) -> Bool {
-            r.app == w.app && r.pid != w.pid && processGone(r)
-        }
-
         // Every allowed pair with the same key, closest frames first, then
         // creation order (record order, then window id).
-        func pass(_ reason: MatchReason, allowed: (WindowRecord, ObservedWindow) -> Bool,
+        func pass(_ reason: MatchReason,
                   same: (WindowRecord, ObservedWindow) -> Bool) {
             var pairs: [(wi: Int, ri: Int, distance: CGFloat, order: Int, windowOrder: Int)] = []
             for (wo, wi) in newOrder.enumerated() where !usedWindows.contains(wi) {
                 let w = new[wi]
                 for (ro, ri) in recordOrder.enumerated() where !usedRecords.contains(ri) {
                     let r = records[ri]
-                    guard allowed(r, w), same(r, w) else { continue }
+                    guard eligible(r, w), same(r, w) else { continue }
                     pairs.append((wi, ri, distance(r.frame, w.frame), ro, wo))
                 }
             }
@@ -99,28 +84,19 @@ public enum WindowMatcher {
             }
         }
 
-        pass(.document, allowed: strongAllowed) { r, w in
+        pass(.document) { r, w in
             guard let a = nonEmpty(r.document), let b = nonEmpty(w.document) else { return false }
             return a == b
         }
-        pass(.title, allowed: strongAllowed) { r, w in
+        pass(.title) { r, w in
             guard let a = nonEmpty(r.title), let b = nonEmpty(w.title) else { return false }
             return a == b
         }
-        pass(.normalizedTitle, allowed: strongAllowed) { r, w in
+        pass(.normalizedTitle) { r, w in
             let a = normalize(r.title), b = normalize(w.title)
             return !a.isEmpty && a == b
         }
-        pass(.frame, allowed: strongAllowed) { r, w in near(r.frame, w.frame) }
-        // Step 5: the remaining windows and records of each app, in
-        // creation order.
-        for wi in newOrder where !usedWindows.contains(wi) {
-            let w = new[wi]
-            guard let ri = recordOrder.first(where: { !usedRecords.contains($0) && weakAllowed(records[$0], w) }) else { continue }
-            usedWindows.insert(wi)
-            usedRecords.insert(ri)
-            result.append(Match(window: wi, record: ri, reason: .order))
-        }
+        pass(.frame) { r, w in near(r.frame, w.frame) }
         return result.sorted { $0.window < $1.window }
     }
 

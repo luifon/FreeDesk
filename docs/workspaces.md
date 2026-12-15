@@ -163,17 +163,15 @@ gives the window a new id. FreeDesk keeps the records of closed windows for
 1. same app (bundle id, or instance rule) — always required;
 2. same document (`AXDocument`);
 3. same title, then same title without digits, punctuation and case;
-4. position and size within 8 points;
-5. same place in the app's window order (creation order).
+4. position and size within 8 points.
 
-When several windows share a document or title, they are paired by the
-closest position and size. Step 5 is used only when the app's process has
-quit (the app or the Mac restarted); a window that a running app closed is
-matched by document, title or position, and only for 10 minutes. Two windows
-of one app with identical titles, no document and changed positions can
-swap places. A matched window keeps its workspace:
-it is minimized at once when that workspace is not active. A window rule
-wins over the record's workspace.
+FreeDesk pairs windows with the same document or title by closest position
+and size. Creation order only breaks ties. Windows closed by a running app
+are eligible for ten minutes. A match keeps the old workspace unless a
+window rule overrides it. FreeDesk minimizes windows of inactive workspaces.
+In the active workspace the window keeps its opening position and size
+unless an explicit saved layout applies. Workspace switches still restore
+recorded positions.
 
 ## Restarts of the macOS Dock
 

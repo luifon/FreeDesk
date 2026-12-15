@@ -354,18 +354,18 @@ public enum WindowRegistry {
                 r.workspace = origin
                 r.ruleOrigin = nil
             }
-            // The saved layout is the target after a restart; the record's
-            // own frame otherwise.
+            // A document or title can belong to many windows. Keep workspace
+            // membership, but only an explicit layout can reposition an arrival.
             var target: CGRect?
             if let saved = layoutFrame(for: w, workspace: r.workspace, state: state, options: options, scan: scan) {
                 target = saved.frame
                 r.frame = saved.frame
                 r.display = saved.display
                 r.displayFrame = scan.displayFrames[saved.display]
-            } else if let d = r.display, let current = scan.displayFrames[d] {
-                target = ScreenPlacement.place(r.frame, recordedDisplay: r.displayFrame, current: current)
-            } else if let d = r.display, scan.connectedDisplays.contains(d) {
-                target = r.frame
+            } else if r.workspace == active, let display = w.display, !w.isMinimized, !w.isFullScreen {
+                r.frame = w.frame
+                r.display = display
+                r.displayFrame = scan.displayFrames[display]
             }
             let inActive = r.workspace == active
             if inActive {

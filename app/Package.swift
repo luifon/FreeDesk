@@ -11,6 +11,9 @@ let package = Package(
         // Restores the macOS Dock settings when FreeDesk exits without doing it.
         .executable(name: "FreeDeskDockGuard", targets: ["FreeDeskDockGuard"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+    ],
     targets: [
         // Logic without AppKit UI. Everything that can be unit-tested lives here.
         .target(
@@ -27,13 +30,14 @@ let package = Package(
         // AppKit UI, the notch, panels and the system adapters.
         .executableTarget(
             name: "FreeDeskApp",
-            dependencies: ["FreeDeskCore", "FreeDeskPrivateApi"],
+            dependencies: ["FreeDeskCore", "FreeDeskPrivateApi", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/FreeDeskApp",
             swiftSettings: [
                 // The notch code predates Swift 6 strict concurrency checking.
                 .swiftLanguageMode(.v5),
             ],
             linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ScreenCaptureKit"),

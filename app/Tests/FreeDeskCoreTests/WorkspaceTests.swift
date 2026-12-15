@@ -198,7 +198,7 @@ final class WorkspaceTests: XCTestCase {
                      display: display ?? builtIn, creationRank: rank, firstSeen: t0, lastSeen: t0, goneSince: goneAt ?? t0)
     }
 
-    func testMatchingOrderDocumentTitleNormalizedTitleFrameOrder() {
+    func testMatchingOrderDocumentTitleNormalizedTitleFrame() {
         let records = [
             gone(1, ws: "a", title: "Report", doc: "file:///tmp/example/report.txt", rank: 0),
             gone(2, ws: "b", title: "Inbox (7 messages)", rank: 1),
@@ -214,8 +214,8 @@ final class WorkspaceTests: XCTestCase {
             w(15, pid: 200, frame: CGRect(x: 700, y: 500, width: 300, height: 200)),
         ]
         let m = WindowMatcher.match(new: new, records: records, runningApps: [200: "com.example.browser"], now: t0)
-        XCTAssertEqual(m.map { records[$0.record].workspace }, ["a", "b", "c", "d", "e"])
-        XCTAssertEqual(m.map(\.reason), [.document, .normalizedTitle, .title, .frame, .order])
+        XCTAssertEqual(m.map { records[$0.record].workspace }, ["a", "b", "c", "d"])
+        XCTAssertEqual(m.map(\.reason), [.document, .normalizedTitle, .title, .frame])
     }
 
     func testIdenticalTitlesAreMatchedByCreationOrder() {
@@ -250,12 +250,24 @@ final class WorkspaceTests: XCTestCase {
                                            now: t0.addingTimeInterval(WindowMatcher.sameProcessMemory + 1)), [])
     }
 
-    func testReusedProcessIdCountsAsAnotherProcess() {
+    func testReusedProcessIdCannotMatchByOrderAlone() {
         // pid 100 now belongs to another app: the record's process is gone.
         let m = WindowMatcher.match(new: [w(7, pid: 101, frame: CGRect(x: 900, y: 400, width: 300, height: 200))],
                                     records: [gone(1, pid: 100, ws: "personal")],
                                     runningApps: [100: "com.example.other", 101: "com.example.browser"], now: t0)
-        XCTAssertEqual(m.map(\.reason), [.order])
+        XCTAssertTrue(m.isEmpty)
+    }
+
+    func testRepeatedDocumentDoesNotPullWindowToOldDisplay() {
+        var s = state()
+        s.records = [gone(1, ws: "work", doc: "about:blank", frame: frames[left]!, display: left)]
+        let window = w(2, pid: 200, doc: "about:blank")
+        let r = WindowRegistry.reconcile(&s, scan: scan([window]), options: .init())
+        XCTAssertEqual(r.placements.first?.arrival, .rejoined(.document))
+        XCTAssertNil(r.placements.first?.frame)
+        XCTAssertEqual(s.records.first?.frame, window.frame)
+        XCTAssertEqual(s.records.first?.display, builtIn)
+        XCTAssertEqual(s.records.first?.displayFrame, frames[builtIn])
     }
 
     func testNormalize() {
@@ -279,7 +291,7 @@ final class WorkspaceTests: XCTestCase {
         ]), options: .init())
         XCTAssertEqual(r.placements.map(\.workspace), ["work", "personal"])
         XCTAssertEqual(r.placements.map(\.arrival), [.rejoined(.title), .rejoined(.title)])
-        XCTAssertEqual(r.placements[0].frame, CGRect(x: 0, y: 30, width: 900, height: 700), "back to its record")
+        XCTAssertNil(r.placements[0].frame)
         XCTAssertEqual(r.placements[0].minimize, false)
         XCTAssertEqual(r.placements[1].minimize, true, "its workspace is not active")
         XCTAssertNil(r.placements[1].frame, "it gets its frame at the next switch")

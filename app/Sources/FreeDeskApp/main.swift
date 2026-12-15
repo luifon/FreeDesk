@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("no notched display found"); NSApp.terminate(nil); return
         }
         geo = g
+        MainActor.assumeIsolated { AppUpdates.shared.start() }
 
         container = NotchContainerView(frame: .zero)
         container.autoresizesSubviews = true
@@ -397,7 +398,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         file.target = self
         menu.addItem(file)
         menu.addItem(.separator())
-        MainActor.assumeIsolated { menu.addItem(DockRuntime.shared.turnOffMenuItem()) }
+        MainActor.assumeIsolated {
+            AppUpdates.shared.menuItems().forEach { menu.addItem($0) }
+            menu.addItem(DockRuntime.shared.turnOffMenuItem())
+        }
         NSMenu.popUpContextMenu(menu, with: event, for: container)
     }
 
