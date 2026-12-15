@@ -5,6 +5,12 @@ and the states open, waiting, deferred (until a day) and done. The panel
 uses the `cards` style of `docs/widgets.md`: one card per task, grouped by
 when it is due, with filter tags; a click on a card shows its description.
 
+Click a category heading to hide or show its tasks. The arrow shows whether
+the group is open, and the count includes the tasks matching the current
+filter. FreeDesk remembers closed categories by name on this Mac across
+panel openings and app restarts. Closing a category leaves the tasks and
+the Dock count unchanged.
+
 ## Two sources
 
 The widget is a `widgets.custom` entry. Its `source` says who keeps the list

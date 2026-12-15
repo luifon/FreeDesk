@@ -17,7 +17,7 @@
 #   FREEDESK_CODESIGN_IDENTITY   signing identity name (default: search below)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # -> app/
-VERSION="${FREEDESK_VERSION:-0.1.1}"
+VERSION="${FREEDESK_VERSION:-0.2.0}"
 [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 2
 export PATH="/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin:$PATH"
 

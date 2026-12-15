@@ -72,6 +72,11 @@ final class ListPanelView: NSView, WidgetPanelContent {
             self.layoutDocument()
             self.onContentHeightChanged?()
         }
+        document.onGroupToggle = { [weak self] in
+            guard let self else { return }
+            self.layoutDocument()
+            self.onContentHeightChanged?()
+        }
         document.onToggle = { [weak self] id in
             guard let self else { return }
             self.document.expanded = ListPanel.toggledExpansion(self.document.expanded, clicked: id)
@@ -93,8 +98,10 @@ final class ListPanelView: NSView, WidgetPanelContent {
     /// the tag filter (`nil`: every item). `panel` is the whole list; the
     /// view leaves out the items the filter does not select.
     func show(_ panel: ListPanel, configured: Set<String>, dismissEnabled: Bool, status: [String: WidgetItemStatus],
-              tagColors: [String: NSColor] = [:], filter: String? = nil) {
+              tagColors: [String: NSColor] = [:], filter: String? = nil, collapsibleGroups: Bool = false) {
         let active = panel.activeFilter(filter)
+        document.groupPreference = collapsibleGroups && panel.style == .cards
+            ? (RunMode.usesSyntheticData ? "demo.needs-me.collapsedGroups" : "needs-me.collapsedGroups") : nil
         document.panel = panel.filtered(byTag: active)
         document.tagColumnWidth = ListDocumentView.tagColumnWidth(panel.tags)
         document.tagColors = tagColors
@@ -175,6 +182,23 @@ private final class ListDocumentView: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Only Needs Me opts in. Keep the full panel for filtering, task counts
+    // and edit sessions, even when every group is collapsed.
+    var groupPreference: String? {
+        didSet {
+            collapsed = Set(groupPreference.flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
+        }
+    }
+    var onGroupToggle: (() -> Void)?
+    private var collapsed = Set<String>()
+    private var headers: [(rect: NSRect, title: String)] = []
+    private var hoverHeader: String?
+
+    private func visibleItems(_ group: ListPanel.Group) -> [ListPanel.Item] {
+        if let title = group.title, collapsed.contains(title) { return [] }
+        return group.items
+    }
+
     // MARK: Inline editor
 
     /// The open inline editor (at most one per list).
@@ -253,7 +277,13 @@ private final class ListDocumentView: NSView {
             if panel.allItems.isEmpty { y += 28 }
             outer: for g in panel.groups where !g.items.isEmpty {
                 if g.title != nil { y += Self.groupH }
-                for item in g.items {
+                if let title = g.title, collapsed.contains(title),
+                   g.items.contains(where: { $0.id == v.session.itemId }) {
+                    // Keep unsaved edits available when the section reopens.
+                    v.isHidden = true
+                    return
+                }
+                for item in visibleItems(g) {
                     let l = cardLayout(item, width: w)
                     if let e = l.editor, item.id == v.session.itemId {
                         frame = NSRect(x: e.minX, y: y + e.minY, width: e.width, height: e.height)
@@ -281,6 +311,7 @@ private final class ListDocumentView: NSView {
             closeEditor(notify: true)
             return
         }
+        v.isHidden = false
         if v.frame != frame { v.frame = frame }
     }
 
@@ -367,6 +398,7 @@ private final class ListDocumentView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         buttons.removeAll()
+        headers.removeAll()
         rows.removeAll()
         if panel.style == .cards { drawCards(); return }
         let w = bounds.width
@@ -535,7 +567,7 @@ private final class ListDocumentView: NSView {
         if panel.allItems.isEmpty { h += 28 }
         for g in panel.groups where !g.items.isEmpty {
             if g.title != nil { h += Self.groupH }
-            for item in g.items { h += cardLayout(item, width: width).height + ListCardLayout.Metrics.cardGap }
+            for item in visibleItems(g) { h += cardLayout(item, width: width).height + ListCardLayout.Metrics.cardGap }
         }
         if let note = panel.note, !note.isEmpty {
             h += 10 + CGFloat(PanelDrawing.wrapped(note, width: width, font: Theme.mono(10), maxLines: 6).count) * 14
@@ -551,8 +583,8 @@ private final class ListDocumentView: NSView {
             y += 28
         }
         for g in panel.groups where !g.items.isEmpty {
-            if let title = g.title { drawGroupHeader(title, y: y, width: w); y += Self.groupH }
-            for item in g.items {
+            if let title = g.title { drawGroupHeader(title, count: g.items.count, y: y, width: w); y += Self.groupH }
+            for item in visibleItems(g) {
                 let layout = cardLayout(item, width: w)
                 drawCard(item, layout, in: NSRect(x: 0, y: y, width: w, height: layout.height))
                 y += layout.height + ListCardLayout.Metrics.cardGap
@@ -568,11 +600,28 @@ private final class ListDocumentView: NSView {
     }
 
     /// "TODAY" and a dashed line to the right edge (the mock's section line).
-    private func drawGroupHeader(_ title: String, y: CGFloat, width: CGFloat) {
+    private func drawGroupHeader(_ title: String, count: Int, y: CGFloat, width: CGFloat) {
         let font = Theme.mono(10)
-        let text = title.uppercased()
-        PanelDrawing.text(text, NSPoint(x: 0, y: y + 8), font, Theme.faint, kern: 0.8)
-        let x0 = ceil(PanelDrawing.width(text, font, kern: 0.8)) + 8
+        let interactive = groupPreference != nil
+        let ink = interactive && hoverHeader == title ? Theme.amber : (interactive ? Theme.muted : Theme.faint)
+        if interactive {
+            headers.append((NSRect(x: 0, y: y, width: width, height: Self.groupH), title))
+            let arrow = NSBezierPath()
+            let closed = collapsed.contains(title)
+            let mid = y + 14
+            arrow.move(to: NSPoint(x: closed ? 4 : 2, y: mid - (closed ? 4 : 2)))
+            arrow.line(to: NSPoint(x: closed ? 8 : 6, y: mid + (closed ? 0 : 2)))
+            arrow.line(to: NSPoint(x: closed ? 4 : 10, y: mid + (closed ? 4 : -2)))
+            arrow.lineWidth = 1.5
+            arrow.lineCapStyle = .round
+            arrow.lineJoinStyle = .round
+            ink.setStroke()
+            arrow.stroke()
+        }
+        let text = title.uppercased() + (interactive ? " · \(count)" : "")
+        let x: CGFloat = interactive ? 17 : 0
+        PanelDrawing.text(text, NSPoint(x: x, y: y + 8), font, ink, kern: 0.8)
+        let x0 = x + ceil(PanelDrawing.width(text, font, kern: 0.8)) + 8
         guard x0 < width else { return }
         let line = NSBezierPath()
         let ly = y + 8 + 7.5
@@ -699,13 +748,15 @@ private final class ListDocumentView: NSView {
     override func mouseMoved(with e: NSEvent) { updateHover(convert(e.locationInWindow, from: nil)) }
 
     override func mouseExited(with e: NSEvent) {
-        hoverButton = nil; hoverRow = nil; toolTip = nil
+        hoverHeader = nil; hoverButton = nil; hoverRow = nil; toolTip = nil
         NSCursor.arrow.set(); needsDisplay = true
     }
 
     private func updateHover(_ p: NSPoint) {
         // The open editor sets its own hover and cursor.
-        if let e = editorView, e.frame.contains(p) {
+        let header = headers.first { $0.rect.contains(p) }?.title
+        if header != hoverHeader { hoverHeader = header; needsDisplay = true }
+        if let e = editorView, !e.isHidden, e.frame.contains(p) {
             if hoverButton != nil || hoverRow != nil { hoverButton = nil; hoverRow = nil; needsDisplay = true }
             toolTip = nil
             return
@@ -720,12 +771,21 @@ private final class ListDocumentView: NSView {
             needsDisplay = true
         }
         toolTip = b.flatMap { buttons[$0].tip } ?? (b == nil ? click?.tip : nil)
-        let clickable = (b.map { buttons[$0].enabled } ?? false) || rowId != nil
+        let clickable = header != nil || (b.map { buttons[$0].enabled } ?? false) || rowId != nil
         (clickable ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let key = groupPreference, let hit = headers.first(where: { $0.rect.contains(p) }) {
+            collapsed = ListPanel.toggledExpansion(collapsed, clicked: hit.title)
+            UserDefaults.standard.set(collapsed.sorted(), forKey: key)
+            hoverHeader = nil
+            hoverRow = nil
+            hoverButton = nil
+            onGroupToggle?()
+            return
+        }
         if let hit = buttons.first(where: { $0.rect.contains(p) }) {
             guard hit.enabled else { return }
             switch hit.target {

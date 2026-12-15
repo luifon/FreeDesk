@@ -145,7 +145,8 @@ final class WidgetPanelBinder {
         if w?.source == .localList { configured.formUnion(LocalListAction.allCases.map(\.rawValue)) }
         v.show(library.visibleList(widgetId, p), configured: configured,
                dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:],
-               tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId])
+               tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId],
+               collapsibleGroups: widgetId == "needs-me")
     }
 
     private func open(_ url: URL) {
