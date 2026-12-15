@@ -68,7 +68,7 @@ final class DockRuntime: NSObject {
         gallery.target = self
         let settings = NSMenuItem(title: "Dock Settings…", action: #selector(openDockSettings), keyEquivalent: "")
         settings.target = self
-        return [gallery, settings, .separator()] + AppUpdates.shared.menuItems() + [TurnOff.menuItem(target: self, action: #selector(turnOff))]
+        return [gallery, settings, .separator(), TurnOff.menuItem(target: self, action: #selector(turnOff))]
     }
 
     @objc private func openGallery() { openSettings?(.gallery) }

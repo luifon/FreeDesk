@@ -20,9 +20,15 @@ trap 'rm -rf "$stage"' EXIT
 archive="FreeDesk-$FREEDESK_VERSION-arm64.zip"
 ditto -c -k --keepParent --norsrc FreeDesk.app "$stage/$archive"
 url="https://github.com/luifon/FreeDesk/releases/download/$tag/"
-"$bin/generate_appcast" --account "$account" --download-url-prefix "$url" "$stage"
+# 0.1.0 enabled background installs. Give those clients a release link
+# only, including when they skip 0.1.1 and check a later release.
+link="https://github.com/luifon/FreeDesk/releases/tag/$tag"
+"$bin/generate_appcast" --account "$account" --download-url-prefix "$url" \
+    --link "$link" --informational-update-versions 0.1.0 "$stage"
 feed="$stage/appcast.xml"
 grep -Fq "$url$archive" "$feed"
+[[ "$(xmllint --xpath 'string(//item/link)' "$feed")" == "$link" ]]
+[[ "$(xmllint --xpath 'string(//item/*[local-name()="informationalUpdate"]/*[local-name()="version"])' "$feed")" == 0.1.0 ]]
 "$bin/sign_update" --account "$account" --verify "$feed"
 signature="$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$feed")"
 test -n "$signature"

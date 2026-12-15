@@ -17,7 +17,7 @@
 #   FREEDESK_CODESIGN_IDENTITY   signing identity name (default: search below)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # -> app/
-VERSION="${FREEDESK_VERSION:-0.1.0}"
+VERSION="${FREEDESK_VERSION:-0.1.1}"
 [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 2
 export PATH="/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin:$PATH"
 
@@ -91,9 +91,9 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <key>SURequireSignedFeed</key><true/>
   <key>SURequireFeedBundleIdentifier</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
-  <key>SUEnableAutomaticChecks</key><true/>
-  <key>SUAutomaticallyUpdate</key><true/>
-  <key>SUScheduledCheckInterval</key><integer>86400</integer>
+  <key>SUEnableAutomaticChecks</key><false/>
+  <key>SUAutomaticallyUpdate</key><false/>
+  <key>SUAllowsAutomaticUpdates</key><false/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSCalendarsUsageDescription</key>

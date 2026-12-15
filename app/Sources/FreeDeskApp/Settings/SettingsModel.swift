@@ -11,6 +11,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case dictation = "Dictation"
     case layout = "Layout"
     case permissions = "Permissions"
+    case about = "About"
 
     var id: String { rawValue }
 

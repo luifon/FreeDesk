@@ -59,14 +59,18 @@ folder before launching it. The packages are self-signed and have no Apple
 notarization. Gatekeeper may block the first launch. The source build
 instructions below remain available.
 
-Right-click the notch or the Dock background for **Check for Updates…**
-and **Automatically Update FreeDesk**. Sparkle checks daily by default,
-downloads updates in the background and installs them on quit. It can
-offer to relaunch FreeDesk sooner. Disabling automatic updates leaves
-manual checks available. The feed follows the latest stable GitHub release.
-FreeDesk verifies signatures on both the feed and ZIP before extraction.
-Updating replaces the app bundle, including its bundled scripts. Separate
-producer jobs and the files in Application Support stay in place.
+Right-click the Dock background and choose **Dock Settings… → About**.
+Click **Check for Updates…** to check the latest stable GitHub release.
+FreeDesk starts Sparkle only when you click. There are no scheduled checks,
+automatic downloads or automatic installs. You decide whether to install
+an offered update. FreeDesk verifies the feed and ZIP signatures before
+extraction. Updating replaces the app bundle, including its bundled scripts.
+Separate producer jobs and the files in Application Support stay in place.
+
+**Upgrading from 0.1.0** — That version checks automatically by default.
+Uncheck **Automatically Update FreeDesk** in its Dock menu to stop checks.
+The feed sends 0.1.0 users to the release page for a manual download.
+Quit FreeDesk and replace the old app in the same location before relaunching.
 
 ### Publishing a stable version
 
@@ -82,7 +86,7 @@ gh release create "$tag" --verify-tag --generate-notes \
   "app/.build/releases/$tag/appcast.xml"
 ```
 
-Use stable tags such as `v0.1.0`. The numeric portion sets both bundle
+Use stable tags such as `v0.1.1`. The numeric portion sets both bundle
 versions. Publish both assets together so the latest feed always points
 to a versioned package.
 
