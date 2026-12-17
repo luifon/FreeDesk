@@ -31,7 +31,7 @@ BUNDLE_ID="${FREEDESK_BUNDLE_ID:-com.notchwidget.dev}"
 # Sign with a STABLE self-signed identity so the privacy grants key on the
 # certificate, not the binary hash, and survive rebuilds. Order: an explicit
 # override, then the identity the current grants use, then the identity that
-# tools/codesign/create-identity.sh creates. With none of them the build stops
+# app/tools/codesign/create-identity.sh creates. With none of them the build stops
 # before it changes anything: an ad-hoc signature would make macOS drop the
 # grants on every rebuild.
 resolve_identity() {
@@ -42,7 +42,7 @@ resolve_identity() {
 }
 IDENTITY="$(resolve_identity)"
 if [ -z "$IDENTITY" ]; then
-  echo "error: no code-signing identity found. Run tools/codesign/create-identity.sh once," >&2
+  echo "error: no code-signing identity found. Run app/tools/codesign/create-identity.sh once," >&2
   echo "       or set FREEDESK_CODESIGN_IDENTITY to the name of an existing identity." >&2
   exit 1
 fi
