@@ -90,7 +90,9 @@ final class CalendarWidget: BuiltInWidgetProvider, TileClickAware {
         let events = nearEvents(now: now)
         let look = service.appearance()
         // After a long break the next meeting can lie beyond the window.
-        let candidates = events + (service.meetingAfterWindow.map { [$0] } ?? [])
+        // When every nearer meeting is hidden, the next shown one can lie
+        // beyond the 14-day slice too (`CalendarService.nextMeeting`).
+        let candidates = events + (service.nextMeeting(now: now).map { [$0] } ?? [])
         tile = CalendarTileModel.make(events: candidates, now: now, days: service.days, rules: service.rules, name: look.name)
         if let e = tile.event { tileColor = look.color(e.calendar) }
         // The tile and the panel flash while a red meeting is not

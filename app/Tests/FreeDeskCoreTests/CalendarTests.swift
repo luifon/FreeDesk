@@ -605,3 +605,99 @@ struct HiddenCalendarTests {
         #expect(rows[2].name == "Team" && rows[3].name == nil)
     }
 }
+
+@Suite("Hidden calendars: Settings save and reload")
+struct HiddenCalendarRoundTripTests {
+    /// The example config with `calendars` as `widgets.calendar.calendars`.
+    private func config(_ calendars: [(String, JSONValue)]) throws -> FreeDeskConfig {
+        var (value, _) = try JSONParser.parse(try exampleText())
+        value["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject(calendars)))]))
+        let result = load(JSONPrinter.print(value))
+        return try #require(result.document, "issues: \(result.issues)")
+    }
+
+    /// What Settings does: change the draft, check it, write it; then read
+    /// the written file again.
+    private func saveAndReload(_ c: FreeDeskConfig) throws -> (FreeDeskConfig, String) {
+        #expect(ConfigValidator.validate(c).isEmpty, "\(ConfigValidator.validate(c))")
+        let text = c.fileText()
+        let again = load(text)
+        return (try #require(again.document, "issues: \(again.issues)"), text)
+    }
+
+    @Test("Hide writes hidden: true and survives a reload")
+    func hide() throws {
+        var c = try config([("team@example.com", .object(JSONObject([("name", .string("Team"))])))])
+        c.setCalendarHidden("Side project", true)
+        c.setCalendarHidden("team@example.com", true)
+        let (again, _) = try saveAndReload(c)
+        #expect(again.widgets.calendar.hiddenTitles == ["Side project", "team@example.com"])
+        #expect(again.widgets.calendar.calendars.first { $0.title == "team@example.com" }?.name == "Team")
+    }
+
+    @Test("Show removes only hidden; an entry with unknown keys is kept with them")
+    func showKeepsUnknownSiblings() throws {
+        var c = try config([
+            ("Side project", .object(JSONObject([("hidden", .bool(true)), ("sortOrder", .int(3))]))),
+            ("Holidays", .object(JSONObject([("hidden", .bool(true))]))),
+        ])
+        #expect(c.calendarEntryHasUnknownKeys("Side project"))
+        c.setCalendarHidden("Side project", false)
+        c.setCalendarHidden("Holidays", false)
+        let (again, text) = try saveAndReload(c)
+        #expect(again.widgets.calendar.hiddenTitles.isEmpty)
+        // The entry with an unknown key stays, with the key; the other is removed.
+        #expect(again.widgets.calendar.calendars.map(\.title) == ["Side project"])
+        #expect(again.calendarEntryHasUnknownKeys("Side project"))
+        #expect(text.contains("\"sortOrder\": 3"))
+        #expect(!text.contains("\"Holidays\""))
+        #expect(!text.contains("\"hidden\""))
+    }
+
+    @Test("A title listed twice is reported, and merging it gives a file that reloads")
+    func duplicateTitle() throws {
+        var c = try config([("Work", .object(JSONObject([("hidden", .bool(true))])))])
+        // "Add calendar name or color", then the hidden calendar's title typed.
+        c.widgets.calendar.calendars.append(CalendarOverride(title: "Work", name: "Job"))
+        let found = ConfigValidator.validate(c)
+        #expect(found.contains { $0.path == JSONPath("widgets.calendar.calendars").appending("Work")
+            && $0.message.contains("listed more than once") })
+        // The title field is committed: the row edits the existing entry.
+        c.widgets.calendar.mergeDuplicateTitles()
+        #expect(c.widgets.calendar.calendars == [CalendarOverride(title: "Work", name: "Job", hidden: true)])
+        let (again, _) = try saveAndReload(c)
+        #expect(again.widgets.calendar.calendars == [CalendarOverride(title: "Work", name: "Job", hidden: true)])
+    }
+}
+
+@Suite("Hidden calendars: next meeting beyond the tile's slice")
+struct HiddenCalendarNextMeetingTests {
+    @Test("When the only nearer meeting is hidden, a shown meeting 15 days away is the next one")
+    func fifteenDaysAway() {
+        let now = at(4, 9)
+        let hiddenSoon = ev("h", at(4, 10), minutes: 30, cal: "Side project")
+        let far = ev("w", days.addDays(at(4, 10), 15), minutes: 30, cal: "Work")
+        let window = [hiddenSoon, far]          // the shared window reaches at least 16 days ahead
+        // The hidden meeting does not count: a search after the window is not needed (far is in it) ...
+        #expect(!CalendarVisibility.needsSearchAfterWindow(window, hidden: ["Side project"], now: now))
+        // ... and the next meeting comes from the whole window, not the 14-day slice.
+        let next = CalendarVisibility.nextMeeting(windowEvents: window, afterWindow: nil, hidden: ["Side project"], now: now)
+        #expect(next?.id == "w")
+        let slice = CalendarVisibility.visible(window.filter { $0.start < days.addDays(now, 14) }, hidden: ["Side project"])
+        let tile = CalendarTileModel.make(events: slice + [next!], now: now, days: days)
+        #expect(tile.event?.id == "w")
+    }
+
+    @Test("A window with only hidden meetings needs the search after it, and a hidden result is not used")
+    func onlyHiddenInWindow() {
+        let now = at(4, 9)
+        let window = [ev("h", at(4, 10), minutes: 30, cal: "Side project")]
+        #expect(CalendarVisibility.needsSearchAfterWindow(window, hidden: ["Side project"], now: now))
+        #expect(!CalendarVisibility.needsSearchAfterWindow(window, hidden: [], now: now))
+        let later = ev("w", days.addDays(at(4, 10), 40), minutes: 30, cal: "Work")
+        #expect(CalendarVisibility.nextMeeting(windowEvents: window, afterWindow: later, hidden: ["Side project"], now: now)?.id == "w")
+        // A meeting found before the calendar was hidden is not used.
+        #expect(CalendarVisibility.nextMeeting(windowEvents: window, afterWindow: later, hidden: ["Side project", "Work"],
+                                               now: now) == nil)
+    }
+}

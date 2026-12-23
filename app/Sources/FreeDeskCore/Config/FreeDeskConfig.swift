@@ -357,9 +357,11 @@ public struct CalendarSettings: Equatable, Sendable {
 
     /// Hides or shows every calendar with `title`. Hiding sets `hidden` on
     /// the title's entry, or adds an entry that holds only `hidden`. Showing
-    /// removes `hidden`, and removes the entry when it has no name and no
-    /// color left.
-    public mutating func setHidden(_ title: String, _ hidden: Bool) {
+    /// removes only `hidden`, and removes the entry when it has no name and
+    /// no color left and `keepEntry` is false. Use
+    /// `FreeDeskConfig.setCalendarHidden`, which keeps an entry that holds
+    /// keys this version does not know.
+    public mutating func setHidden(_ title: String, _ hidden: Bool, keepEntry: Bool = false) {
         if hidden {
             if let i = calendars.firstIndex(where: { $0.title == title }) {
                 calendars[i].hidden = true
@@ -368,8 +370,35 @@ public struct CalendarSettings: Equatable, Sendable {
             }
         } else {
             for i in calendars.indices where calendars[i].title == title { calendars[i].hidden = false }
-            calendars.removeAll { $0.title == title && $0.isEmpty }
+            if !keepEntry { calendars.removeAll { $0.title == title && $0.isEmpty } }
         }
+    }
+
+    /// The titles listed in more than one entry. The file is a JSON object
+    /// keyed by title, so a title may appear only once.
+    public var duplicateTitles: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for c in calendars where !seen.insert(c.title).inserted && !out.contains(c.title) { out.append(c.title) }
+        return out
+    }
+
+    /// Merges every entry whose title is already listed into the first entry
+    /// with that title: a name or color the first entry lacks is taken from
+    /// the later one, and the calendar is hidden when either is. Settings
+    /// calls it when a title field is committed, so a title typed into a new
+    /// row edits the existing entry.
+    public mutating func mergeDuplicateTitles() {
+        var out: [CalendarOverride] = []
+        for c in calendars {
+            if let i = out.firstIndex(where: { $0.title == c.title }) {
+                if out[i].name == nil { out[i].name = c.name }
+                if out[i].color == nil { out[i].color = c.color }
+                out[i].hidden = out[i].hidden || c.hidden
+            } else {
+                out.append(c)
+            }
+        }
+        calendars = out
     }
 
     /// One row of the "Calendars shown" list in Settings.
@@ -426,6 +455,42 @@ public struct CalendarOverride: Equatable, Sendable {
 public enum CalendarVisibility {
     public static func visible(_ events: [CalendarEvent], hidden: Set<String>) -> [CalendarEvent] {
         hidden.isEmpty ? events : events.filter { !hidden.contains($0.calendar) }
+    }
+
+    /// Whether the next meeting must be searched for after the shared window:
+    /// the window has no timed meeting of a shown calendar that has not
+    /// ended at `now` (a hidden meeting does not count).
+    public static func needsSearchAfterWindow(_ windowEvents: [CalendarEvent], hidden: Set<String>, now: Date) -> Bool {
+        CalendarTileModel.nextMeeting(visible(windowEvents, hidden: hidden), now: now) == nil
+    }
+
+    /// The next timed meeting of a shown calendar that has not ended at
+    /// `now`: the first one in the shared window (`windowEvents`, from `now`
+    /// to the window's end), else the one found after the window. This
+    /// reaches past the tile's 14-day slice, so a shown meeting 15 days
+    /// away is found when every nearer meeting is hidden.
+    public static func nextMeeting(windowEvents: [CalendarEvent], afterWindow: CalendarEvent?, hidden: Set<String>,
+                                   now: Date) -> CalendarEvent? {
+        if let e = CalendarTileModel.nextMeeting(visible(windowEvents, hidden: hidden), now: now) { return e }
+        guard let a = afterWindow, !hidden.contains(a.calendar) else { return nil }
+        return a
+    }
+}
+
+extension FreeDeskConfig {
+    /// Whether `config.json` holds keys this version does not know in the
+    /// entry `widgets.calendar.calendars.<title>` (kept in `unknownKeys` and
+    /// written back only while the entry exists).
+    public func calendarEntryHasUnknownKeys(_ title: String) -> Bool {
+        let container: [UnknownKeys.Step] = [.key("widgets"), .key("calendar"), .key("calendars"), .key(title)]
+        return unknownKeys.entries.contains { $0.container == container }
+    }
+
+    /// Hides or shows the calendars with `title` (Settings' Show switch).
+    /// Showing removes only `hidden`; the entry stays when it holds a name,
+    /// a color or a key this version does not know.
+    public mutating func setCalendarHidden(_ title: String, _ hidden: Bool) {
+        widgets.calendar.setHidden(title, hidden, keepEntry: calendarEntryHasUnknownKeys(title))
     }
 }
 

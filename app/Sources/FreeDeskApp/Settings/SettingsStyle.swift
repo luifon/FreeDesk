@@ -135,14 +135,18 @@ struct FDTextField: View {
     @Binding var text: String
     var width: CGFloat? = nil
     var invalid = false
+    /// Runs when the edit is finished: Return, or the field loses focus.
+    var onCommit: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @State private var hover = false
 
-    init(_ placeholder: String = "", text: Binding<String>, width: CGFloat? = nil, invalid: Bool = false) {
+    init(_ placeholder: String = "", text: Binding<String>, width: CGFloat? = nil, invalid: Bool = false,
+         onCommit: (() -> Void)? = nil) {
         self.placeholder = placeholder
         _text = text
         self.width = width
         self.invalid = invalid
+        self.onCommit = onCommit
     }
 
     var body: some View {
@@ -151,6 +155,8 @@ struct FDTextField: View {
             .font(SettingsStyle.control)
             .foregroundStyle(SettingsStyle.ink)
             .focused($focused)
+            .onSubmit { onCommit?() }
+            .onChange(of: focused) { _, now in if !now { onCommit?() } }
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
             .frame(width: width)

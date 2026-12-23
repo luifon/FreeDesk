@@ -64,9 +64,22 @@ final class CalendarService {
     private var generation = 0
     /// Calendar titles and own colors, read with the shared window.
     private var metadata = Metadata()
-    /// The next timed meeting after the shared window, read only when the
-    /// window has none (a long break).
-    private(set) var meetingAfterWindow: CalendarEvent?
+    /// The next timed meeting of a shown calendar after the shared window,
+    /// read only when the window has none (a long break). Read through
+    /// `nextMeeting(now:)`.
+    private var meetingAfterWindow: CalendarEvent?
+
+    /// The next timed meeting of a shown calendar that has not ended at
+    /// `now`, from the whole shared window (beyond the tile's 14-day slice),
+    /// else the one read after it (`CalendarVisibility.nextMeeting`).
+    func nextMeeting(now: Date) -> CalendarEvent? {
+        if let mock {
+            return CalendarVisibility.nextMeeting(windowEvents: mock.events, afterWindow: nil, hidden: hidden, now: now)
+        }
+        guard access == .granted, let base = baseRange, base.end > now else { return nil }
+        let window = cache.events(from: now, to: base.end) ?? []
+        return CalendarVisibility.nextMeeting(windowEvents: window, afterWindow: meetingAfterWindow, hidden: hidden, now: now)
+    }
 
     private struct Metadata {
         var ownColors: [String: HexColor] = [:]
@@ -86,16 +99,15 @@ final class CalendarService {
     /// The titles of the hidden calendars (`widgets.calendar.calendars.<title>
     /// .hidden`), also with mock data. Every reader below leaves their events
     /// out (`CalendarVisibility`); this is the one place they are filtered.
-    /// A change reads the events again, so the next meeting after the shared
-    /// window is chosen among the shown calendars.
+    /// The stored events are kept and filtered again at once (nothing is
+    /// cleared, so nothing blinks); the shared window is read again in the
+    /// background only to search for the next meeting after it among the
+    /// shown calendars.
     var hidden: Set<String> = [] {
         didSet {
             guard hidden != oldValue else { return }
-            if mock == nil, access == .granted {
-                invalidate()
-                refreshBase()
-            }
             changes.send()
+            if mock == nil, access == .granted { refreshBase() }
         }
     }
 
@@ -363,8 +375,8 @@ final class CalendarService {
             if isBase {
                 meta = Self.readMetadata(store)
                 // The next meeting of a shown calendar after the window, when
-                // the window has none.
-                if !CalendarVisibility.visible(events, hidden: hidden).contains(where: { !$0.isAllDay && $0.end > Date() }) {
+                // the window has none (a hidden meeting does not count).
+                if CalendarVisibility.needsSearchAfterWindow(events, hidden: hidden, now: Date()) {
                     later = Self.firstMeeting(store, after: after, hidden: hidden)
                 }
             }
@@ -376,6 +388,9 @@ final class CalendarService {
                 if let meta { self.metadata = meta }
                 if isBase { self.meetingAfterWindow = later }
                 self.changes.send()
+                // The hidden calendars changed while this read ran: search
+                // after the window again with the new list.
+                if isBase && hidden != self.hidden { self.refreshBase() }
             }
         }
     }

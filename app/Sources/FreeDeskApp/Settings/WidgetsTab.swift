@@ -98,7 +98,9 @@ struct WidgetsTab: View {
                 let issues = model.issues(under: base)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        FDTextField("Calendar title", text: entry.title, width: 240)
+                        FDTextField("Calendar title", text: entry.title, width: 240,
+                                    invalid: !model.issues(base).isEmpty,
+                                    onCommit: { w.wrappedValue.calendar.mergeDuplicateTitles() })
                         FDTextField("Short name", text: optional(entry.name), width: 110,
                                     invalid: !model.issues(base.appending("name")).isEmpty)
                         FDTextField("#4d9fff", text: optional(entry.color), width: 80,
@@ -115,9 +117,9 @@ struct WidgetsTab: View {
             Note(text: "A short name replaces the calendar title in the Dock tile, the legend and the meeting list; calendars with the same name share one legend entry. A color here wins over the colors file.")
 
             FieldRow(label: "Calendars shown") {
-                CalendarVisibilityList(calendar: w.calendar, source: calendarTitles)
+                CalendarVisibilityList(config: $model.draft, source: calendarTitles)
             }
-            Note(text: "Every calendar that macOS reports. Turn off Show to hide a calendar: its meetings are left out of the Dock tile, the calendar panel and the notch, and never turn them amber or red. A hidden calendar stays in this list, marked hidden; turn Show on to see it again. Hiding a calendar in the panel's legend hides it only in the panel.")
+            Note(text: "Every event calendar that macOS reports, except birthday calendars, which FreeDesk never shows. Turn off Show to hide a calendar: its meetings are left out of the Dock tile, the calendar panel and the notch, and never turn them amber or red. A hidden calendar stays in this list, marked hidden; turn Show on to see it again. Hiding a calendar in the panel's legend hides it only in the panel.")
 
             SectionTitle(text: "Screenshots")
             FieldRow(label: "Folder", issues: model.issues("widgets.screenshots.folder")) {
@@ -397,7 +399,8 @@ final class CalendarTitlesSource: ObservableObject {
 /// turning it on removes `hidden` (and the entry when nothing else is left
 /// in it, `CalendarSettings.setHidden`). Hidden rows stay, marked hidden.
 private struct CalendarVisibilityList: View {
-    @Binding var calendar: CalendarSettings
+    @Binding var config: FreeDeskConfig
+    private var calendar: CalendarSettings { config.widgets.calendar }
     @ObservedObject var source: CalendarTitlesSource
 
     var body: some View {
@@ -425,7 +428,7 @@ private struct CalendarVisibilityList: View {
                     Spacer(minLength: 12)
                     FDCheckbox(label: "Show", isOn: Binding(
                         get: { !calendar.isHidden(row.title) },
-                        set: { calendar.setHidden(row.title, !$0) }))
+                        set: { config.setCalendarHidden(row.title, !$0) }))
                 }
             }
         }

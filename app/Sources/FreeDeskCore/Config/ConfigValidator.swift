@@ -266,12 +266,23 @@ public enum ConfigValidator {
         if let f = w.calendar.colorsFile, isBlank(f) {
             v.add("widgets.calendar.colorsFile", "must not be empty; remove the key to use the calendars' own colors")
         }
+        // The file keys the entries by title, so a title listed twice cannot
+        // be written (the parser rejects a repeated key).
+        for t in w.calendar.duplicateTitles {
+            v.add(JSONPath("widgets.calendar.calendars").appending(t),
+                  "\"\(t)\" is listed more than once; set its name, color and hidden in one entry")
+        }
+        let config = c
         for c in w.calendar.calendars {
             // Titles are often addresses with dots, so the path is built
             // from components.
             let p = JSONPath("widgets.calendar.calendars").appending(c.title)
             if isBlank(c.title) { v.add("widgets.calendar.calendars", "a calendar title must not be empty") }
-            if c.isEmpty { v.add(p, "set \"name\", \"color\" or \"hidden\": true") }
+            // An entry that holds only keys this version does not know is
+            // kept as it is (its keys are written back).
+            if c.isEmpty && !config.calendarEntryHasUnknownKeys(c.title) {
+                v.add(p, "set \"name\", \"color\" or \"hidden\": true")
+            }
             if let n = c.name {
                 if isBlank(n) { v.add(p.appending("name"), "must not be empty; remove the key to show the calendar title") }
                 if n.count > CalendarOverride.maxNameLength {
