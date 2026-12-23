@@ -85,7 +85,7 @@ struct NotchColorTests {
     }
 
     @Test("The calendar name is in a near-black label on amber and red only, in the calendar's own color", arguments: [
-        "#78aaff", "#ff7417", "#f4be52", "#e6b72e", "#d24b3b", "#ffffff", "#000000",
+        "#78aaff", "#ff7417", "#f4be52", "#e6b72e", "#ffffff",
     ])
     func calendarNameLabel(hex: String) {
         let c = HexColor(hex: hex)!
@@ -96,10 +96,42 @@ struct NotchColorTests {
             for u in [MeetingUrgency.soon, .now] {
                 let t = MeetingPalette.text(calendar: c, urgency: u, on: s)
                 #expect(t.calendarNameLabel == HexColor(hex: "#111111"), "\(hex) \(u) \(s)")
-                #expect(t.calendarName == c, "\(hex) \(u) \(s): no contrast step inside the label")
+                #expect(t.calendarName == c, "\(hex) \(u) \(s): a readable color is unchanged inside the label")
             }
         }
         #expect(CalendarNameLabel.textColor(calendar: c) == c)
+    }
+
+    @Test("Inside the label every calendar color reaches 4.5:1; a dark one is lightened only as far as needed",
+          arguments: ["#000000", "#111111", "#1a1a1a", "#2a1c00", "#3b2a6e", "#6c6a63", "#d24b3b", "#78aaff", "#ff7417"])
+    func labelContrast(hex: String) {
+        let c = HexColor(hex: hex)!
+        let text = CalendarNameLabel.textColor(calendar: c)
+        #expect(text.contrast(with: CalendarNameLabel.fill) >= 4.5, "\(hex) → \(text)")
+        if c.contrast(with: CalendarNameLabel.fill) >= 4.5 {
+            #expect(text == c)
+        } else {
+            #expect(text != c)
+            // The smallest step: one step less toward the light ink is below 4.5:1.
+            var step = 1.0
+            while step <= 40, c.mixed(with: CalendarNameLabel.lightInk, step / 40) != text { step += 1 }
+            #expect(step <= 40)
+            if step > 1 {
+                #expect(c.mixed(with: CalendarNameLabel.lightInk, (step - 1) / 40).contrast(with: CalendarNameLabel.fill) < 4.5)
+            }
+        }
+        // The notch colors use the same rule.
+        for u in [MeetingUrgency.soon, .now] {
+            #expect(MeetingPalette.text(calendar: c, urgency: u, on: .card).calendarName == text)
+        }
+    }
+
+    @Test("A dark purple calendar keeps its hue inside the label")
+    func labelKeepsHue() {
+        let purple = HexColor(hex: "#3b2a6e")!
+        let text = CalendarNameLabel.textColor(calendar: purple)
+        #expect(text != purple)
+        #expect(text.blue > text.red && text.blue > text.green)
     }
 
     @Test("Which states draw the calendar name label")

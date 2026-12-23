@@ -80,8 +80,9 @@ enum CalendarDraw {
 
     // MARK: The calendar name
 
-    /// The font of the calendar name inside its label: `font` in semibold.
-    static func labelFont(_ font: NSFont) -> NSFont { Theme.mono(font.pointSize, .semibold) }
+    /// The font of the calendar name inside its label: the SemiBold face of
+    /// JetBrains Mono at `font`'s size (`Theme.monoFace`).
+    static func labelFont(_ font: NSFont) -> NSFont { Theme.monoFace(font.pointSize, .semibold) }
 
     /// The width the calendar name takes as drawn by `calendarName`: inside
     /// the label (`labelled`), its padding included; else the plain text.
@@ -93,16 +94,19 @@ enum CalendarDraw {
     /// Draws the calendar name with its left edge at `p.x`; `p.y` is the
     /// text's own origin (as for `text`), in a flipped or an unflipped view.
     /// With `labelled` (amber and red, `CalendarNameLabel.shown`) the name
-    /// is semibold, in `color` unchanged, inside a near-black label;
-    /// else plain text. Returns the drawn width, the label included. The one
-    /// helper for the notch bar, the notch cards, the Dock tile and the
-    /// calendar panel.
+    /// is semibold, inside a near-black label, in the calendar color `color`
+    /// made readable on the label (`CalendarNameLabel.textColor`: unchanged
+    /// unless it is below 4.5:1 on the fill); else plain text in `color`.
+    /// Returns the drawn width, the label included. The one helper for the
+    /// notch bar, the notch cards, the Dock tile and the calendar panel.
     @discardableResult
     static func calendarName(_ s: String, at p: NSPoint, font: NSFont, color: NSColor, labelled: Bool,
                              kern: CGFloat = 0) -> CGFloat {
         guard labelled else { return text(s, at: p, font: font, color: color, kern: kern) }
         let f = labelFont(font)
-        let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: color, .kern: kern])
+        let ink = CalendarStyle.color(CalendarNameLabel.textColor(calendar: hex(color)))
+            .withAlphaComponent(color.alphaComponent)
+        let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: ink, .kern: kern])
         let size = a.size()
         let padX = CalendarNameLabel.paddingX, padY = CalendarNameLabel.paddingY
         // The text box spans p.y to p.y + height in both orientations.
@@ -110,6 +114,12 @@ enum CalendarDraw {
         fill(box, CalendarStyle.color(CalendarNameLabel.fill), radius: CalendarNameLabel.cornerRadius)
         a.draw(at: NSPoint(x: p.x + padX, y: p.y))
         return box.width
+    }
+
+    /// `c` as an sRGB `HexColor` (its alpha left out).
+    static func hex(_ c: NSColor) -> HexColor {
+        let s = c.usingColorSpace(.sRGB) ?? c
+        return HexColor(unitRed: Double(s.redComponent), green: Double(s.greenComponent), blue: Double(s.blueComponent))
     }
 
     static func fill(_ r: NSRect, _ c: NSColor, radius: CGFloat = 0) {

@@ -105,4 +105,56 @@ public enum TileTextFit {
         guard !name.isEmpty else { return nil }
         return nameWidth(name) + measure(separator + rest) <= width ? name : nil
     }
+
+    // MARK: A title with a name at its right
+
+    /// The largest share of a line that a name at the right of a title
+    /// (the calendar name on a notch card or a calendar panel row) may
+    /// take. A wider name is left out whole, not shortened.
+    public static let maxNameShare: CGFloat = 0.5
+
+    /// Whether a name `nameWidth` wide (its label included) is shown at the
+    /// right of a line `width` wide.
+    public static func keepsName(nameWidth: CGFloat, width: CGFloat, maxShare: CGFloat = maxNameShare) -> Bool {
+        nameWidth > 0 && nameWidth <= width * maxShare
+    }
+
+    /// How a title and a name share a line that is `width` wide.
+    public struct TitleWithName: Equatable, Sendable {
+        /// False when the name is left out.
+        public var showsName: Bool
+        /// One or two title lines.
+        public var lines: [String]
+        /// True when the lines are in the smaller font.
+        public var small: Bool
+        /// False only when the title needed more than two small lines.
+        public var complete: Bool
+    }
+
+    /// A title on one line in its font, else wrapped onto two lines in the
+    /// smaller font (`measureSmall`), with the name (`nameWidth` wide, nil
+    /// when there is none) at the right and `gap` between them. The name is
+    /// kept while it takes at most `maxNameShare` of the line and the title
+    /// fits on two lines beside it; else it is left out whole and the title
+    /// takes the whole line. Nothing is cut with "…"; only a title that
+    /// needs more than two small lines at the whole width ends after the
+    /// second line, at a word.
+    public static func titleWithName(title: String, nameWidth: CGFloat?, width: CGFloat, gap: CGFloat,
+                                     measure: (String) -> CGFloat,
+                                     measureSmall: (String) -> CGFloat) -> TitleWithName {
+        var tries: [Bool] = []
+        if let nameWidth, keepsName(nameWidth: nameWidth, width: width) { tries.append(true) }
+        tries.append(false)
+        for withName in tries {
+            let room = withName ? width - (nameWidth ?? 0) - gap : width
+            if measure(title) <= room {
+                return TitleWithName(showsName: withName, lines: [title], small: false, complete: true)
+            }
+            if let lines = wrap(title, width: room, maxLines: 2, measure: measureSmall) {
+                return TitleWithName(showsName: withName, lines: lines, small: true, complete: true)
+            }
+        }
+        return TitleWithName(showsName: false, lines: forced(title, width: width, lines: 2, measure: measureSmall),
+                             small: true, complete: false)
+    }
 }

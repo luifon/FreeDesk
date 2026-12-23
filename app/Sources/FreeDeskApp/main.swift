@@ -12,7 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var geo: NotchGeometry!
     private var isExpanded = false
-    private var meetingCount = 0
 
     private var lastCards: [NotchMeetingCard] = []
     /// Shown in the bar instead of a meeting ("No calendar access").
@@ -437,7 +436,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastCards = []
             barMessage = notchShowsMeetings && access == .denied ? "No calendar access" : nil
         }
-        meetingCount = lastCards.count
         carousel.acknowledged = acknowledged
         rebuildPages()
         updateBar()
@@ -657,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// showing rather than to the tallest.
     private func pageHeight(_ page: PageContent) -> CGFloat {
         switch page {
-        case .meetings(let cards): return CarouselPanelView.panelHeight(meetingCards: cards.count)
+        case .meetings(let cards): return CarouselPanelView.panelHeight(cards: cards, width: pageWidth)
         case .widget(let b): return CarouselPanelView.widgetPageHeight(b, width: pageWidth)
         case .simple: return CarouselPanelView.panelHeight(meetingCards: 1)
         }
@@ -665,7 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func currentPanelHeight() -> CGFloat {
         guard carousel.pages.indices.contains(carousel.index) else {
-            return CarouselPanelView.panelHeight(meetingCards: meetingCount)
+            return CarouselPanelView.panelHeight(cards: lastCards, width: pageWidth)
         }
         return pageHeight(carousel.pages[carousel.index])
     }

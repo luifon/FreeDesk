@@ -12,6 +12,9 @@ import FreeDeskCore
 /// - `steps`: `later` first; each SIGUSR1 moves to the next state
 ///   (`Scenario.steps`, `CalendarService.useMockFromEnvironment`).
 ///
+/// `FREEDESK_MOCK_LONG_TEXT=1` adds a meeting at the same time as the next
+/// one, with a long title in a calendar with a long name.
+///
 /// SYNTHETIC ONLY. This repo is public: invented titles, people and
 /// example.com addresses.
 struct CalendarMockData {
@@ -40,12 +43,18 @@ struct CalendarMockData {
         }
     }
 
-    static func make(now: Date, scenario: Scenario, days: CalendarDays) -> CalendarMockData {
+    /// The calendar of the `FREEDESK_MOCK_LONG_TEXT` meeting.
+    static let longCalendar = "Product and research calendar"
+
+    static func make(now: Date, scenario: Scenario, days: CalendarDays,
+                     longText: Bool = ProcessInfo.processInfo.environment["FREEDESK_MOCK_LONG_TEXT"] == "1")
+        -> CalendarMockData {
         let colorsText = ##"{ "Work": "#78aaff", "team@example.com": "#f4be52", "Personal": "#73e9ac" }"##
         let colors = CalendarColors.parse(Data(colorsText.utf8)).colors
         let own: [String: HexColor] = ["Work": HexColor(hex: "#1badf8")!, "team@example.com": HexColor(hex: "#ff9500")!,
                                        "Personal": HexColor(hex: "#34c759")!, "Holidays": HexColor(hex: "#cc73e1")!,
-                                       "Side project": HexColor(hex: "#ff6b8b")!, "Holidays B": HexColor(hex: "#cc73e1")!]
+                                       "Side project": HexColor(hex: "#ff6b8b")!, "Holidays B": HexColor(hex: "#cc73e1")!,
+                                       longCalendar: HexColor(hex: "#ff7417")!]
         let overrides = [CalendarOverride(title: "team@example.com", name: "Team"),
                          CalendarOverride(title: "Holidays", color: "#6c6a63"),
                          CalendarOverride(title: "Holidays B", name: "Holidays")]
@@ -95,6 +104,13 @@ struct CalendarMockData {
         add(nextStart.addingTimeInterval(120 * 60), 30, "1:1 with Ana", "Work", people: [team[0]])
         add(nextStart.addingTimeInterval(4 * 3600), 15, "Dentist call", "Personal")
         allDay(0, "Office closed afternoon", "Holidays")
+        // `FREEDESK_MOCK_LONG_TEXT=1`: a second meeting at the next start,
+        // with a long title in a calendar with a long name, to check the
+        // text fit (no text cut with "…").
+        if longText {
+            add(nextStart, 30, "Quarterly planning review with the product design and research teams",
+                Self.longCalendar, people: team)
+        }
 
         // The rest of the week and the next weeks.
         add(-3, 10, 0, 60, "Sprint retro", "team@example.com", link: "https://example.zoom.us/j/555", people: team)

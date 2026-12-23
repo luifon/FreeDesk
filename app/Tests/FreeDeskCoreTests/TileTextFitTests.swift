@@ -63,4 +63,63 @@ struct TileTextFitTests {
         #expect(TileTextFit.label(name: "WORK", rest: "13:00", width: 84, measure: measure) == "WORK · 13:00")
         #expect(TileTextFit.labelName(name: "", rest: "13:00", width: 200, nameWidth: padded, measure: measure) == nil)
     }
+
+    @Test("The label's padding alone can make the name be left out whole")
+    func labelPaddingDropsName() {
+        let padded: (String) -> CGFloat = { measure($0) + CalendarNameLabel.paddingX * 2 }
+        // Plain "TEAM · IN 3M" is 84 and fits in 90; with the label it is 98.
+        #expect(TileTextFit.label(name: "TEAM", rest: "IN 3M", width: 90, measure: measure) == "TEAM · IN 3M")
+        #expect(TileTextFit.labelName(name: "TEAM", rest: "IN 3M", width: 90, nameWidth: padded, measure: measure) == nil)
+        #expect(TileTextFit.labelName(name: "TEAM", rest: "IN 3M", width: 98, nameWidth: padded, measure: measure) == "TEAM")
+    }
+
+    // MARK: A title with a name at its right (notch cards, calendar panel rows)
+
+    private func small(_ s: String) -> CGFloat { CGFloat(s.count) * 6 }
+
+    @Test("Title and name on one line when both fit")
+    func titleAndNameOneLine() {
+        let f = TileTextFit.titleWithName(title: "Design review", nameWidth: 60, width: 200, gap: 10,
+                                          measure: measure, measureSmall: small)
+        #expect(f == .init(showsName: true, lines: ["Design review"], small: false, complete: true))
+    }
+
+    @Test("A long title wraps onto two small lines and the name stays whole")
+    func titleWrapsBesideName() {
+        // 39 characters: 273 at 7, too wide for 200 - 60 - 10 = 130; two lines at 6 per character.
+        let title = "Quarterly planning with the design team"
+        let f = TileTextFit.titleWithName(title: title, nameWidth: 60, width: 200, gap: 10,
+                                          measure: measure, measureSmall: small)
+        #expect(f.showsName && f.small && f.complete)
+        #expect(f.lines == ["Quarterly planning", "with the design team"])
+        #expect(!f.lines.joined().contains("…"))
+    }
+
+    @Test("The name is left out whole when the title does not fit on two lines beside it")
+    func nameLeftOutForTitle() {
+        // Two small lines of 130 hold 42 characters; this title needs more,
+        // and fits on two lines of the whole 200.
+        let title = "Quarterly planning review with the whole design team"
+        let f = TileTextFit.titleWithName(title: title, nameWidth: 60, width: 200, gap: 10,
+                                          measure: measure, measureSmall: small)
+        #expect(!f.showsName && f.small && f.complete && f.lines.count == 2)
+    }
+
+    @Test("A name wider than half the line is left out whole, not shortened")
+    func wideNameLeftOut() {
+        #expect(TileTextFit.keepsName(nameWidth: 100, width: 200))
+        #expect(!TileTextFit.keepsName(nameWidth: 101, width: 200))
+        let f = TileTextFit.titleWithName(title: "Sync", nameWidth: 120, width: 200, gap: 10,
+                                          measure: measure, measureSmall: small)
+        #expect(f == .init(showsName: false, lines: ["Sync"], small: false, complete: true))
+    }
+
+    @Test("Only a title longer than two small lines at the whole width ends after the second, without …")
+    func titleTooLong() {
+        let title = String(repeating: "word ", count: 30)
+        let f = TileTextFit.titleWithName(title: title, nameWidth: nil, width: 100, gap: 10,
+                                          measure: measure, measureSmall: small)
+        #expect(!f.complete && f.lines.count == 2 && !f.showsName)
+        #expect(!f.lines.joined().contains("…"))
+    }
 }

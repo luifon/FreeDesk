@@ -44,9 +44,59 @@ final class CarouselPanelView: NSView {
     /// Distance between page dots, and the width of each dot's click area.
     static let dotGap: CGFloat = 12
 
+    /// The height of a page with `n` one-line cards (and of the simple pages).
     static func panelHeight(meetingCards n: Int) -> CGFloat {
         let c = max(1, min(NotchMeetings.maxCards, n))
         return headerH + CGFloat(c) * cardH + CGFloat(c - 1) * cardGap + dotsH
+    }
+
+    /// The height of the meetings page for `cards` in a panel `width` points
+    /// wide: a card whose title wraps onto two lines is taller.
+    static func panelHeight(cards: [NotchMeetingCard], width: CGFloat) -> CGFloat {
+        let shown = cards.prefix(NotchMeetings.maxCards)
+        guard !shown.isEmpty else { return panelHeight(meetingCards: 1) }
+        let cardWidth = width - arrowZone * 2
+        let heights = shown.map { cardLayout($0, width: cardWidth).height }
+        return headerH + heights.reduce(0, +) + CGFloat(shown.count - 1) * cardGap + dotsH
+    }
+
+    // MARK: Card layout
+
+    static let cardTitleFont = Theme.mono(12.5, .semibold)
+    /// A title that does not fit on one line wraps onto two in this font.
+    static let cardSmallTitleFont = Theme.mono(11, .semibold)
+    static let cardSmallTitleLine: CGFloat = 14
+    static let cardNameFont = Theme.mono(10)
+    /// The text starts 13 points from the card's left edge and ends 10
+    /// points from its right edge; 10 points between title and name.
+    static let cardTextLeft: CGFloat = 13
+    static let cardTextRight: CGFloat = 10
+    static let cardNameGap: CGFloat = 10
+
+    /// What a card shows on its first line and how tall it is. No text is
+    /// cut with "…" (`TileTextFit.titleWithName`): a long title wraps onto
+    /// two lines in the smaller font; a calendar name that does not fit is
+    /// left out whole.
+    struct CardLayout {
+        var name: String?
+        /// The name is inside its label (amber and red).
+        var labelled: Bool
+        var nameWidth: CGFloat
+        var title: TileTextFit.TitleWithName
+        var height: CGFloat
+    }
+
+    static func cardLayout(_ card: NotchMeetingCard, width: CGFloat) -> CardLayout {
+        let labelled = CalendarNameLabel.shown(card.urgency)
+        let inner = width - cardTextLeft - cardTextRight
+        let nameW = card.calendarName.isEmpty ? nil
+            : CalendarDraw.calendarNameWidth(card.calendarName, font: cardNameFont, labelled: labelled)
+        let fit = TileTextFit.titleWithName(title: card.title, nameWidth: nameW, width: inner, gap: cardNameGap,
+                                            measure: { PanelDrawing.width($0, cardTitleFont) },
+                                            measureSmall: { PanelDrawing.width($0, cardSmallTitleFont) })
+        let extra = CGFloat(fit.lines.count - 1) * cardSmallTitleLine
+        return CardLayout(name: fit.showsName ? card.calendarName : nil, labelled: labelled,
+                          nameWidth: fit.showsName ? (nameW ?? 0) : 0, title: fit, height: cardH + extra)
     }
 
     /// The height of a widget page whose panel is `width` points wide.
@@ -249,14 +299,15 @@ final class CarouselPanelView: NSView {
         }
         var top = bounds.maxY - Self.headerH
         for card in cards.prefix(NotchMeetings.maxCards) {
-            let r = NSRect(x: c.minX, y: top - Self.cardH, width: c.width, height: Self.cardH)
-            drawMeetingCard(card, r)
+            let layout = Self.cardLayout(card, width: c.width)
+            let r = NSRect(x: c.minX, y: top - layout.height, width: c.width, height: layout.height)
+            drawMeetingCard(card, r, layout)
             // Only a flashing card reacts to a click (it acknowledges it).
             if acknowledged.flashes(card) {
                 cardHits.append((r, card.id))
                 flashRects.append(r)
             }
-            top -= Self.cardH + Self.cardGap
+            top -= layout.height + Self.cardGap
         }
     }
 
@@ -270,7 +321,7 @@ final class CarouselPanelView: NSView {
     /// urgency is the background: dark when calm, amber at 15 minutes or
     /// less, red at 5 minutes or less and while live (flashing until
     /// acknowledged).
-    private func drawMeetingCard(_ card: NotchMeetingCard, _ r: NSRect) {
+    private func drawMeetingCard(_ card: NotchMeetingCard, _ r: NSRect, _ layout: CardLayout) {
         let u = card.urgency
         let flashing = acknowledged.flashes(card)
         let fill = MeetingColors.fill(u, on: .card, bright: flashing && flashBright)
@@ -292,23 +343,26 @@ final class CarouselPanelView: NSView {
 
         let colors = MeetingColors.text(card.color, u, on: .card)
         let ink = colors.title, accent = colors.calendar
-        let x = r.minX + 13, right = r.maxX - 10
-        // The calendar name at the right: plain text when calm; on amber and
-        // red inside the near-black label, in the calendar's own color.
-        let labelled = colors.nameLabelled
-        let nameFont = labelled ? CalendarDraw.labelFont(Theme.mono(10)) : Theme.mono(10)
-        let labelExtra = labelled ? CalendarNameLabel.paddingX * 2 : 0
-        let textW = min(PanelDrawing.width(card.calendarName, nameFont), (right - x) * 0.4 - labelExtra)
-        let name = PanelDrawing.truncate(card.calendarName, textW + 1, nameFont)
-        let nameW = CalendarDraw.calendarNameWidth(name, font: Theme.mono(10), labelled: labelled)
-        CalendarDraw.calendarName(name, at: NSPoint(x: right - nameW, y: r.maxY - 21), font: Theme.mono(10),
-                                  color: colors.calendarName, labelled: labelled)
-
-        let titleFont = Theme.mono(12.5, .semibold)
-        let titleW = right - x - nameW - 10
-        PanelDrawing.text(PanelDrawing.truncate(card.title, titleW, titleFont), NSPoint(x: x, y: r.maxY - 23), titleFont, ink)
+        let x = r.minX + Self.cardTextLeft, right = r.maxX - Self.cardTextRight
+        // The calendar name at the right, whole or left out (`layout`):
+        // plain text when calm; on amber and red inside the near-black label.
+        if let name = layout.name {
+            CalendarDraw.calendarName(name, at: NSPoint(x: right - layout.nameWidth, y: r.maxY - 21),
+                                      font: Self.cardNameFont, color: colors.calendarName, labelled: layout.labelled)
+        }
+        // The title on one line, or on two lines in the smaller font.
+        let title = layout.title
+        if title.small {
+            for (i, line) in title.lines.enumerated() {
+                PanelDrawing.text(line, NSPoint(x: x, y: r.maxY - 22 - CGFloat(i) * Self.cardSmallTitleLine),
+                                  Self.cardSmallTitleFont, ink)
+            }
+        } else {
+            PanelDrawing.text(title.lines.first ?? "", NSPoint(x: x, y: r.maxY - 23), Self.cardTitleFont, ink)
+        }
+        let below = CGFloat(title.lines.count - 1) * Self.cardSmallTitleLine
         let timeFont = Theme.mono(11)
-        PanelDrawing.text(PanelDrawing.truncate(card.timeLine, right - x, timeFont), NSPoint(x: x, y: r.maxY - 40),
+        PanelDrawing.text(PanelDrawing.truncate(card.timeLine, right - x, timeFont), NSPoint(x: x, y: r.maxY - 40 - below),
                           timeFont, accent)
         if let people = card.people {
             let f = Theme.mono(10)

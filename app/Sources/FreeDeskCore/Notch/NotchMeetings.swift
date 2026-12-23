@@ -67,8 +67,9 @@ public struct MeetingTextColors: Equatable, Sendable {
     /// The time and the countdown: the calendar's color, made readable.
     public var calendar: HexColor
     /// The calendar name: in the calm state the same color as `calendar`;
-    /// on amber and red the calendar's own color, unchanged, inside a label
-    /// filled with `calendarNameLabel` (`CalendarNameLabel`).
+    /// on amber and red the calendar's own color inside a label filled with
+    /// `calendarNameLabel`, made readable on that fill
+    /// (`CalendarNameLabel.textColor`).
     public var calendarName: HexColor
     /// The fill of the label around the calendar name; `nil` when the name
     /// is plain text (the calm state).
@@ -80,7 +81,8 @@ public struct MeetingTextColors: Equatable, Sendable {
 // MARK: The calendar name label
 
 /// The calendar name on an amber or red fill (both steps of the red flash)
-/// is drawn inside a small near-black label, in the calendar's own color.
+/// is drawn inside a small near-black label, in the calendar's own color
+/// (a calendar color below 4.5:1 on the label is lightened as far as needed).
 /// Without the label the name would need a color moved toward the dark text
 /// of amber or red, and the operator could not tell the calendars apart.
 /// In the calm state the name is plain text in the calendar color. The
@@ -102,9 +104,17 @@ public enum CalendarNameLabel {
     /// (`.now`).
     public static func shown(_ state: EventTimeState) -> Bool { state == .soon || state == .now }
 
-    /// The text color inside the label: the calendar's color, unchanged
-    /// (on the near-black fill no contrast step is applied).
-    public static func textColor(calendar: HexColor) -> HexColor { calendar }
+    /// The light text color that a calendar color too dark for the label is
+    /// moved toward (the main text color on the dark backgrounds).
+    public static let lightInk = MeetingPalette.onDark
+
+    /// The text color inside the label: the calendar's color, unchanged when
+    /// it has at least `MeetingPalette.minimumTextContrast` (4.5:1) on the
+    /// fill; else moved toward `lightInk` only as far as needed (a
+    /// near-black calendar becomes a grey that keeps its hue).
+    public static func textColor(calendar: HexColor) -> HexColor {
+        calendar.readable(on: fill, toward: lightInk, minimum: MeetingPalette.minimumTextContrast)
+    }
 }
 
 /// The colors of the notch's meeting bar and cards. The fills are the

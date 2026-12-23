@@ -24,6 +24,18 @@ enum Theme {
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         NSFont(name: "JetBrains Mono", size: size) ?? .monospacedSystemFont(ofSize: size, weight: weight)
     }
+    /// JetBrains Mono in the face of `weight` (Medium, SemiBold, Bold; the
+    /// nearest face of the family); the system monospaced font in the same
+    /// weight when JetBrains Mono is not installed. `mono` keeps the regular
+    /// face of JetBrains Mono for every weight, so the look of the existing
+    /// text does not change; use this where the weight carries meaning (the
+    /// calendar name label).
+    static func monoFace(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        // NSFontManager's weight scale: 5 regular, 6 medium, 8 semibold, 9 bold.
+        let w = weight >= .bold ? 9 : weight >= .semibold ? 8 : weight >= .medium ? 6 : 5
+        return NSFontManager.shared.font(withFamily: "JetBrains Mono", traits: [], weight: w, size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: weight)
+    }
     static func sans(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         // Nucleus uses mono everywhere; keep display type mono too for consistency.
         mono(size, weight)

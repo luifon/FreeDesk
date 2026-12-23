@@ -98,19 +98,34 @@ The calendar name depends on the state:
 - Amber (15 minutes or less) and red (5 minutes or less, or live, both
   flash steps): the name is inside a small near-black label (fill
   `#111111`, corner radius 4 points, padding 7 points left and right and 2
-  points above and below, semibold text). The text is the calendar's own
-  color, unchanged; on the near-black fill no contrast step is applied, so
-  every calendar keeps its hue and can be told apart from the others. A
-  calendar color close to amber or red (an orange, for example) stays
-  readable.
+  points above and below, the SemiBold face of JetBrains Mono). The text is
+  the calendar's own color, so every calendar keeps its hue and can be told
+  apart from the others; a calendar color close to amber or red (an orange,
+  for example) stays readable. A calendar color with less than 4.5:1
+  against the label fill (a near-black or very dark calendar, and the red
+  `#d24b3b` itself at 4.4:1) is moved toward the light text color
+  `#eeeeee` only as far as needed to reach 4.5:1, so it keeps as much of
+  its hue as the contrast allows.
 
 The label is drawn in the same way on the notch bar (only the calendar name
 is in the label; " · countdown" follows it as plain text), the notch
 meeting cards, the Dock calendar tile and the rows of the calendar panel's
 day list (`CalendarNameLabel` in `FreeDeskCore`, drawn by
-`CalendarDraw.calendarName`). The fit rules count the label's padding:
-when "calendar name · countdown" does not fit, the name is left out whole,
-as before; no text is cut with "…".
+`CalendarDraw.calendarName`). The fit rules count the label's padding, and
+no text is cut with "…":
+
+- Notch bar and Dock tile: when "calendar name · countdown" does not fit,
+  the name is left out whole, as before.
+- Notch cards: the title and the calendar name share the first line. A
+  title too long for one line wraps onto two lines in a smaller font (11
+  points) and the card grows by one line; the panel grows with it. The name
+  is left out whole when it would take more than half of the line, or when
+  the title does not fit on two lines beside it; the title then takes the
+  whole line. Only a title longer than two lines at the whole width ends
+  after the second line, at a word (`TileTextFit.titleWithName`).
+- Calendar panel day list: the calendar name is shown whole while it takes
+  at most half of the room after the time column, else it is left out
+  whole. The title wraps onto as many lines as it needs; the list scrolls.
 
 Every other text on a meeting (title, time, people) has a contrast ratio of
 at least 4.5:1 (WCAG 2 level AA for normal text) against every fill its
@@ -127,7 +142,7 @@ on amber is shown as a dark yellow-brown.
 | amber background | `#e6b72e` |
 | red background | `#d24b3b`, bright step `#ff6d56` |
 | text on red | `#0d0200` |
-| calendar name label (amber and red) | `#111111`, text in the calendar color |
+| calendar name label (amber and red) | `#111111`, text in the calendar color (at least 4.5:1, else moved toward `#eeeeee`) |
 | calm card | `#151517` |
 | calm bar | `#000000` |
 | recording text | `#ff5b4f` |
@@ -142,6 +157,9 @@ on amber is shown as a dark yellow-brown.
   minutes ago (red, live). The default is `12m`. `steps` starts at 2 hours,
   and each SIGUSR1 moves to the next of 12 minutes, 3 minutes and started
   (`demo.md`).
+- `FREEDESK_MOCK_LONG_TEXT=1` adds a meeting at the same time as the next
+  one, with a long title in a calendar with a long name, to check the text
+  fit on the cards, the tile and the panel.
 - `FREEDESK_MOCK_CONTROLS=<recording-pt|recording-en|transcribing>` shows a
   dictation state in the bar (see `controls.md`).
 - `FREEDESK_MOCK_EXPAND=1` opens the panel; `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`

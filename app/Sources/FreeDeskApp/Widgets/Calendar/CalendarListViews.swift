@@ -38,7 +38,6 @@ final class CalendarAgendaView: CalendarCanvas {
     static let smallFont = CalendarStyle.mono(10)
     static let lineHeight: CGFloat = 14.5
     static let timeWidth: CGFloat = ceil(CalendarDraw.width("0000000000000", font))      // 13ch
-    static let sourceWidth: CGFloat = ceil(CalendarDraw.width("000000000", font))       // 9ch
 
     func show(_ model: CalendarPanelModel) {
         self.model = model
@@ -55,23 +54,41 @@ final class CalendarAgendaView: CalendarCanvas {
         return model.selection.list(model.nav.picked, days: model.days)
     }
 
-    /// The room for the title; on amber and red the calendar name's label
-    /// (`CalendarNameLabel`) takes its padding more at the right.
-    private func titleWidth(_ width: CGFloat, labelled: Bool) -> CGFloat {
-        width - 20 - Self.timeWidth - Self.sourceWidth - 12 - (labelled ? CalendarNameLabel.paddingX * 2 : 0)
-    }
+    /// The x of the title column.
+    private static let titleX: CGFloat = 10 + timeWidth + 6
+
+    /// The room after the time column, up to 10 points from the right edge.
+    private func rowRoom(_ width: CGFloat) -> CGFloat { width - 10 - Self.titleX }
 
     private func nameLabelled(_ e: CalendarEvent) -> Bool {
         model.map { CalendarNameLabel.shown($0.state(e)) } ?? false
     }
 
+    /// The calendar name at the right of a row and its drawn width (the
+    /// label included on amber and red), or nil when it is left out whole:
+    /// it is shown while it takes at most half of the room after the time
+    /// (`TileTextFit.keepsName`); it is never cut with "…".
+    private func name(_ e: CalendarEvent, width: CGFloat) -> (text: String, width: CGFloat)? {
+        guard let model else { return nil }
+        let src = model.name(e.calendar)
+        guard !src.isEmpty else { return nil }
+        let w = CalendarDraw.calendarNameWidth(src, font: Self.smallFont, labelled: nameLabelled(e))
+        return TileTextFit.keepsName(nameWidth: w, width: rowRoom(width)) ? (src, w) : nil
+    }
+
+    /// The room for the title: the row's room less the name and a 6-point gap.
+    private func titleWidth(_ e: CalendarEvent, width: CGFloat) -> CGFloat {
+        rowRoom(width) - (name(e, width: width).map { $0.width + 6 } ?? 0)
+    }
+
     static let tag = "Not answered"
 
     /// The title lines, and whether the "Not answered" tag fits after the
-    /// last line (otherwise it takes a line of its own).
+    /// last line (otherwise it takes a line of its own). The title wraps onto
+    /// as many lines as it needs (the list scrolls); it is not cut with "…".
     private func lines(_ e: CalendarEvent, width: CGFloat) -> [String] {
-        let w = titleWidth(width, labelled: nameLabelled(e))
-        var out = PanelDrawing.wrapped(e.displayTitle, width: w, font: Self.font, maxLines: 2)
+        let w = titleWidth(e, width: width)
+        var out = PanelDrawing.wrapped(e.displayTitle, width: w, font: Self.font, maxLines: Int.max)
         if e.ownReply == .pending, let last = out.last,
            CalendarDraw.width(last, Self.font) + 6 + CalendarDraw.width(Self.tag, Self.smallFont) > w {
             out.append("")
@@ -118,7 +135,7 @@ final class CalendarAgendaView: CalendarCanvas {
             CalendarDraw.text(CalendarText.span(e, model.days.calendar), at: NSPoint(x: 10, y: y + pad), font: Self.font,
                               color: timeInk, maxWidth: Self.timeWidth)
             var ly = y + pad
-            let tx = 10 + Self.timeWidth + 6
+            let tx = Self.titleX
             var lastEnd = tx
             for line in lines(e, width: bounds.width) {
                 lastEnd = tx + CalendarDraw.text(line, at: NSPoint(x: tx, y: ly), font: Self.font, color: titleInk)
@@ -130,15 +147,14 @@ final class CalendarAgendaView: CalendarCanvas {
                 CalendarDraw.text(Self.tag, at: NSPoint(x: tagX, y: ly - Self.lineHeight + 1), font: Self.smallFont,
                                   color: (urgent?.ink ?? CalendarStyle.amber).withAlphaComponent(alpha))
             }
-            // The calendar name at the right: on amber and red inside the
-            // near-black label, in the calendar's own color.
-            let src = model.name(e.calendar)
-            let labelled = nameLabelled(e)
-            let srcFont = labelled ? CalendarDraw.labelFont(Self.smallFont) : Self.smallFont
-            let shownSrc = PanelDrawing.truncate(src, Self.sourceWidth, srcFont)
-            let srcW = CalendarDraw.calendarNameWidth(shownSrc, font: Self.smallFont, labelled: labelled)
-            CalendarDraw.calendarName(shownSrc, at: NSPoint(x: bounds.width - 10 - srcW, y: y + pad + 1), font: Self.smallFont,
-                                      color: labelled ? c.withAlphaComponent(alpha) : timeInk, labelled: labelled)
+            // The calendar name at the right, whole or left out: on amber and
+            // red inside the near-black label, in the calendar's own color.
+            if let src = name(e, width: bounds.width) {
+                let labelled = nameLabelled(e)
+                CalendarDraw.calendarName(src.text, at: NSPoint(x: bounds.width - 10 - src.width, y: y + pad + 1),
+                                          font: Self.smallFont, color: labelled ? c.withAlphaComponent(alpha) : timeInk,
+                                          labelled: labelled)
+            }
             regions.append(Region(rect: rowRect, key: e.id, action: { [weak self] in self?.onOpen?(e) }))
             y += h
         }
