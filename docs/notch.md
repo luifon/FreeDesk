@@ -22,8 +22,8 @@ the right, a divider below; `PanelDrawing.dockHeader`). Colors follow
 | State | Left side | Right side | Background |
 |---|---|---|---|
 | Next meeting more than 15 minutes away | calendar-color line, title | calendar name · countdown, in the calendar color | black |
-| 15 minutes or less | same | same | amber |
-| 5 minutes or less, or live | same | same | red, flashing until acknowledged |
+| 15 minutes or less | same | calendar name in a near-black label, in the calendar color · countdown | amber |
+| 5 minutes or less, or live | same | same as amber | red, flashing until acknowledged |
 | Dictation recording | `● REC pt` in red | elapsed time `00:12` in red | black |
 | Dictation transcribing | `dictation pt` | `transcribing…` | black |
 | No meeting in the next 18 hours | `no more meetings` | | black |
@@ -45,7 +45,8 @@ hours. A meeting that is in two calendars has one card per calendar, as in
 the calendar widget. Each card shows:
 
 - a 3-point line at the left in the calendar's color;
-- the title, and the calendar's name at the right;
+- the title, and the calendar's name at the right (on amber and red inside
+  a near-black label, see "Calendar colors");
 - the start and end time and the countdown (`10:00 – 10:30 · in 12m`);
 - up to three invited people (`with Ana Example, Ben Sample +2`), the
   organizer first and you left out.
@@ -89,22 +90,44 @@ calendar widget (`CalendarAppearance`): `widgets.calendar.calendars` in
 the calendar's own color in the Calendar app, else blue (`#4d9fff`).
 
 The line uses the calendar's color unchanged in every state. The time text
-and the calendar name use the calendar's color too. Every text on a meeting
-(title, time and calendar name, people) has a contrast ratio of at least
-4.5:1 (WCAG 2 level AA for normal text) against every fill its state shows;
-for red that is the red fill and its bright flash step (`#ff6d56`). A color
-below 4.5:1 is moved toward the state's main text color (light on black,
-dark brown on amber, near-black on red) only as far as needed. On red the
-text is dark: white text has 4.2:1 on the red fill and 2.8:1 on the bright
-step, and black has only 4.8:1 on the red fill, so on red every text, the
-calendar text included, is nearly black; the calendar's hue stays in the
-line. A yellow calendar on amber is shown as a dark yellow-brown.
+and the calendar name use the calendar's color too.
+
+The calendar name depends on the state:
+
+- Calm (dark background): plain text in the calendar color.
+- Amber (15 minutes or less) and red (5 minutes or less, or live, both
+  flash steps): the name is inside a small near-black label (fill
+  `#111111`, corner radius 4 points, padding 7 points left and right and 2
+  points above and below, semibold text). The text is the calendar's own
+  color, unchanged; on the near-black fill no contrast step is applied, so
+  every calendar keeps its hue and can be told apart from the others. A
+  calendar color close to amber or red (an orange, for example) stays
+  readable.
+
+The label is drawn in the same way on the notch bar (only the calendar name
+is in the label; " · countdown" follows it as plain text), the notch
+meeting cards, the Dock calendar tile and the rows of the calendar panel's
+day list (`CalendarNameLabel` in `FreeDeskCore`, drawn by
+`CalendarDraw.calendarName`). The fit rules count the label's padding:
+when "calendar name · countdown" does not fit, the name is left out whole,
+as before; no text is cut with "…".
+
+Every other text on a meeting (title, time, people) has a contrast ratio of
+at least 4.5:1 (WCAG 2 level AA for normal text) against every fill its
+state shows; for red that is the red fill and its bright flash step
+(`#ff6d56`). A color below 4.5:1 is moved toward the state's main text
+color (light on black, dark brown on amber, near-black on red) only as far
+as needed. On red the text is dark: white text has 4.2:1 on the red fill and
+2.8:1 on the bright step, and black has only 4.8:1 on the red fill, so on
+red the title and the time are nearly black. A yellow calendar's time text
+on amber is shown as a dark yellow-brown.
 
 | Name | Value |
 |---|---|
 | amber background | `#e6b72e` |
 | red background | `#d24b3b`, bright step `#ff6d56` |
 | text on red | `#0d0200` |
+| calendar name label (amber and red) | `#111111`, text in the calendar color |
 | calm card | `#151517` |
 | calm bar | `#000000` |
 | recording text | `#ff5b4f` |

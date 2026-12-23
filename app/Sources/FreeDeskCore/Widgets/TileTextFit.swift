@@ -94,4 +94,15 @@ public enum TileTextFit {
         let full = name.isEmpty ? rest : name + separator + rest
         return measure(full) <= width ? full : rest
     }
+
+    /// The same rule when the name is drawn apart from the rest (inside the
+    /// calendar name label, `CalendarNameLabel`): `nameWidth` gives the
+    /// width the name takes as drawn, the label included, and `measure` the
+    /// width of `separator + rest`. Returns the name when the whole line
+    /// fits, else `nil` (the name is dropped, not shortened).
+    public static func labelName(name: String, rest: String, width: CGFloat, nameWidth: (String) -> CGFloat,
+                                 measure: (String) -> CGFloat) -> String? {
+        guard !name.isEmpty else { return nil }
+        return nameWidth(name) + measure(separator + rest) <= width ? name : nil
+    }
 }

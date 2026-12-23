@@ -3,8 +3,9 @@ import Foundation
 // The notch's meetings (P6): the cards of the meetings page and the
 // collapsed bar. Both use the calendar colors of the calendar widget (W1,
 // `CalendarAppearance`) for the line, the time text and the calendar name in
-// every state; the urgency sets the background (amber at 15 minutes or less,
-// red at 5 minutes or less and while live).
+// every state (on amber and red the name is inside a near-black label); the
+// urgency sets the background (amber at 15 minutes or less, red at 5 minutes
+// or less and while live).
 
 // MARK: Colors
 
@@ -63,11 +64,47 @@ public enum MeetingSurface: Sendable {
 public struct MeetingTextColors: Equatable, Sendable {
     /// The title.
     public var title: HexColor
-    /// The time, the countdown and the calendar name: the calendar's color,
-    /// made readable.
+    /// The time and the countdown: the calendar's color, made readable.
     public var calendar: HexColor
+    /// The calendar name: in the calm state the same color as `calendar`;
+    /// on amber and red the calendar's own color, unchanged, inside a label
+    /// filled with `calendarNameLabel` (`CalendarNameLabel`).
+    public var calendarName: HexColor
+    /// The fill of the label around the calendar name; `nil` when the name
+    /// is plain text (the calm state).
+    public var calendarNameLabel: HexColor?
     /// The invited people.
     public var people: HexColor
+}
+
+// MARK: The calendar name label
+
+/// The calendar name on an amber or red fill (both steps of the red flash)
+/// is drawn inside a small near-black label, in the calendar's own color.
+/// Without the label the name would need a color moved toward the dark text
+/// of amber or red, and the operator could not tell the calendars apart.
+/// In the calm state the name is plain text in the calendar color. The
+/// calendar's 3-point line is the same in every state.
+public enum CalendarNameLabel {
+    /// The label fill.
+    public static let fill = HexColor(red: 0x11, green: 0x11, blue: 0x11)
+    /// Corner radius and padding around the text, in points. The text in
+    /// the label is semibold.
+    public static let cornerRadius: CGFloat = 4
+    public static let paddingX: CGFloat = 7
+    public static let paddingY: CGFloat = 2
+
+    /// Whether the calendar name of a meeting in this urgency is drawn in
+    /// the label: on amber and on red.
+    public static func shown(_ urgency: MeetingUrgency) -> Bool { urgency != .calm }
+
+    /// The same for the calendar widget's states: amber (`.soon`) and red
+    /// (`.now`).
+    public static func shown(_ state: EventTimeState) -> Bool { state == .soon || state == .now }
+
+    /// The text color inside the label: the calendar's color, unchanged
+    /// (on the near-black fill no contrast step is applied).
+    public static func textColor(calendar: HexColor) -> HexColor { calendar }
 }
 
 /// The colors of the notch's meeting bar and cards. The fills are the
@@ -81,7 +118,9 @@ public struct MeetingTextColors: Equatable, Sendable {
 /// step, while black has 4.8:1 and 7.6:1. So on red every text, the
 /// calendar text included, is nearly black (a calendar color reaches 4.5:1
 /// on red only when it is almost black); the calendar's hue stays in the
-/// 3-point line, which keeps the calendar's own color in every state.
+/// 3-point line, which keeps the calendar's own color in every state, and in
+/// the calendar name, which on amber and red is drawn in its own color inside
+/// a near-black label (`CalendarNameLabel`).
 public enum MeetingPalette {
     public static let amber = HexColor(red: 0xe6, green: 0xb7, blue: 0x2e)
     public static let red = HexColor(red: 0xd2, green: 0x4b, blue: 0x3b)
@@ -137,17 +176,21 @@ public enum MeetingPalette {
         }
     }
 
-    /// The text colors for a meeting of `calendar` color. The calendar color
+    /// The text colors for a meeting of `calendar` color. The time color
     /// and the people color are moved toward the state's main text color
     /// only as far as needed to reach `minimumTextContrast` on every fill
     /// of the state, so the calendar's hue stays where the contrast allows.
     public static func text(calendar: HexColor, urgency: MeetingUrgency, on surface: MeetingSurface) -> MeetingTextColors {
         let fills = backgrounds(urgency, on: surface)
         let ink = ink(urgency)
+        let readableCalendar = calendar.readable(on: fills, toward: ink, minimum: minimumTextContrast)
+        let labelled = CalendarNameLabel.shown(urgency)
         return MeetingTextColors(
             title: ink.readable(on: fills, toward: ink == onDark ? HexColor(red: 255, green: 255, blue: 255) : bar,
                                 minimum: minimumTextContrast),
-            calendar: calendar.readable(on: fills, toward: ink, minimum: minimumTextContrast),
+            calendar: readableCalendar,
+            calendarName: labelled ? CalendarNameLabel.textColor(calendar: calendar) : readableCalendar,
+            calendarNameLabel: labelled ? CalendarNameLabel.fill : nil,
             people: people(urgency).readable(on: fills, toward: ink, minimum: minimumTextContrast))
     }
 }

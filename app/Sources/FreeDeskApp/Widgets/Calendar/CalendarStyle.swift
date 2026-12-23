@@ -48,10 +48,11 @@ enum CalendarStyle {
     }
 
     /// Background and text colors for an urgency state; `nil` for the calm
-    /// look. On the amber and red backgrounds the time and calendar name use
-    /// these contrast colors in place of the calendar's color, as in the
-    /// approved mock (a calendar color on amber or red can be unreadable);
-    /// the calendar's color stays in the 3-point line at the left.
+    /// look. On the amber and red backgrounds the time uses these contrast
+    /// colors in place of the calendar's color, as in the approved mock (a
+    /// calendar color on amber or red can be unreadable); the calendar's
+    /// color stays in the 3-point line at the left and in the calendar name,
+    /// which is drawn inside a near-black label (`CalendarDraw.calendarName`).
     static func urgent(_ state: EventTimeState) -> (fill: NSColor, ink: NSColor, secondary: NSColor)? {
         switch state {
         case .soon: return (urgentAmber, onAmber, onAmberSecondary)
@@ -75,6 +76,40 @@ enum CalendarDraw {
 
     static func width(_ s: String, _ font: NSFont, kern: CGFloat = 0) -> CGFloat {
         NSAttributedString(string: s, attributes: [.font: font, .kern: kern]).size().width
+    }
+
+    // MARK: The calendar name
+
+    /// The font of the calendar name inside its label: `font` in semibold.
+    static func labelFont(_ font: NSFont) -> NSFont { Theme.mono(font.pointSize, .semibold) }
+
+    /// The width the calendar name takes as drawn by `calendarName`: inside
+    /// the label (`labelled`), its padding included; else the plain text.
+    static func calendarNameWidth(_ s: String, font: NSFont, labelled: Bool, kern: CGFloat = 0) -> CGFloat {
+        guard labelled else { return width(s, font, kern: kern) }
+        return ceil(width(s, labelFont(font), kern: kern)) + CalendarNameLabel.paddingX * 2
+    }
+
+    /// Draws the calendar name with its left edge at `p.x`; `p.y` is the
+    /// text's own origin (as for `text`), in a flipped or an unflipped view.
+    /// With `labelled` (amber and red, `CalendarNameLabel.shown`) the name
+    /// is semibold, in `color` unchanged, inside a near-black label;
+    /// else plain text. Returns the drawn width, the label included. The one
+    /// helper for the notch bar, the notch cards, the Dock tile and the
+    /// calendar panel.
+    @discardableResult
+    static func calendarName(_ s: String, at p: NSPoint, font: NSFont, color: NSColor, labelled: Bool,
+                             kern: CGFloat = 0) -> CGFloat {
+        guard labelled else { return text(s, at: p, font: font, color: color, kern: kern) }
+        let f = labelFont(font)
+        let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: color, .kern: kern])
+        let size = a.size()
+        let padX = CalendarNameLabel.paddingX, padY = CalendarNameLabel.paddingY
+        // The text box spans p.y to p.y + height in both orientations.
+        let box = NSRect(x: p.x, y: p.y - padY, width: ceil(size.width) + padX * 2, height: ceil(size.height) + padY * 2)
+        fill(box, CalendarStyle.color(CalendarNameLabel.fill), radius: CalendarNameLabel.cornerRadius)
+        a.draw(at: NSPoint(x: p.x + padX, y: p.y))
+        return box.width
     }
 
     static func fill(_ r: NSRect, _ c: NSColor, radius: CGFloat = 0) {

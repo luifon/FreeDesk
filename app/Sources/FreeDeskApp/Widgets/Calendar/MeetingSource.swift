@@ -30,10 +30,12 @@ enum MeetingColors {
 
     /// Title, calendar and people colors, readable on every fill of the
     /// state (`MeetingPalette.text`).
+    /// `calendarName` is the color of the calendar name; `nameLabelled` is
+    /// true when the name is drawn inside its label (`CalendarDraw.calendarName`).
     static func text(_ calendar: HexColor, _ u: MeetingUrgency, on surface: MeetingSurface)
-        -> (title: NSColor, calendar: NSColor, people: NSColor) {
+        -> (title: NSColor, calendar: NSColor, calendarName: NSColor, nameLabelled: Bool, people: NSColor) {
         let t = MeetingPalette.text(calendar: calendar, urgency: u, on: surface)
-        return (ns(t.title), ns(t.calendar), ns(t.people))
+        return (ns(t.title), ns(t.calendar), ns(t.calendarName), t.calendarNameLabel != nil, ns(t.people))
     }
 
     /// The recording text: the mock's `#ff5b4f`.

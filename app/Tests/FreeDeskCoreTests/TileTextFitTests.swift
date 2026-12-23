@@ -52,4 +52,15 @@ struct TileTextFitTests {
         #expect(TileTextFit.label(name: "WORK", rest: "13:00", width: 100, measure: measure) == "WORK · 13:00")
         #expect(TileTextFit.label(name: "EXAMPLECO", rest: "13:00 · IN 21M", width: 120, measure: measure) == "13:00 · IN 21M")
     }
+
+    @Test("A name inside its label counts the label's padding, and is dropped whole when the line does not fit")
+    func labelName() {
+        let padded: (String) -> CGFloat = { measure($0) + CalendarNameLabel.paddingX * 2 }
+        // "WORK" 28 + 14 padding, " · 13:00" 56: 98.
+        #expect(TileTextFit.labelName(name: "WORK", rest: "13:00", width: 98, nameWidth: padded, measure: measure) == "WORK")
+        #expect(TileTextFit.labelName(name: "WORK", rest: "13:00", width: 97, nameWidth: padded, measure: measure) == nil)
+        // Without the label the same line fits in 84.
+        #expect(TileTextFit.label(name: "WORK", rest: "13:00", width: 84, measure: measure) == "WORK · 13:00")
+        #expect(TileTextFit.labelName(name: "", rest: "13:00", width: 200, nameWidth: padded, measure: measure) == nil)
+    }
 }

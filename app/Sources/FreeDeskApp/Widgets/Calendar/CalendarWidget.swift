@@ -142,9 +142,12 @@ final class CalendarTileFace: TileFace {
     private var labelWidth: CGFloat {
         let t = widget.tile
         guard widget.service.access == .granted, t.event != nil else { return 0 }
-        let full = t.calendarName.uppercased() + TileTextFit.separator + t.timing.uppercased()
+        let name = t.calendarName.uppercased(), rest = TileTextFit.separator + t.timing.uppercased()
+        // On amber and red the name is inside its label (semibold, padded).
+        let nameW = CalendarDraw.calendarNameWidth(name, font: Self.labelFont, labelled: t.urgency.map(CalendarNameLabel.shown) ?? false,
+                                                 kern: 0.7)
         let icon = TileLabelIcon.forWidget(widget.id)?.advance ?? 0
-        return min(WidgetTileView.itemMaxWidth, ceil(CalendarDraw.width(full, Self.labelFont, kern: 0.7) + icon) + 16)
+        return min(WidgetTileView.itemMaxWidth, ceil(nameW + CalendarDraw.width(rest, Self.labelFont, kern: 0.7) + icon) + 16)
     }
 
     /// The value lines: the meeting title on one line, or wrapped onto two.
@@ -222,16 +225,32 @@ final class CalendarTileFace: TileFace {
             .draw(x: labelOrigin.x, middle: layout.labelMiddle(Self.labelFont), color: labelColor) ?? labelOrigin.x
         let x = labelOrigin.x, w = bounds.width - 16
         let labelRoom = w - (labelX - x)
+        var textX = labelX
         if widget.service.access == .granted, t.event != nil {
             // The start time and the countdown always stay; the calendar
             // name is left out when the whole line does not fit (the tool
             // tip has it). Nothing is cut with "…".
-            label = TileTextFit.label(name: t.calendarName.uppercased(), rest: t.timing.uppercased(), width: labelRoom,
-                                      measure: { CalendarDraw.width($0, Self.labelFont, kern: 0.7) })
+            let name = t.calendarName.uppercased(), rest = t.timing.uppercased()
+            let measure: (String) -> CGFloat = { CalendarDraw.width($0, Self.labelFont, kern: 0.7) }
+            if CalendarNameLabel.shown(state) {
+                // Amber and red: the name inside the near-black label, in the
+                // calendar's own color, then " · 13:00 · IN 12M".
+                let shown = TileTextFit.labelName(
+                    name: name, rest: rest, width: labelRoom,
+                    nameWidth: { CalendarDraw.calendarNameWidth($0, font: Self.labelFont, labelled: true, kern: 0.7) },
+                    measure: measure)
+                label = shown == nil ? rest : TileTextFit.separator + rest
+                if let shown {
+                    textX += CalendarDraw.calendarName(shown, at: NSPoint(x: labelX, y: labelOrigin.y), font: Self.labelFont,
+                                                       color: calColor, labelled: true, kern: 0.7)
+                }
+            } else {
+                label = TileTextFit.label(name: name, rest: rest, width: labelRoom, measure: measure)
+            }
         }
         let l = NSAttributedString(string: label,
                                    attributes: [.font: Self.labelFont, .foregroundColor: labelColor, .kern: 0.7])
-        l.draw(at: NSPoint(x: labelX, y: labelOrigin.y))
+        l.draw(at: NSPoint(x: textX, y: labelOrigin.y))
         for (i, line) in lines.enumerated() {
             PanelDrawing.text(line, NSPoint(x: layout.valueOrigin.x, y: layout.valueOrigin.y - CGFloat(i) * WidgetTileView.secondLineDistance),
                               Self.valueFont, valueColor)

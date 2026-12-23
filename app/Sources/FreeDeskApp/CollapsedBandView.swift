@@ -8,7 +8,9 @@ import FreeDeskCore
 /// - Meeting: at the left a 3-point line in the calendar's color and the
 ///   title; at the right the calendar name and the countdown in the
 ///   calendar's color, made readable (`MeetingPalette.text`: 4.5:1 on
-///   every fill; dark text on red). The background is the urgency: black
+///   every fill; dark text on red). On amber and red the calendar name is
+///   inside a near-black label in the calendar's own color
+///   (`CalendarDraw.calendarName`). The background is the urgency: black
 ///   when calm (the color of the camera housing), amber at 15 minutes or
 ///   less, red at 5 minutes or less and while live; red flashes (the mock's
 ///   brightness step) until the meeting is acknowledged.
@@ -55,7 +57,11 @@ final class CollapsedBandView: NSView {
     struct Layout {
         var leftLines: [String]
         var leftFont: NSFont
+        /// The right side. For a meeting whose calendar name is drawn inside
+        /// its label (amber and red, `CalendarNameLabel`), `right` is
+        /// " · countdown" after `rightLabelName`; else the whole text.
         var right: String
+        var rightLabelName: String?
         var leftWidth: CGFloat
         var rightWidth: CGFloat
     }
@@ -75,12 +81,22 @@ final class CollapsedBandView: NSView {
             leftText = lines.map { width($0, smallFont) }.max() ?? 0
         }
         var right = state.right
+        var labelName: String?
         if let name = state.rightName, let rest = state.rightRest {
-            right = TileTextFit.label(name: name, rest: rest, width: maxFlank - textPad * 2, measure: { width($0, f) })
+            let room = maxFlank - textPad * 2
+            if state.kind == .meeting && CalendarNameLabel.shown(state.urgency) {
+                labelName = TileTextFit.labelName(name: name, rest: rest, width: room,
+                                                  nameWidth: { CalendarDraw.calendarNameWidth($0, font: f, labelled: true) },
+                                                  measure: { width($0, f) })
+                right = labelName == nil ? rest : TileTextFit.separator + rest
+            } else {
+                right = TileTextFit.label(name: name, rest: rest, width: room, measure: { width($0, f) })
+            }
         }
-        return Layout(leftLines: lines, leftFont: leftFont, right: right,
+        let nameW = labelName.map { CalendarDraw.calendarNameWidth($0, font: f, labelled: true) } ?? 0
+        return Layout(leftLines: lines, leftFont: leftFont, right: right, rightLabelName: labelName,
                       leftWidth: max(minimum, ceil(leftText) + pad),
-                      rightWidth: max(minimum, ceil(width(right, f)) + textPad * 2))
+                      rightWidth: max(minimum, ceil(nameW + width(right, f)) + textPad * 2))
     }
 
     /// The widths of the left and right sides for `state`, the padding
@@ -100,15 +116,18 @@ final class CollapsedBandView: NSView {
         MeetingColors.fill(u, on: .bar, bright: flashBright && u == .now).setFill()
         bottomRounded(bounds, radius: cornerRadius).fill()
 
-        let ink: NSColor, accent: NSColor, f: NSFont
+        let ink: NSColor, accent: NSColor, nameColor: NSColor, f: NSFont
         switch state.kind {
         case .recording:
             (ink, accent, f) = (MeetingColors.recording, MeetingColors.recording, Self.boldFont)
+            nameColor = accent
         case .meeting:
             let t = MeetingColors.text(state.calendarColor ?? .fallback, u, on: .bar)
             (ink, accent, f) = (t.title, t.calendar, Self.font)
+            nameColor = t.calendarName
         case .transcribing, .message, .empty:
             (ink, accent, f) = (MeetingColors.ns(MeetingPalette.onDark), CalendarStyle.muted, Self.font)
+            nameColor = accent
         }
 
         let h = bounds.height
@@ -133,7 +152,14 @@ final class CollapsedBandView: NSView {
 
         let r = NSAttributedString(string: layout.right, attributes: [.font: f, .foregroundColor: accent])
         let rs = r.size()
-        r.draw(at: NSPoint(x: gapMinX + gapWidth + Self.textPad, y: h / 2 - rs.height / 2))
+        var rx = gapMinX + gapWidth + Self.textPad
+        if let name = layout.rightLabelName {
+            // Amber and red: the calendar name in its own color inside the
+            // near-black label, then " · countdown".
+            let ny = h / 2 - NSAttributedString(string: name, attributes: [.font: CalendarDraw.labelFont(f)]).size().height / 2
+            rx += CalendarDraw.calendarName(name, at: NSPoint(x: rx, y: ny), font: f, color: nameColor, labelled: true)
+        }
+        r.draw(at: NSPoint(x: rx, y: h / 2 - rs.height / 2))
     }
 
     private func bottomRounded(_ r: NSRect, radius: CGFloat) -> NSBezierPath {

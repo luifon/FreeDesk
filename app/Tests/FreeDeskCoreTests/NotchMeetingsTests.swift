@@ -84,6 +84,45 @@ struct NotchColorTests {
         #expect(text.red > text.blue)   // still a yellow-brown, not grey or blue
     }
 
+    @Test("The calendar name is in a near-black label on amber and red only, in the calendar's own color", arguments: [
+        "#78aaff", "#ff7417", "#f4be52", "#e6b72e", "#d24b3b", "#ffffff", "#000000",
+    ])
+    func calendarNameLabel(hex: String) {
+        let c = HexColor(hex: hex)!
+        for s in [MeetingSurface.bar, .card] {
+            let calm = MeetingPalette.text(calendar: c, urgency: .calm, on: s)
+            #expect(calm.calendarNameLabel == nil)
+            #expect(calm.calendarName == calm.calendar)   // plain text, as before
+            for u in [MeetingUrgency.soon, .now] {
+                let t = MeetingPalette.text(calendar: c, urgency: u, on: s)
+                #expect(t.calendarNameLabel == HexColor(hex: "#111111"), "\(hex) \(u) \(s)")
+                #expect(t.calendarName == c, "\(hex) \(u) \(s): no contrast step inside the label")
+            }
+        }
+        #expect(CalendarNameLabel.textColor(calendar: c) == c)
+    }
+
+    @Test("Which states draw the calendar name label")
+    func calendarNameLabelStates() {
+        #expect(!CalendarNameLabel.shown(MeetingUrgency.calm))
+        #expect(CalendarNameLabel.shown(MeetingUrgency.soon))
+        #expect(CalendarNameLabel.shown(MeetingUrgency.now))
+        #expect(!CalendarNameLabel.shown(EventTimeState.later))
+        #expect(!CalendarNameLabel.shown(EventTimeState.past))
+        #expect(CalendarNameLabel.shown(EventTimeState.soon))
+        #expect(CalendarNameLabel.shown(EventTimeState.now))
+        #expect(CalendarNameLabel.fill == HexColor(hex: "#111111"))
+        #expect(CalendarNameLabel.cornerRadius == 4 && CalendarNameLabel.paddingX == 7 && CalendarNameLabel.paddingY == 2)
+    }
+
+    @Test("The time text on red stays dark; only the name moves into the label")
+    func timeStaysDarkOnRed() {
+        let orange = HexColor(hex: "#ff7417")!
+        let t = MeetingPalette.text(calendar: orange, urgency: .now, on: .card)
+        #expect(t.calendar != orange)
+        #expect(t.calendar.contrast(with: MeetingPalette.red) >= 4.5)
+    }
+
     @Test("Urgency sets the background; the calm bar is black and the calm card dark")
     func backgrounds() {
         #expect(MeetingPalette.background(.calm, on: .bar) == HexColor(hex: "#000000"))

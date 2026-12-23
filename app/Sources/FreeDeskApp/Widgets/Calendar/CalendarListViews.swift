@@ -55,14 +55,22 @@ final class CalendarAgendaView: CalendarCanvas {
         return model.selection.list(model.nav.picked, days: model.days)
     }
 
-    private func titleWidth(_ width: CGFloat) -> CGFloat { width - 20 - Self.timeWidth - Self.sourceWidth - 12 }
+    /// The room for the title; on amber and red the calendar name's label
+    /// (`CalendarNameLabel`) takes its padding more at the right.
+    private func titleWidth(_ width: CGFloat, labelled: Bool) -> CGFloat {
+        width - 20 - Self.timeWidth - Self.sourceWidth - 12 - (labelled ? CalendarNameLabel.paddingX * 2 : 0)
+    }
+
+    private func nameLabelled(_ e: CalendarEvent) -> Bool {
+        model.map { CalendarNameLabel.shown($0.state(e)) } ?? false
+    }
 
     static let tag = "Not answered"
 
     /// The title lines, and whether the "Not answered" tag fits after the
     /// last line (otherwise it takes a line of its own).
     private func lines(_ e: CalendarEvent, width: CGFloat) -> [String] {
-        let w = titleWidth(width)
+        let w = titleWidth(width, labelled: nameLabelled(e))
         var out = PanelDrawing.wrapped(e.displayTitle, width: w, font: Self.font, maxLines: 2)
         if e.ownReply == .pending, let last = out.last,
            CalendarDraw.width(last, Self.font) + 6 + CalendarDraw.width(Self.tag, Self.smallFont) > w {
@@ -122,10 +130,15 @@ final class CalendarAgendaView: CalendarCanvas {
                 CalendarDraw.text(Self.tag, at: NSPoint(x: tagX, y: ly - Self.lineHeight + 1), font: Self.smallFont,
                                   color: (urgent?.ink ?? CalendarStyle.amber).withAlphaComponent(alpha))
             }
+            // The calendar name at the right: on amber and red inside the
+            // near-black label, in the calendar's own color.
             let src = model.name(e.calendar)
-            let srcW = min(Self.sourceWidth, CalendarDraw.width(src, Self.smallFont))
-            CalendarDraw.text(src, at: NSPoint(x: bounds.width - 10 - srcW, y: y + pad + 1), font: Self.smallFont,
-                              color: timeInk, maxWidth: Self.sourceWidth)
+            let labelled = nameLabelled(e)
+            let srcFont = labelled ? CalendarDraw.labelFont(Self.smallFont) : Self.smallFont
+            let shownSrc = PanelDrawing.truncate(src, Self.sourceWidth, srcFont)
+            let srcW = CalendarDraw.calendarNameWidth(shownSrc, font: Self.smallFont, labelled: labelled)
+            CalendarDraw.calendarName(shownSrc, at: NSPoint(x: bounds.width - 10 - srcW, y: y + pad + 1), font: Self.smallFont,
+                                      color: labelled ? c.withAlphaComponent(alpha) : timeInk, labelled: labelled)
             regions.append(Region(rect: rowRect, key: e.id, action: { [weak self] in self?.onOpen?(e) }))
             y += h
         }

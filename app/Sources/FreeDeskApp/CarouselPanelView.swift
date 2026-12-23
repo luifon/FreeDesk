@@ -262,9 +262,11 @@ final class CarouselPanelView: NSView {
 
     /// A meeting card as in the approved mock: a 3-point line in the
     /// calendar's color at the left; the title, and the calendar name at the
-    /// right; the time and countdown; the invited people. The calendar name
-    /// and the time are in the calendar's color in every state (moved toward
-    /// the text color only as far as contrast needs, `MeetingPalette`). The
+    /// right; the time and countdown; the invited people. The time is in the
+    /// calendar's color in every state (moved toward the text color only as
+    /// far as contrast needs, `MeetingPalette`). The calendar name is in the
+    /// calendar's color too; on amber and red it is inside a near-black
+    /// label, in the calendar's own color (`CalendarNameLabel`). The
     /// urgency is the background: dark when calm, amber at 15 minutes or
     /// less, red at 5 minutes or less and while live (flashing until
     /// acknowledged).
@@ -291,10 +293,16 @@ final class CarouselPanelView: NSView {
         let colors = MeetingColors.text(card.color, u, on: .card)
         let ink = colors.title, accent = colors.calendar
         let x = r.minX + 13, right = r.maxX - 10
-        let nameFont = Theme.mono(10)
-        let nameW = min(PanelDrawing.width(card.calendarName, nameFont), (right - x) * 0.4)
-        let name = PanelDrawing.truncate(card.calendarName, nameW + 1, nameFont)
-        PanelDrawing.text(name, NSPoint(x: right - PanelDrawing.width(name, nameFont), y: r.maxY - 21), nameFont, accent)
+        // The calendar name at the right: plain text when calm; on amber and
+        // red inside the near-black label, in the calendar's own color.
+        let labelled = colors.nameLabelled
+        let nameFont = labelled ? CalendarDraw.labelFont(Theme.mono(10)) : Theme.mono(10)
+        let labelExtra = labelled ? CalendarNameLabel.paddingX * 2 : 0
+        let textW = min(PanelDrawing.width(card.calendarName, nameFont), (right - x) * 0.4 - labelExtra)
+        let name = PanelDrawing.truncate(card.calendarName, textW + 1, nameFont)
+        let nameW = CalendarDraw.calendarNameWidth(name, font: Theme.mono(10), labelled: labelled)
+        CalendarDraw.calendarName(name, at: NSPoint(x: right - nameW, y: r.maxY - 21), font: Theme.mono(10),
+                                  color: colors.calendarName, labelled: labelled)
 
         let titleFont = Theme.mono(12.5, .semibold)
         let titleW = right - x - nameW - 10
