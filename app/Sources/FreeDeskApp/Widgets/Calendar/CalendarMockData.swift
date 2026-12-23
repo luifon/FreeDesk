@@ -51,10 +51,12 @@ struct CalendarMockData {
         -> CalendarMockData {
         let colorsText = ##"{ "Work": "#78aaff", "team@example.com": "#f4be52", "Personal": "#73e9ac" }"##
         let colors = CalendarColors.parse(Data(colorsText.utf8)).colors
-        let own: [String: HexColor] = ["Work": HexColor(hex: "#1badf8")!, "team@example.com": HexColor(hex: "#ff9500")!,
+        // The mock calendars (`ownColors` keys are the calendars macOS
+        // reports); the long-named one only with `FREEDESK_MOCK_LONG_TEXT`.
+        var own: [String: HexColor] = ["Work": HexColor(hex: "#1badf8")!, "team@example.com": HexColor(hex: "#ff9500")!,
                                        "Personal": HexColor(hex: "#34c759")!, "Holidays": HexColor(hex: "#cc73e1")!,
-                                       "Side project": HexColor(hex: "#ff6b8b")!, "Holidays B": HexColor(hex: "#cc73e1")!,
-                                       longCalendar: HexColor(hex: "#ff7417")!]
+                                       "Side project": HexColor(hex: "#ff6b8b")!, "Holidays B": HexColor(hex: "#cc73e1")!]
+        if longText { own[longCalendar] = HexColor(hex: "#ff7417")! }
         let overrides = [CalendarOverride(title: "team@example.com", name: "Team"),
                          CalendarOverride(title: "Holidays", color: "#6c6a63"),
                          CalendarOverride(title: "Holidays B", name: "Holidays")]

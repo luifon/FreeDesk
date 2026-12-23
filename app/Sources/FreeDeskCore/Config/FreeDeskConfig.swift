@@ -348,6 +348,52 @@ public struct CalendarSettings: Equatable, Sendable {
         self.colorsFile = colorsFile
         self.calendars = calendars
     }
+
+    /// The titles of the hidden calendars (`hidden: true`): their events are
+    /// not shown anywhere in FreeDesk.
+    public var hiddenTitles: Set<String> { Set(calendars.filter(\.hidden).map(\.title)) }
+
+    public func isHidden(_ title: String) -> Bool { calendars.contains { $0.title == title && $0.hidden } }
+
+    /// Hides or shows every calendar with `title`. Hiding sets `hidden` on
+    /// the title's entry, or adds an entry that holds only `hidden`. Showing
+    /// removes `hidden`, and removes the entry when it has no name and no
+    /// color left.
+    public mutating func setHidden(_ title: String, _ hidden: Bool) {
+        if hidden {
+            if let i = calendars.firstIndex(where: { $0.title == title }) {
+                calendars[i].hidden = true
+            } else {
+                calendars.append(CalendarOverride(title: title, hidden: true))
+            }
+        } else {
+            for i in calendars.indices where calendars[i].title == title { calendars[i].hidden = false }
+            calendars.removeAll { $0.title == title && $0.isEmpty }
+        }
+    }
+
+    /// One row of the "Calendars shown" list in Settings.
+    public struct VisibilityRow: Equatable, Sendable {
+        public var title: String
+        /// The configured short name, if any.
+        public var name: String?
+        public var hidden: Bool
+        /// False for a hidden title that macOS does not report now (kept in
+        /// the list so it can be shown again).
+        public var reported: Bool
+    }
+
+    /// The rows for the calendars macOS reports (`reported`), and for hidden
+    /// titles it does not report, sorted by title.
+    public func visibilityRows(reported: Set<String>) -> [VisibilityRow] {
+        let titles = reported.union(hiddenTitles).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return titles.map { t in
+            let entry = calendars.first { $0.title == t }
+            let name = entry?.name?.trimmingCharacters(in: .whitespaces)
+            return VisibilityRow(title: t, name: (name?.isEmpty ?? true) ? nil : name, hidden: isHidden(t),
+                                 reported: reported.contains(t))
+        }
+    }
 }
 
 /// `widgets.calendar.calendars["<calendar title>"]`.
@@ -356,13 +402,30 @@ public struct CalendarOverride: Equatable, Sendable {
     public var name: String?
     /// `#rrggbb`.
     public var color: String?
+    /// The calendar's events are not shown anywhere in FreeDesk (the tile,
+    /// the panel, the notch, the urgency and the flash). Settings › Widgets ›
+    /// Calendar lists every calendar and shows it again.
+    public var hidden: Bool
 
     public static let maxNameLength = 20
 
-    public init(title: String, name: String? = nil, color: String? = nil) {
+    public init(title: String, name: String? = nil, color: String? = nil, hidden: Bool = false) {
         self.title = title
         self.name = name
         self.color = color
+        self.hidden = hidden
+    }
+
+    /// No name, no color and not hidden: the entry changes nothing.
+    public var isEmpty: Bool { name == nil && color == nil && !hidden }
+}
+
+/// Removes the events of hidden calendars. The one place where FreeDesk
+/// filters them (`CalendarService`), so the tile, the panel, the notch, the
+/// next-meeting choice, the urgency and the flash never see them.
+public enum CalendarVisibility {
+    public static func visible(_ events: [CalendarEvent], hidden: Set<String>) -> [CalendarEvent] {
+        hidden.isEmpty ? events : events.filter { !hidden.contains($0.calendar) }
     }
 }
 

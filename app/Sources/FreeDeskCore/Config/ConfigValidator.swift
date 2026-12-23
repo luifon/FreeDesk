@@ -271,7 +271,7 @@ public enum ConfigValidator {
             // from components.
             let p = JSONPath("widgets.calendar.calendars").appending(c.title)
             if isBlank(c.title) { v.add("widgets.calendar.calendars", "a calendar title must not be empty") }
-            if c.name == nil && c.color == nil { v.add(p, "set \"name\", \"color\" or both") }
+            if c.isEmpty { v.add(p, "set \"name\", \"color\" or \"hidden\": true") }
             if let n = c.name {
                 if isBlank(n) { v.add(p.appending("name"), "must not be empty; remove the key to show the calendar title") }
                 if n.count > CalendarOverride.maxNameLength {

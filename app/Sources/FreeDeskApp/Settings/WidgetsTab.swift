@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import FreeDeskCore
 
@@ -6,6 +7,8 @@ struct WidgetsTab: View {
     /// The Mac's time and time zone: the offsets next to each city change
     /// with it (minute boundary, time zone change, wake), as in the panel.
     @ObservedObject var clock: LocalClock = SystemClock.shared
+    /// The event calendars macOS reports, for the "Calendars shown" list.
+    @StateObject private var calendarTitles = CalendarTitlesSource()
     private var w: Binding<WidgetSettings> { $model.draft.widgets }
 
     /// `dock.appWidgets` has `com.spotify.client → spotify`.
@@ -110,6 +113,11 @@ struct WidgetsTab: View {
             Button("Add calendar name or color") { w.wrappedValue.calendar.calendars.append(CalendarOverride(title: "", name: "")) }
                 .buttonStyle(FDButtonStyle())
             Note(text: "A short name replaces the calendar title in the Dock tile, the legend and the meeting list; calendars with the same name share one legend entry. A color here wins over the colors file.")
+
+            FieldRow(label: "Calendars shown") {
+                CalendarVisibilityList(calendar: w.calendar, source: calendarTitles)
+            }
+            Note(text: "Every calendar that macOS reports. Turn off Show to hide a calendar: its meetings are left out of the Dock tile, the calendar panel and the notch, and never turn them amber or red. A hidden calendar stays in this list, marked hidden; turn Show on to see it again. Hiding a calendar in the panel's legend hides it only in the panel.")
 
             SectionTitle(text: "Screenshots")
             FieldRow(label: "Folder", issues: model.issues("widgets.screenshots.folder")) {
@@ -355,5 +363,78 @@ private struct ActionRow: View {
             }
             ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
         }
+    }
+}
+
+// MARK: - Calendars shown
+
+/// The event calendars macOS reports (the mock calendars with synthetic
+/// data), and their names and colors, following `CalendarService.changes`.
+@MainActor
+final class CalendarTitlesSource: ObservableObject {
+    @Published private(set) var titles: Set<String> = []
+    @Published private(set) var appearance = CalendarAppearance()
+    private var subscription: AnyCancellable?
+
+    init() {
+        refresh()
+        subscription = CalendarService.shared.changes
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+    }
+
+    private func refresh() {
+        let service = CalendarService.shared
+        let t = service.allCalendarTitles()
+        if t != titles { titles = t }
+        let a = service.appearance()
+        if a != appearance { appearance = a }
+    }
+}
+
+/// One row per calendar: a swatch of its color, its title, its short name,
+/// and a "Show" switch. Turning Show off writes `hidden: true` for the title;
+/// turning it on removes `hidden` (and the entry when nothing else is left
+/// in it, `CalendarSettings.setHidden`). Hidden rows stay, marked hidden.
+private struct CalendarVisibilityList: View {
+    @Binding var calendar: CalendarSettings
+    @ObservedObject var source: CalendarTitlesSource
+
+    var body: some View {
+        let rows = calendar.visibilityRows(reported: source.titles)
+        VStack(alignment: .leading, spacing: 5) {
+            if rows.isEmpty {
+                Text("No calendars read yet. FreeDesk reads them when it has Calendars access and shows a calendar tile or the notch meetings page.")
+                    .font(SettingsStyle.control).foregroundStyle(SettingsStyle.muted)
+            }
+            ForEach(rows, id: \.title) { row in
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(nsColor: CalendarStyle.color(source.appearance.color(row.title))))
+                        .frame(width: 10, height: 10)
+                        .opacity(row.hidden ? 0.45 : 1)
+                    Text(row.title).font(SettingsStyle.control)
+                        .foregroundStyle(row.hidden ? SettingsStyle.faint : SettingsStyle.ink)
+                    if let n = shownName(row) {
+                        Text("shown as \(n)").font(SettingsStyle.control).foregroundStyle(SettingsStyle.muted)
+                    }
+                    if row.hidden {
+                        Text(row.reported ? "hidden" : "hidden · not reported by macOS now")
+                            .font(SettingsStyle.control).foregroundStyle(SettingsStyle.faint)
+                    }
+                    Spacer(minLength: 12)
+                    FDCheckbox(label: "Show", isOn: Binding(
+                        get: { !calendar.isHidden(row.title) },
+                        set: { calendar.setHidden(row.title, !$0) }))
+                }
+            }
+        }
+    }
+
+    /// The configured short name; with synthetic data, the mock's name.
+    private func shownName(_ row: CalendarSettings.VisibilityRow) -> String? {
+        if let n = row.name { return n }
+        let n = source.appearance.name(row.title)
+        return n == row.title ? nil : n
     }
 }

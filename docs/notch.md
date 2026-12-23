@@ -38,6 +38,12 @@ word (`TileTextFit`, the same rule as the Dock tiles). A recording is shown befo
 red text stays readable; when the dictation ends, the bar shows the meeting
 again.
 
+Meetings of hidden calendars (`widgets.calendar.calendars.<title>.hidden`,
+Settings › Widgets › Calendar › Calendars shown) are left out of the bar and
+the meeting cards: the next meeting is the next one of a shown calendar,
+and a hidden meeting never turns the bar or a card amber or red and never
+flashes (`docs/calendar.md`).
+
 ## Meetings page
 
 Up to four cards: the next timed meetings that have not ended, within 18

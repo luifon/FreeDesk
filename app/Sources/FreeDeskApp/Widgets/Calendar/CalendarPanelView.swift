@@ -158,7 +158,10 @@ final class CalendarPanelView: NSView, WidgetPanelContent {
         let look = service.appearance()
         let known = service.knownCalendarTitles()
         var present = Set(events.map(\.calendar))
-        present.formUnion(hidden)
+        // Calendars hidden in the configuration are not in the legend
+        // (`known` leaves them out; a title also hidden in the legend before
+        // is left out here).
+        present.formUnion(hidden.subtracting(service.hidden))
         present.formUnion(look.namedTitles.filter { known.contains($0) })
         let legendList = look.legend(present: Array(present))
         var colors: [String: NSColor] = [:]

@@ -83,6 +83,34 @@ final class CalendarService {
         didSet { if overrides != oldValue { changes.send() } }
     }
 
+    /// The titles of the hidden calendars (`widgets.calendar.calendars.<title>
+    /// .hidden`), also with mock data. Every reader below leaves their events
+    /// out (`CalendarVisibility`); this is the one place they are filtered.
+    /// A change reads the events again, so the next meeting after the shared
+    /// window is chosen among the shown calendars.
+    var hidden: Set<String> = [] {
+        didSet {
+            guard hidden != oldValue else { return }
+            if mock == nil, access == .granted {
+                invalidate()
+                refreshBase()
+            }
+            changes.send()
+        }
+    }
+
+    /// Applies `widgets.calendar` from the configuration. The app delegate
+    /// calls it for every configuration, whether or not a workspace shows the
+    /// calendar tile, so the notch uses the same names, colors and hidden
+    /// calendars as the tile. With synthetic data (`mock`) only the hidden
+    /// calendars apply; names and colors come from `CalendarMockData`.
+    func configure(_ settings: CalendarSettings, mock: Bool) {
+        hidden = settings.hiddenTitles
+        guard !mock else { return }
+        setColorsFile(settings.colorsFile)
+        overrides = settings.calendars
+    }
+
     /// Synthetic data (`FREEDESK_MOCK=1`).
     private(set) var mock: CalendarMockData?
 
@@ -297,12 +325,15 @@ final class CalendarService {
     /// several calendars included. Answers from the stored events; a range
     /// not read yet gives an empty list now and a `changes` signal when its
     /// events arrive.
+    /// Events of hidden calendars are left out.
     func events(from start: Date, to end: Date) -> [CalendarEvent] {
-        if let mock { return mock.events.filter { $0.start < end && $0.end > start } }
+        if let mock {
+            return CalendarVisibility.visible(mock.events.filter { $0.start < end && $0.end > start }, hidden: hidden)
+        }
         guard access == .granted, start < end else { return [] }
         let base = plan.baseWindow(now: now())
         if base != baseRange { refreshBase() }
-        if let hit = cache.events(from: start, to: end) { return hit }
+        if let hit = cache.events(from: start, to: end) { return CalendarVisibility.visible(hit, hidden: hidden) }
         if !base.contains(start, end) { read(plan.aligned(start, end), isBase: false) }
         return []
     }
@@ -323,6 +354,7 @@ final class CalendarService {
         let gen = generation
         let store = store
         let after = range.end
+        let hidden = hidden
         queue.async { [weak self] in
             let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
             let events = store.events(matching: predicate).compactMap(Self.meeting)
@@ -330,8 +362,10 @@ final class CalendarService {
             var later: CalendarEvent?
             if isBase {
                 meta = Self.readMetadata(store)
-                if !events.contains(where: { !$0.isAllDay && $0.end > Date() }) {
-                    later = Self.firstMeeting(store, after: after)
+                // The next meeting of a shown calendar after the window, when
+                // the window has none.
+                if !CalendarVisibility.visible(events, hidden: hidden).contains(where: { !$0.isAllDay && $0.end > Date() }) {
+                    later = Self.firstMeeting(store, after: after, hidden: hidden)
                 }
             }
             DispatchQueue.main.async {
@@ -348,12 +382,12 @@ final class CalendarService {
 
     /// The first timed meeting within a year after `start`, read in 60-day
     /// steps (background queue).
-    private static func firstMeeting(_ store: EKEventStore, after start: Date) -> CalendarEvent? {
+    private static func firstMeeting(_ store: EKEventStore, after start: Date, hidden: Set<String>) -> CalendarEvent? {
         var s = start
         for _ in 0..<6 {
             let e = s.addingTimeInterval(60 * 86400)
-            let found = store.events(matching: store.predicateForEvents(withStart: s, end: e, calendars: nil))
-                .compactMap(meeting).filter { !$0.isAllDay && $0.start >= start }
+            let all = store.events(matching: store.predicateForEvents(withStart: s, end: e, calendars: nil)).compactMap(meeting)
+            let found = CalendarVisibility.visible(all, hidden: hidden).filter { !$0.isAllDay && $0.start >= start }
                 .sorted(by: CalendarSelection.order)
             if let first = found.first { return first }
             s = e
@@ -385,7 +419,15 @@ final class CalendarService {
     /// The titles of the event calendars (birthday calendars left out). The
     /// legend lists the calendars named in the configuration or the colors
     /// file that are found here, even in a week without their events.
+    /// Hidden calendars are left out.
     func knownCalendarTitles() -> Set<String> {
+        allCalendarTitles().subtracting(hidden)
+    }
+
+    /// Every event calendar title macOS reports (the mock calendars with
+    /// mock data), the hidden ones included: the list in Settings › Widgets
+    /// › Calendar, where hidden calendars are shown again.
+    func allCalendarTitles() -> Set<String> {
         if let mock { return Set(mock.ownColors.keys) }
         return access == .granted ? metadata.titles : []
     }

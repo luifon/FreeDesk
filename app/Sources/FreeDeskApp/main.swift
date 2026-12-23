@@ -245,6 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             widgetLibrary.configure(widgets: appConfig.active.widgets.custom, actions: appConfig.active.actions)
         }
         let mock = RunMode.usesSyntheticData
+        let calendarMock = mock && RunMode.usesSyntheticData(widget: BuiltInWidget.calendar.rawValue)
+        CalendarService.shared.configure(appConfig.active.widgets.calendar, mock: calendarMock)
         widgetHost.configureBuiltIns(appConfig.active, mock: mock)
         widgetHost.attachToDock()
         appConfig.$config
@@ -252,7 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] config in
-                MainActor.assumeIsolated { self?.widgetHost.configureBuiltIns(config, mock: mock) }
+                MainActor.assumeIsolated {
+                    CalendarService.shared.configure(config.widgets.calendar, mock: calendarMock)
+                    self?.widgetHost.configureBuiltIns(config, mock: mock)
+                }
             }
             .store(in: &widgetConfigSubscriptions)
         widgetSubscription = widgetLibrary.changes

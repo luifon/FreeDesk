@@ -65,12 +65,9 @@ final class CalendarWidget: BuiltInWidgetProvider, TileClickAware {
     }
 
     func configure(_ config: FreeDeskConfig, mock: Bool) {
-        if mock {
-            service.useMockFromEnvironment()
-        } else {
-            service.setColorsFile(config.widgets.calendar.colorsFile)
-            service.overrides = config.widgets.calendar.calendars
-        }
+        // The app delegate applies `widgets.calendar` to the service
+        // (`CalendarService.configure`), also without a calendar tile.
+        if mock { service.useMockFromEnvironment() }
         recompute()
     }
 

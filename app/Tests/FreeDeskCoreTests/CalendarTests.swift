@@ -186,6 +186,47 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(again == c)
     }
 
+    @Test func hiddenReadsWritesAndRoundTrips() throws {
+        var (value, _) = try JSONParser.parse(try exampleText())
+        value["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject([
+            ("Side project", .object(JSONObject([("hidden", .bool(true))]))),
+            ("team@example.com", .object(JSONObject([("name", .string("Team")), ("hidden", .bool(true))]))),
+            ("Work", .object(JSONObject([("color", .string("#78aaff")), ("hidden", .bool(false))]))),
+        ])))]))
+        let result = load(JSONPrinter.print(value))
+        let c = try #require(result.document, "issues: \(result.issues)")
+        #expect(result.issues.isEmpty)
+        #expect(c.widgets.calendar.calendars == [
+            CalendarOverride(title: "Side project", hidden: true),
+            CalendarOverride(title: "team@example.com", name: "Team", hidden: true),
+            CalendarOverride(title: "Work", color: "#78aaff"),
+        ])
+        #expect(c.widgets.calendar.hiddenTitles == ["Side project", "team@example.com"])
+        let text = c.fileText()
+        #expect(text.contains("\"hidden\": true"))
+        #expect(!text.contains("\"hidden\": false"))   // the default is not written
+        let again = try #require(load(text).document)
+        #expect(again == c)
+    }
+
+    @Test func hiddenOfTheWrongTypeIsAProblemWithItsLine() throws {
+        let found = try issues { v in
+            v["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject([
+                ("Side project", .object(JSONObject([("hidden", .string("yes"))]))),
+            ])))]))
+        }
+        let issue = try #require(found.first { $0.path == JSONPath("widgets.calendar.calendars").appending("Side project").appending("hidden") })
+        #expect(issue.message.contains("true or false"))
+        #expect(issue.line != nil)
+        // `"hidden": false` alone changes nothing: the entry is reported.
+        let empty = try issues { v in
+            v["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject([
+                ("Side project", .object(JSONObject([("hidden", .bool(false))]))),
+            ])))]))
+        }
+        #expect(empty.map(\.message).contains("set \"name\", \"color\" or \"hidden\": true"))
+    }
+
     @Test func badCalendarSettingsAreReported() throws {
         let found = try issues { v in
             v["widgets"]?["calendar"] = .object(JSONObject([("calendars", .object(JSONObject([
@@ -198,7 +239,7 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         let text = found.map(\.description).joined(separator: "\n")
         #expect(text.contains("longer than 20"))
         #expect(text.contains("is not a color"))
-        #expect(text.contains("set \"name\", \"color\" or both"))
+        #expect(text.contains("set \"name\", \"color\" or \"hidden\": true"))
         // A misspelled key is kept as a warning, not a problem.
         #expect(!text.contains("nmae"))
         var value = FreeDeskConfig.defaults.json()
@@ -504,5 +545,63 @@ private func ev(_ id: String, _ start: Date, minutes: Int, cal c: String = "Work
         #expect(lines == [[0], [1, 2, 3], [4]])
         #expect(lines.flatMap { $0 } == [0, 1, 2, 3, 4])
         #expect(FlowLayout.lines(widths: [], available: 600, gap: 8).isEmpty)
+    }
+}
+
+@Suite("Hidden calendars")
+struct HiddenCalendarTests {
+    @Test("The filter removes the events of hidden calendars and keeps the others")
+    func filter() {
+        let events = [ev("w", at(4, 10), minutes: 30, cal: "Work"), ev("s", at(4, 11), minutes: 30, cal: "Side project"),
+                      ev("h", at(4, 0), minutes: 1440, cal: "Holidays", allDay: true)]
+        #expect(CalendarVisibility.visible(events, hidden: []) == events)
+        #expect(CalendarVisibility.visible(events, hidden: ["Side project", "Holidays"]).map(\.id) == ["w"])
+    }
+
+    @Test("A hidden meeting is never the next meeting and never sets the urgency")
+    func nextMeetingAndUrgency() {
+        let now = at(4, 9, 50)
+        // Side project starts in 3 minutes (red); Work in 2 hours (calm).
+        let events = [ev("s", at(4, 9, 53), minutes: 30, cal: "Side project"), ev("w", at(4, 11, 50), minutes: 30, cal: "Work")]
+        let all = CalendarTileModel.make(events: events, now: now, days: days)
+        #expect(all.event?.id == "s" && all.urgency == .now)
+        let shown = CalendarVisibility.visible(events, hidden: ["Side project"])
+        let tile = CalendarTileModel.make(events: shown, now: now, days: days)
+        #expect(tile.event?.id == "w")
+        #expect(tile.urgency == nil)
+        let cards = NotchMeetings.cards(events: shown, now: now, days: days, appearance: CalendarAppearance())
+        #expect(cards.map(\.id) == ["w"])
+        #expect(cards.allSatisfy { $0.urgency == .calm })
+        #expect(!MeetingAcknowledgements().anyFlashes(shown, now: now))
+    }
+
+    @Test("Show off writes hidden: true; Show on removes it, and the entry when nothing else is left")
+    func settingsWriteAndRemove() {
+        var s = CalendarSettings(calendars: [CalendarOverride(title: "team@example.com", name: "Team")])
+        s.setHidden("Side project", true)
+        s.setHidden("team@example.com", true)
+        #expect(s.calendars == [CalendarOverride(title: "team@example.com", name: "Team", hidden: true),
+                                CalendarOverride(title: "Side project", hidden: true)])
+        #expect(s.isHidden("Side project") && s.isHidden("team@example.com") && !s.isHidden("Work"))
+        s.setHidden("Side project", false)
+        s.setHidden("team@example.com", false)
+        #expect(s.calendars == [CalendarOverride(title: "team@example.com", name: "Team")])
+        #expect(s.hiddenTitles.isEmpty)
+        // Hiding twice keeps one entry.
+        s.setHidden("Side project", true)
+        s.setHidden("Side project", true)
+        #expect(s.calendars.filter { $0.title == "Side project" }.count == 1)
+    }
+
+    @Test("The Settings list has every reported calendar and every hidden one, hidden rows marked")
+    func settingsRows() {
+        var s = CalendarSettings(calendars: [CalendarOverride(title: "team@example.com", name: "Team")])
+        s.setHidden("Side project", true)
+        s.setHidden("Old calendar", true)
+        let rows = s.visibilityRows(reported: ["Work", "team@example.com", "Side project"])
+        #expect(rows.map(\.title) == ["Old calendar", "Side project", "team@example.com", "Work"])
+        #expect(rows.map(\.hidden) == [true, true, false, false])
+        #expect(rows.map(\.reported) == [false, true, true, true])
+        #expect(rows[2].name == "Team" && rows[3].name == nil)
     }
 }

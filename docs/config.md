@@ -172,7 +172,7 @@ canonical order `cmd`, `ctrl`, `opt`, `shift`.
 | `system.storageFreeGB` | `[amber, red]` free GB, amber higher than red. |
 | `clocks` | `{ "city", "short" (up to 4 characters), "timeZone" (IANA id) }`. |
 | `calendar.colorsFile` | Optional path to a JSON object: calendar title → `#rrggbb`. |
-| `calendar.calendars` | Optional object: calendar title → `{ "name", "color" }`. `name` (up to 20 characters) replaces the title in the tile, the legend and the list; calendars with the same name share one legend entry. `color` (`#rrggbb`) wins over the colors file. |
+| `calendar.calendars` | Optional object: calendar title → `{ "name", "color", "hidden" }`. `name` (up to 20 characters) replaces the title in the tile, the legend and the list; calendars with the same name share one legend entry. `color` (`#rrggbb`) wins over the colors file. `hidden` (`true` or `false`, default `false`): `true` leaves every calendar with that title out of the Dock tile, the calendar panel, the notch and the meeting urgency; Settings › Widgets › Calendar lists every calendar with a Show switch that writes and removes it (`docs/calendar.md`). An entry needs at least one of `name`, `color` or `"hidden": true`. |
 | `screenshots` | `folder` (absolute or `~/…`; made when missing), `copyToClipboard`, `keep` (1–100), `changeMacOSSettings` (macOS saves screenshots to `folder` with no floating preview; see `docs/screenshots.md`). |
 | `quickNote.enabled` | Show the quick-note widget; `false` removes its tile from every Dock. The queue files are in `docs/quick-note.md`. |
 | `focus` | `focus`, `short`, `long` minutes (1–240), `longEvery` (1–20). |

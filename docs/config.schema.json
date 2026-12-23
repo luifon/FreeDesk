@@ -242,15 +242,21 @@
             "colorsFile": { "type": ["string", "null"], "description": "JSON object: calendar title → #rrggbb." },
             "calendars": {
               "type": "object",
-              "description": "Per calendar title: a short name shown in place of the title, and a color that wins over the colors file.",
+              "description": "Per calendar title: a short name shown in place of the title, a color that wins over the colors file, and whether the calendar is hidden everywhere in FreeDesk.",
               "additionalProperties": {
                 "type": "object",
                 "additionalProperties": false,
                 "minProperties": 1,
                 "properties": {
                   "name": { "type": "string", "minLength": 1, "maxLength": 20 },
-                  "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" }
-                }
+                  "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" },
+                  "hidden": { "type": "boolean", "default": false, "description": "true: the calendar's events are not shown in the Dock tile, the calendar panel or the notch, and never set the meeting urgency. Settings › Widgets › Calendar shows it again." }
+                },
+                "anyOf": [
+                  { "required": ["name"] },
+                  { "required": ["color"] },
+                  { "required": ["hidden"], "properties": { "hidden": { "const": true } } }
+                ]
               }
             }
           }

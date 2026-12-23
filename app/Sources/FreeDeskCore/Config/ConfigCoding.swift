@@ -315,7 +315,8 @@ extension WidgetSettings {
                     w.calendar.calendars = o.members.compactMap { title, value in
                         guard let e = ObjectReader.make(value, path: p.appending(title), sink: r.sink) else { return nil }
                         defer { e.finish() }
-                        return CalendarOverride(title: title, name: e.optionalString("name"), color: e.optionalString("color"))
+                        return CalendarOverride(title: title, name: e.optionalString("name"), color: e.optionalString("color"),
+                                                hidden: e.bool("hidden", default: false))
                     }
                 } else {
                     r.sink.add(p, "expected an object of calendar title to settings, found \(list.typeName)")
@@ -394,6 +395,7 @@ extension WidgetSettings {
                 var o = JSONObject()
                 if let n = c.name { o["name"] = .string(n) }
                 if let k = c.color { o["color"] = .string(k) }
+                if c.hidden { o["hidden"] = .bool(true) }
                 return (c.title, .object(o))
             }))
         }
