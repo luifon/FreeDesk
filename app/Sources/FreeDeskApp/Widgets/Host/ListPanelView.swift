@@ -35,7 +35,7 @@ final class ListPanelView: NSView, WidgetPanelContent {
 
     var style: ListPanel.Style { document.panel.style }
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let document = ListDocumentView()
     private let filterBar = TagFilterBar()
 
@@ -86,7 +86,10 @@ final class ListPanelView: NSView, WidgetPanelContent {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
         nc.addObserver(self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        nc.addObserver(self, selector: #selector(foldingChanged), name: GroupFoldingStore.changed, object: nil)
     }
+
+    @objc private func foldingChanged(_ note: Notification) { document.reloadFolding(note.object as? String) }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
@@ -146,9 +149,6 @@ final class ListPanelView: NSView, WidgetPanelContent {
     }
 
     private func layoutDocument() {
-        // macOS sets its own scroller style again when a mouse is connected;
-        // that scroller would cover the right edge of the cards.
-        if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
         let barH = filterBar.height(width: bounds.width)
         // Not flipped: the bar is at the top of the view.
         filterBar.frame = NSRect(x: 0, y: bounds.height - barH, width: bounds.width, height: barH)
@@ -160,6 +160,16 @@ final class ListPanelView: NSView, WidgetPanelContent {
         document.frame = NSRect(x: 0, y: 0, width: w, height: h)
         document.placeEditor()
         document.needsDisplay = true
+    }
+}
+
+/// Always the overlay scroller. macOS sets the other style on every scroll
+/// view when a mouse is connected, also after the panel was laid out; that
+/// scroller takes width and cuts the right edge of the cards.
+private final class OverlayScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style {
+        get { .overlay }
+        set { super.scrollerStyle = .overlay }
     }
 }
 
@@ -223,8 +233,14 @@ private final class ListDocumentView: NSView {
 
     private func changeFolding(_ change: (inout GroupFolding) -> Void) {
         guard let foldingId else { return }
-        change(&folding)
-        GroupFoldingStore.save(folding, foldingId)
+        // `reloadFolding` follows from the store's notification.
+        GroupFoldingStore.update(foldingId, change)
+    }
+
+    /// The stored state of widget `id` changed, here or on the other surface.
+    func reloadFolding(_ id: String?) {
+        guard let foldingId, id == foldingId else { return }
+        folding = GroupFoldingStore.load(foldingId)
         hoverHeader = nil
         hoverShowAll = false
         hoverRow = nil
@@ -398,9 +414,9 @@ private final class ListDocumentView: NSView {
         return w
     }
 
-    private func layoutRows(width: CGFloat) -> [(title: String?, rows: [Row])] {
+    private func layoutRows(width: CGFloat) -> [(title: String?, detail: String?, rows: [Row])] {
         panel.groups.map { g in
-            (g.title, g.items.map { item in
+            (g.title, g.detail, g.items.map { item in
                 let right = rightWidth(item)
                 let titleW = max(80, width - right - 8 - textX)
                 let lines = PanelDrawing.wrapped(item.title, width: titleW, font: Self.titleFont, maxLines: 2)
@@ -446,6 +462,10 @@ private final class ListDocumentView: NSView {
         for g in groups where !g.rows.isEmpty {
             if let title = g.title {
                 PanelDrawing.text(title.uppercased(), NSPoint(x: 0, y: y + 8), Theme.mono(10), Theme.faint, kern: 0.8)
+                if let detail = g.detail {
+                    let x = ceil(PanelDrawing.width(title.uppercased(), Theme.mono(10), kern: 0.8)) + 10
+                    PanelDrawing.text(detail, NSPoint(x: x, y: y + 8), Theme.mono(10), Theme.faint)
+                }
                 y += Self.groupH
             }
             for (i, row) in g.rows.enumerated() {

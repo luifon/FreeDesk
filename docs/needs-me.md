@@ -29,12 +29,15 @@ urgent task stays in its date group while it waits or is deferred. Done
 tasks of the built-in list, then items without a `schedule`, follow after
 these groups. A group without a task is not shown. The heading shows the
 count and, for a range, its dates ("NEXT 14 DAYS · 6  1–7 Jan"). The groups
-follow the clock: a task changes group at local midnight.
+follow the clock: a task changes group at local midnight, and within a minute
+after its deferral ends. The badge, the line below the title and the counts
+of a producer's file change when the producer writes the file again.
 
 **Ranges.** Settings edits only the end of each range, in days or calendar
 months. A range starts on the day after the group before it, so no day is in
-two groups or in none. The ends must rise; an end that does not is shown in
-red and not saved.
+two groups or in none. The ends must rise on every day of the year (a month
+has 28 to 31 days, so "1 month" cannot follow "30 days"); an end that does
+not is shown in red and not saved.
 
 **Turning a group off** never hides a task:
 
@@ -42,8 +45,9 @@ red and not saved.
   group is on, the last one takes them and its title ends in "and later";
 - Overdue: its tasks go to the first group with days ("with overdue"); No
   date: to the last one ("with no date");
-- Waiting, Deferred: their tasks go to their date group; the card still says
-  "waiting" or "deferred until".
+- Waiting, Deferred: their tasks go to their date group (a deferred task that
+  also waits goes to Waiting while that is on); the card still says "waiting"
+  or "deferred until".
 
 One group with days always stays on. The header counts and the tile do not
 depend on these settings.
@@ -52,7 +56,7 @@ depend on these settings.
 stays. "Start folded" in Settings sets the state a group has before a click.
 FreeDesk remembers the clicks on this Mac (in its preferences) across panel
 openings and restarts, until "Start folded" of that group changes to the same
-state. While a group is folded, a line above the list says how many tasks are
+state. Only a list in the `cards` style can be folded. While a group is folded, a line above the list says how many tasks are
 folded, and "Show all" opens them.
 
 A change applies at once, also to an open panel. **Reset to the default
@@ -99,7 +103,10 @@ in place; changing it back shows that list again.
 - The date groups above, then Done. A deferred task whose day came is in its
   date group again.
 - Inside a group: the earliest day first, then the oldest task. Deferred:
-  the earliest end of the deferral first. Done: the latest first.
+  the earliest end of the deferral first. Done: the latest first. When a
+  group is turned off, its tasks come after the tasks of the same day that
+  were in the other group already, or before them when their group is the
+  earlier one in the table.
 - The line below the title: `do 5 Dec · due 9 Dec`, then `overdue N d`,
   `waiting`, `deferred until <day>` or `done <day>`. An overdue card has the
   red "overdue" badge.

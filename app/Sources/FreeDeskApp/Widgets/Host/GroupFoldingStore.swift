@@ -15,15 +15,24 @@ enum GroupFoldingStore {
         return GroupFolding(foldedTitles: defaults.stringArray(forKey: prefix(widgetId) + ".collapsedGroups") ?? [])
     }
 
-    static func save(_ folding: GroupFolding, _ widgetId: String) {
+    /// Posted after a change, with the widget id as the object: the Dock
+    /// panel and the notch page show the same folded groups.
+    static let changed = Notification.Name("FreeDeskGroupFoldingChanged")
+
+    /// Applies `change` to the stored state, never to a view's older copy.
+    static func update(_ widgetId: String, _ change: (inout GroupFolding) -> Void) {
+        let old = load(widgetId)
+        var folding = old
+        change(&folding)
+        guard folding != old else { return }
         UserDefaults.standard.set(folding.clicked, forKey: key(widgetId))
+        NotificationCenter.default.post(name: changed, object: widgetId)
     }
 
-    /// The default state of the groups changed in Settings.
-    static func defaultsChanged(_ widgetId: String, to settings: DateGroupSettings) {
-        var folding = load(widgetId)
-        folding.defaultsChanged(to: settings.collapsedKeys)
-        save(folding, widgetId)
+    /// Applies the default state of the groups, at the start and after a
+    /// change in Settings.
+    static func applyDefaults(_ widgetId: String, _ settings: DateGroupSettings) {
+        update(widgetId) { $0.defaultsChanged(to: settings.collapsedKeys) }
     }
 }
 

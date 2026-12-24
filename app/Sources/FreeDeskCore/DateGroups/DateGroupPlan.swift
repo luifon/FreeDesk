@@ -89,11 +89,13 @@ public struct DateGroupPlan: Sendable {
     /// The visible day groups; never empty.
     private let days: [Section]
 
+    /// Only the time zone of `calendar` is used: the days of a file are
+    /// Gregorian days, whatever calendar the Mac shows.
     public init(_ settings: DateGroupSettings = .init(), now: Date, calendar: Calendar = .current) {
         self.settings = settings
         self.now = now
-        self.calendar = calendar
-        days = Self.daySections(settings, now: now, calendar: calendar)
+        self.calendar = CivilDay.gregorian(in: calendar.timeZone)
+        days = Self.daySections(settings, today: CivilDay.of(now, in: calendar.timeZone))
         var all = days
         if !settings.hidden.contains(.overdue) { all.insert(Section(group: .overdue, title: "Overdue"), at: 0) }
         for (g, title) in [(Group.noDate, "No date"), (.waiting, "Waiting"), (.deferred, "Deferred")] where !settings.hidden.contains(g) {
@@ -104,15 +106,14 @@ public struct DateGroupPlan: Sendable {
 
     // MARK: Day groups
 
-    private static func daySections(_ s: DateGroupSettings, now: Date, calendar: Calendar) -> [Section] {
+    private static func daySections(_ s: DateGroupSettings, today: CivilDay) -> [Section] {
         // The last day of each group with every group visible.
         var ends: [Group: Int] = [.today: 0, .tomorrow: 1]
         var end = 1
         for (i, g) in Group.ranges.enumerated() {
-            // Never before the end of the group before it (1 month can be
-            // longer than 31 days in the settings order); such a range holds
-            // no day.
-            end = max(end, s.span(i).lastOffset(from: now, calendar: calendar))
+            // Never before the end of the group before it: Settings shows
+            // the plan also while the ranges are not in order.
+            end = max(end, s.span(i).lastOffset(from: today))
             ends[g] = end
         }
         // A file with every day group turned off is not valid; the tasks
@@ -124,7 +125,7 @@ public struct DateGroupPlan: Sendable {
             let isLast = n == visible.count - 1
             let last = isLast ? Int.max : ends[g] ?? Int.max
             var parts: [String] = []
-            if let text = dates(first: first, last: last, group: g, now: now, calendar: calendar) { parts.append(text) }
+            if let text = dates(first: first, last: last, group: g, today: today) { parts.append(text) }
             var extra: [String] = []
             if n == 0, s.hidden.contains(.overdue) { extra.append("overdue") }
             if isLast, s.hidden.contains(.noDate) { extra.append("no date") }
@@ -158,14 +159,13 @@ public struct DateGroupPlan: Sendable {
     /// "26–31 Dec", "31 Dec – 2 Jan", "from 25 Mar". `nil` for Today and
     /// Tomorrow (their title says it), for every date, and for a range that
     /// holds no day. A date a year or more ahead has its year.
-    private static func dates(first: Int, last: Int, group: Group, now: Date, calendar: Calendar) -> String? {
+    private static func dates(first: Int, last: Int, group: Group, today: CivilDay) -> String? {
         if last != Int.max, group == .today || group == .tomorrow { return nil }
         let start = max(0, first)
         guard start <= last else { return nil }
         func text(_ offset: Int) -> (day: Int, month: String) {
-            let date = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) ?? now
-            let c = calendar.dateComponents([.year, .month, .day], from: date)
-            return (c.day ?? 1, months[(c.month ?? 1) - 1] + (offset >= 365 ? " \(c.year ?? 0)" : ""))
+            let c = today.adding(days: offset).components
+            return (c.day, months[c.month - 1] + (offset >= 365 ? " \(c.year)" : ""))
         }
         let from = text(start)
         if last == Int.max { return start == 0 ? nil : "from \(from.day) \(from.month)" }
@@ -180,8 +180,8 @@ public struct DateGroupPlan: Sendable {
 
     /// Days from today to `day`; `nil` without a readable day.
     public func offset(_ day: String?) -> Int? {
-        guard let day, let d = ItemEditDay.date(day, calendar: calendar) else { return nil }
-        return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: d)).day
+        guard let day, let d = CivilDay(day) else { return nil }
+        return CivilDay.of(now, in: calendar.timeZone).days(to: d)
     }
 
     public func isOverdue(_ s: ItemSchedule) -> Bool { s.overdue || (offset(s.due) ?? 0) < 0 }
@@ -213,6 +213,8 @@ public struct DateGroupPlan: Sendable {
     public func destination(of group: Group) -> String? {
         guard !sections.contains(where: { $0.group == group }) else { return nil }
         switch group {
+        // A deferred task can also wait.
+        case .deferred where !isHidden(.waiting): return "their date group, or Waiting"
         case .waiting, .deferred: return "their date group"
         case .overdue: return days[0].title
         case .noDate: return days[days.count - 1].title

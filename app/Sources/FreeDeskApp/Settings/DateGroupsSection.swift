@@ -19,8 +19,9 @@ struct DateGroupsSection: View {
 private struct DateGroupsEditor: View {
     @ObservedObject var model: SettingsModel
     let index: Int
-    /// The title of the widget file when FreeDesk groups its list.
-    @State private var fileTitle: String?
+    /// What the widget file says; `nil` without a readable list.
+    private struct ListFile { var title: String; var grouped: Bool; var cards: Bool }
+    @State private var file: ListFile?
     /// The day for which the dates are shown.
     @State private var now = Date()
 
@@ -34,7 +35,9 @@ private struct DateGroupsEditor: View {
 
     /// The list FreeDesk keeps itself, a file that asks for date groups, and
     /// Needs me also before its file exists.
-    private var applies: Bool { fileTitle != nil || widget.source == .localList || widget.id == "needs-me" }
+    private var applies: Bool { file?.grouped == true || widget.source == .localList || widget.id == "needs-me" }
+    /// Only cards can be folded.
+    private var canFold: Bool { file?.cards != false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -47,7 +50,13 @@ private struct DateGroupsEditor: View {
 
     @ViewBuilder private var content: some View {
         let plan = DateGroupPlan(groups.wrappedValue, now: now)
-        SectionTitle(text: "Date groups · \(fileTitle ?? "Needs me")")
+        SectionTitle(text: "Date groups · \(file?.title ?? "Needs me")")
+        if file?.grouped == false, widget.source == .file {
+            Text("These settings have no effect yet: the program that writes \(widget.file) does not give the dates of the tasks (groupBy and schedule in docs/widgets.md). The panel shows the groups of the file.")
+                .font(SettingsStyle.mono(10.5))
+                .foregroundStyle(SettingsStyle.warn)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         Note(text: "The groups of the panel, in order. Each range starts on the day after the group above it, so every day is in one group. A group that is off gives its tasks to another group; no task is hidden. An urgent or overdue task that waits or is deferred stays in its date group.")
         VStack(alignment: .leading, spacing: 5) {
             ForEach(DateGroupSettings.Group.allCases, id: \.self) { g in row(g, plan) }
@@ -60,7 +69,7 @@ private struct DateGroupsEditor: View {
             .buttonStyle(FDButtonStyle())
             .disabled(groups.wrappedValue == DateGroupSettings())
             .padding(.top, 4)
-        Note(text: "\"Start folded\" shows only the heading and the count until you click the heading. FreeDesk remembers the groups you fold or open in the panel. While a group is folded, the panel says how many tasks are folded and has a Show all button.")
+        if canFold { Note(text: "\"Start folded\" shows only the heading and the count until you click the heading. FreeDesk remembers the groups you fold or open in the panel. While a group is folded, the panel says how many tasks are folded and has a Show all button.") }
     }
 
     private func row(_ g: DateGroupSettings.Group, _ plan: DateGroupPlan) -> some View {
@@ -87,7 +96,7 @@ private struct DateGroupsEditor: View {
                     .foregroundStyle(section == nil ? SettingsStyle.faint : SettingsStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if section != nil {
+                if section != nil, canFold {
                     FDCheckbox(label: "Start folded", isOn: Binding(
                         get: { s.collapsed.contains(g) },
                         set: { if $0 { groups.wrappedValue.collapsed.insert(g) } else { groups.wrappedValue.collapsed.remove(g) } }))
@@ -131,13 +140,14 @@ private struct DateGroupsEditor: View {
 
     private func loadFile() {
         let w = widget
-        guard !w.file.isEmpty else { fileTitle = nil; return }
+        guard !w.file.isEmpty else { file = nil; return }
         let url = model.app.paths.widgetFile(w.file)
         DispatchQueue.global(qos: .userInitiated).async {
-            var title: String?
-            if let d = WidgetDecoder.load(contentsOf: url, expectedId: w.id).document,
-               case .list(let p)? = d.panel, p.groupsBySchedule { title = d.title }
-            DispatchQueue.main.async { fileTitle = title }
+            var found: ListFile?
+            if let d = WidgetDecoder.load(contentsOf: url, expectedId: w.id).document, case .list(let p)? = d.panel {
+                found = ListFile(title: d.title, grouped: p.groupsBySchedule, cards: p.style == .cards)
+            }
+            DispatchQueue.main.async { file = found }
         }
     }
 }

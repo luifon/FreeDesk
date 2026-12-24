@@ -19,9 +19,8 @@ public enum LocalListWidget {
     }
 
     static func offset(_ day: String?, today: Date, calendar: Calendar) -> Int? {
-        guard let day, let d = ItemEditDay.date(day, calendar: calendar) else { return nil }
-        let start = calendar.startOfDay(for: today)
-        return calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: d)).day
+        guard let day, let d = CivilDay(day) else { return nil }
+        return CivilDay.of(today, in: calendar.timeZone).days(to: d)
     }
 
     public static func facts(_ item: LocalList.Item, now: Date, calendar: Calendar) -> Facts {

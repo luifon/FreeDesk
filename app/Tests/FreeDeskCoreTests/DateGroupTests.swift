@@ -145,6 +145,47 @@ struct DateGroupPlanTests {
             let p = plan(at: WidgetDate.parse(start)!, ny)
             #expect(dates.map { p.group(ItemSchedule(day: $0)) } == [.tomorrow, .range1, .range2])
         }
+        // São Paulo: 4 November 2018 started at 01:00.
+        let p = plan(at: WidgetDate.parse("2018-11-04T12:00:00-02:00")!, sp)
+        #expect(["2018-11-04", "2018-11-05", "2018-11-06", "2018-11-11", "2018-11-12"].map { p.group(ItemSchedule(due: $0)) }
+                == [.today, .tomorrow, .range1, .range1, .range2])
+    }
+
+    @Test("The days are Gregorian whatever calendar the Mac shows")
+    func otherCalendars() {
+        let coptic = WidgetDate.parse("2027-09-05T12:00:00Z")!   // near month 13 of the Coptic year
+        for id in [Calendar.Identifier.buddhist, .hebrew, .coptic, .japanese, .islamicUmmAlQura] {
+            var c = Calendar(identifier: id)
+            c.timeZone = utc.timeZone
+            #expect(plan(at: now, c).group(ItemSchedule(due: "2026-12-24")) == .today)
+            #expect(plan(at: now, c).sections == plan().sections)
+            #expect(plan(at: coptic, c).sections == plan(at: coptic).sections)
+            let list = LocalList(items: [LocalList.Item(id: "a", title: "a", due: "2026-12-24", createdAt: now)])
+            #expect(LocalListWidget.document(widgetId: "w", list: list, now: now, calendar: c)
+                    == LocalListWidget.document(widgetId: "w", list: list, now: now, calendar: utc))
+        }
+    }
+
+    @Test("A count outside the limits, while it is typed, does not stop the preview")
+    func typedLimits() {
+        for n in [Int.max, Int.min, 0, -1] {
+            for unit in Span.Unit.allCases {
+                for i in 0..<4 {
+                    var s = DateGroupSettings()
+                    s.ranges[i] = Span(n, unit)
+                    #expect(!s.issues().isEmpty)
+                    #expect(plan(s).sections.count == 11)
+                }
+            }
+        }
+    }
+
+    @Test("A deferral until a day ends at local midnight in the time zone of the Mac")
+    func deferralZone() {
+        let s = ItemSchedule(deferredUntil: .day("2026-12-25"))
+        let la = calendar("America/Los_Angeles")
+        #expect(plan(at: WidgetDate.parse("2026-12-24T23:59:00-08:00")!, la).group(s) == .deferred)
+        #expect(plan(at: WidgetDate.parse("2026-12-25T00:00:00-08:00")!, la).group(s) == .noDate)
     }
 }
 
@@ -283,6 +324,12 @@ struct DateGroupSettingsTests {
         #expect(keys(.init()) == [])
         #expect(keys(.init(ranges: [Span(1, .days), Span(14, .days), Span(30, .days), Span(1, .months)])) == ["ranges[0]", "ranges[3]"])
         #expect(keys(.init(ranges: [Span(0, .days), Span(14, .days), Span(30, .days), Span(121, .months)])) == ["ranges[0]", "ranges[3]"])
+        // A month has 28 to 31 days: the order must hold on every day.
+        #expect(keys(.init(ranges: [Span(7, .days), Span(14, .days), Span(28, .days), Span(1, .months)])) == ["ranges[3]"])
+        #expect(keys(.init(ranges: [Span(7, .days), Span(27, .days), Span(1, .months), Span(32, .days)])) == [])
+        #expect(keys(.init(ranges: [Span(7, .days), Span(27, .days), Span(1, .months), Span(31, .days)])) == ["ranges[3]"])
+        #expect(Span(1, .months).possibleDays == 28...31 && Span(3, .months).possibleDays == 89...92)
+        #expect(Span(12, .months).possibleDays == 365...366)
         #expect(keys(.init(ranges: [Span(7, .days)])) == ["ranges"])
         #expect(keys(.init(hidden: Set(G.days))) == ["hidden"])
     }

@@ -73,9 +73,9 @@ final class WidgetLibrary {
         }
     }
 
-    private func regroupLists() {
+    private func regroupLists(where included: (WidgetDocument) -> Bool = { _ in true }) {
         for (id, s) in states {
-            if case .list(let p)? = s.document?.panel, p.groupsBySchedule { changes.send(id) }
+            if let d = s.document, case .list(let p)? = d.panel, p.groupsBySchedule, included(d) { changes.send(id) }
         }
     }
 
@@ -87,15 +87,10 @@ final class WidgetLibrary {
         guard injected else { return }
         for i in widgets.indices {
             guard let c = configured.first(where: { $0.id == widgets[i].id }), c.dateGroups != widgets[i].dateGroups else { continue }
-            foldingDefaultsChanged(from: widgets[i], to: c)
+            GroupFoldingStore.applyDefaults(c.id, c.dateGroups)
             widgets[i].dateGroups = c.dateGroups
             changes.send(c.id)
         }
-    }
-
-    private func foldingDefaultsChanged(from old: CustomWidget, to new: CustomWidget) {
-        guard old.dateGroups.collapsed != new.dateGroups.collapsed else { return }
-        GroupFoldingStore.defaultsChanged(new.id, to: new.dateGroups)
     }
 
     /// Starts or updates the set of widgets. Watchers are kept for widgets
@@ -116,12 +111,12 @@ final class WidgetLibrary {
             records[id] = nil
         }
         for w in widgets {
+            // Also at the start: the file can have changed while FreeDesk
+            // did not run.
+            GroupFoldingStore.applyDefaults(w.id, w.dateGroups)
             if let o = old[w.id], o.file == w.file, watchers[w.id] != nil {
                 // Surfaces, the dismissal setting or the date groups changed.
-                if o != w {
-                    foldingDefaultsChanged(from: o, to: w)
-                    changes.send(w.id)
-                }
+                if o != w { changes.send(w.id) }
                 continue
             }
             watchers[w.id]?.stop()
@@ -222,6 +217,8 @@ final class WidgetLibrary {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     for (id, s) in self.states where s.document?.staleAfter != nil { self.changes.send(id) }
+                    // A deferral can end at any minute.
+                    self.regroupLists { $0.staleAfter == nil }
                 }
             }
         }

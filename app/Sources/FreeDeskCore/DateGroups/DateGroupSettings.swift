@@ -35,20 +35,27 @@ public struct DateGroupSettings: Equatable, Sendable {
         /// "7 days", "1 month".
         public var label: String { "\(count) \(count == 1 ? String(unit.rawValue.dropLast()) : unit.rawValue)" }
 
-        /// The length used to check the order of the ranges; a month counts
-        /// as 30 days.
-        var nominalDays: Int { unit == .days ? count : count * 30 }
+        public var isInLimits: Bool { (1...Self.maxCount(unit)).contains(count) }
+
+        /// The shortest and the longest the span can be, whatever day it
+        /// starts on: 1 month has 28 to 31 days. Only within the limits.
+        var possibleDays: ClosedRange<Int> {
+            guard unit == .months else { return count...count }
+            // Four years, one of them a leap year.
+            let year = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            let lengths = [31, 29] + year.dropFirst(2) + year + year + year
+            let sums = lengths.indices.map { start in
+                (0..<count).reduce(0) { $0 + lengths[(start + $1) % lengths.count] }
+            }
+            return sums.min()!...sums.max()!
+        }
 
         /// Days from `today` to the last day of the range. A month is a
-        /// calendar month: 3 months from 24 December end on 24 March.
-        func lastOffset(from today: Date, calendar: Calendar) -> Int {
-            switch unit {
-            case .days: return count
-            case .months:
-                let start = calendar.startOfDay(for: today)
-                guard let end = calendar.date(byAdding: .month, value: count, to: start) else { return count * 30 }
-                return calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: end)).day ?? count * 30
-            }
+        /// calendar month: 3 months from 24 December end on 24 March. A
+        /// count outside the limits (while it is typed) counts as the limit.
+        func lastOffset(from today: CivilDay) -> Int {
+            let n = min(max(count, 1), Self.maxCount(unit))
+            return unit == .days ? n : today.days(to: today.adding(months: n))
         }
     }
 
@@ -98,18 +105,20 @@ public struct DateGroupSettings: Equatable, Sendable {
             out.append(Issue(key: "ranges", message: "needs exactly \(Self.defaultRanges.count) ranges, found \(ranges.count)"))
         }
         // The first range starts after tomorrow.
-        var before = (days: 1, label: "tomorrow")
+        var before = (longest: 1, label: "tomorrow", unit: Span.Unit.days)
         for (i, r) in ranges.enumerated() {
-            let limit = Span.maxCount(r.unit)
-            guard (1...limit).contains(r.count) else {
-                out.append(Issue(key: "ranges", index: i, message: "must be from 1 to \(limit) \(r.unit.rawValue)"))
+            guard r.isInLimits else {
+                out.append(Issue(key: "ranges", index: i, message: "must be from 1 to \(Span.maxCount(r.unit)) \(r.unit.rawValue)"))
                 continue
             }
-            if r.nominalDays <= before.days {
+            // Later on every day of the year, so no range is ever empty.
+            let days = r.possibleDays
+            if days.lowerBound <= before.longest {
+                let months = r.unit != before.unit ? " (a month has 28 to 31 days)" : ""
                 out.append(Issue(key: "ranges", index: i,
-                                 message: "\(r.label) must be later than \(before.label), the end of the group before it"))
+                                 message: "\(r.label) must always be later than \(before.label), the end of the group before it\(months)"))
             }
-            before = (r.nominalDays, r.label)
+            before = (days.upperBound, r.label, r.unit)
         }
         if visibleDays.isEmpty {
             out.append(Issue(key: "hidden",

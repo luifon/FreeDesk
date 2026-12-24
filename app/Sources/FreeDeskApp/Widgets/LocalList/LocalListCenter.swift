@@ -27,8 +27,16 @@ final class LocalListCenter {
     private var timer: Timer?
     private var editor: LocalListEditorWindow?
 
+    private var dayObservers: [NSObjectProtocol] = []
+
     init(paths: FreeDeskPaths = .standard) {
         self.paths = paths
+        // The overdue texts and the counts change with the day.
+        dayObservers = [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.publishAll() }
+            }
+        }
     }
 
     func configure(widgets all: [CustomWidget]) {
