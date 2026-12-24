@@ -66,15 +66,19 @@ fi
 
 # D. operator-personal-skill names = ls ~/.claude/skills MINUS repo-wired
 # .claude/skills. Whole-word. A tiny allowlist covers generic/functional
-# markers that legitimately appear as constants in infra code.
-SKILL_ALLOW="test-skill"
+# markers that legitimately appear as constants in infra code, and public
+# names of this repo that a personal skill also has. One full name per line:
+# a name that is only a part of an allowed name is still blocked.
+#   needs-me: the id of the Needs me widget (docs/needs-me.md)
+SKILL_ALLOW="test-skill
+needs-me"
 if [ -d "$HOME/.claude/skills" ]; then
   repo_skills="$(git -C "$WORKSPACE_ROOT" ls-files .claude/skills 2>/dev/null | cut -d/ -f2 | sort -u)"
   for d in "$HOME"/.claude/skills/*/; do
     name="$(basename "$d")"
     case "$name" in .*) continue ;; esac
     printf '%s\n' "$repo_skills" | grep -qxF "$name" && continue   # repo-wired, fine
-    printf '%s' "$SKILL_ALLOW" | grep -qwF "$name" && continue     # generic marker
+    printf '%s\n' "$SKILL_ALLOW" | grep -qxF -- "$name" && continue   # allowed full name
     WORD+=("$name")
   done
 fi
