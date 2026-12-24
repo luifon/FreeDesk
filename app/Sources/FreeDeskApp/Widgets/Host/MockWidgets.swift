@@ -176,42 +176,52 @@ enum MockWidgets {
              ]))]
         }
         func at(_ minutesAgo: Double) -> Date { now.addingTimeInterval(-minutesAgo * 60) }
-        let items: [ListPanel.Group] = [
-            .init(title: "Overdue", items: [
-                I(id: "nm1", version: "1", changedAt: at(20), title: "Renew the example.com domain",
-                  meta: "due \(short(-2)) · overdue 2 d", badge: .init(text: "overdue", level: .bad),
-                  actions: buttons(do: nil, due: -2), tag: "Admin",
-                  body: "The registrar sends the invoice to the shared mailbox.\nPay it with the example card and keep the receipt."),
-            ]),
-            .init(title: "Today", items: [
-                I(id: "nm2", version: "1", changedAt: at(45), title: "Book the dentist appointment",
-                  meta: "due \(short(0))", badge: .init(text: "urgent", level: .warn), actions: buttons(do: nil, due: 0), tag: "Health",
-                  body: "Ask for a morning slot next week; the clinic opens at 08:00."),
-                I(id: "nm3", version: "1", changedAt: at(90), title: "Water the plants on the balcony",
-                  meta: "do \(short(0))", actions: buttons(do: 0, due: nil), tag: "Home"),
-            ]),
-            .init(title: "This week", items: [
-                I(id: "nm4", version: "1", changedAt: at(600),
-                  title: "Check in for the train to the coast and choose the seats for the return trip on Sunday evening",
-                  meta: "do \(short(2)) · due \(short(4))", actions: buttons(do: 2, due: 4), tag: "Travel",
-                  body: "The booking code is in the example travel app. Window seats if there are any."),
-                I(id: "nm5", version: "1", changedAt: at(1500), title: "Fix the dripping kitchen tap",
-                  meta: "do \(short(5))", actions: buttons(do: 5, due: nil), tag: "Home"),
-            ]),
-            .init(title: "No date", items: [
-                I(id: "nm6", version: "1", changedAt: at(3000), title: "Sort the old tax receipts",
-                  actions: buttons(do: nil, due: nil), tag: "Admin"),
-            ]),
-            .init(title: "Deferred", items: [
-                I(id: "nm7", version: "1", changedAt: at(4000), title: "Plan the summer holiday",
-                  meta: "deferred until \(short(10))", actions: buttons(do: nil, due: nil), tag: "Travel"),
-            ]),
+        func schedule(do planned: Int? = nil, due: Int? = nil, urgent: Bool = false, state: ItemSchedule.State = .open,
+                      until: Int? = nil) -> ItemSchedule {
+            ItemSchedule(day: [planned, due].compactMap { $0 }.min().map(day), due: due.map(day), urgent: urgent, state: state,
+                         deferredUntil: until.map { .day(day($0)) })
+        }
+        // In the order of the tile; the panel's groups come from Settings.
+        let items: [I] = [
+            I(id: "nm1", version: "1", changedAt: at(20), title: "Renew the example.com domain",
+              meta: "due \(short(-2)) · overdue 2 d", badge: .init(text: "overdue", level: .bad),
+              actions: buttons(do: nil, due: -2), tag: "Admin",
+              body: "The registrar sends the invoice to the shared mailbox.\nPay it with the example card and keep the receipt.",
+              schedule: schedule(due: -2)),
+            I(id: "nm2", version: "1", changedAt: at(45), title: "Book the dentist appointment",
+              meta: "due \(short(0))", badge: .init(text: "urgent", level: .warn), actions: buttons(do: nil, due: 0), tag: "Health",
+              body: "Ask for a morning slot next week; the clinic opens at 08:00.", schedule: schedule(due: 0, urgent: true)),
+            I(id: "nm3", version: "1", changedAt: at(90), title: "Water the plants on the balcony",
+              meta: "do \(short(0))", actions: buttons(do: 0, due: nil), tag: "Home", schedule: schedule(do: 0)),
+            I(id: "nm8", version: "1", changedAt: at(95), title: "Return the library books",
+              meta: "due \(short(1))", actions: buttons(do: nil, due: 1), tag: "Home", schedule: schedule(due: 1)),
+            I(id: "nm4", version: "1", changedAt: at(600),
+              title: "Check in for the train to the coast and choose the seats for the return trip on Sunday evening",
+              meta: "do \(short(2)) · due \(short(4))", actions: buttons(do: 2, due: 4), tag: "Travel",
+              body: "The booking code is in the example travel app. Window seats if there are any.", schedule: schedule(do: 2, due: 4)),
+            I(id: "nm5", version: "1", changedAt: at(1500), title: "Fix the dripping kitchen tap",
+              meta: "do \(short(5))", actions: buttons(do: 5, due: nil), tag: "Home", schedule: schedule(do: 5)),
+            I(id: "nm9", version: "1", changedAt: at(1600), title: "Buy a birthday present",
+              meta: "do \(short(10))", actions: buttons(do: 10, due: nil), tag: "Home", schedule: schedule(do: 10)),
+            I(id: "nm10", version: "1", changedAt: at(1700), title: "Compare the insurance offers",
+              meta: "due \(short(21))", actions: buttons(do: nil, due: 21), tag: "Admin", schedule: schedule(due: 21)),
+            I(id: "nm11", version: "1", changedAt: at(1800), title: "Book the yearly health check",
+              meta: "do \(short(60))", actions: buttons(do: 60, due: nil), tag: "Health", schedule: schedule(do: 60)),
+            I(id: "nm12", version: "1", changedAt: at(1900), title: "Renew the passport",
+              meta: "due \(short(150))", actions: buttons(do: nil, due: 150), tag: "Travel", schedule: schedule(due: 150)),
+            I(id: "nm6", version: "1", changedAt: at(3000), title: "Sort the old tax receipts",
+              actions: buttons(do: nil, due: nil), tag: "Admin", schedule: schedule()),
+            I(id: "nm13", version: "1", changedAt: at(3500), title: "Hang the new shelves",
+              meta: "do \(short(3)) · waiting", actions: buttons(do: 3, due: nil), tag: "Home", schedule: schedule(do: 3, state: .waiting)),
+            I(id: "nm7", version: "1", changedAt: at(4000), title: "Plan the summer holiday",
+              meta: "deferred until \(short(10))", actions: buttons(do: nil, due: nil), tag: "Travel", schedule: schedule(until: 10)),
         ]
         return WidgetDocument(id: "needs-me", title: "What Needs Me", asOf: now, staleAfter: 2 * 86400,
-                              tile: .item(label: "Needs me · 6", title: "Renew the example.com domain",
+                              tile: .item(label: "Needs me · 11", title: "Renew the example.com domain",
                                           detail: "overdue 2 d", level: .bad),
-                              panel: .list(ListPanel(header: "6 open · 1 urgent · 1 overdue · 1 deferred", empty: "Nothing open", groups: items,
-                                                     note: "Synthetic example data.", tagFilter: true, style: .cards)))
+                              panel: .list(ListPanel(header: "11 open · 1 urgent · 1 overdue · 1 waiting · 1 deferred", empty: "Nothing open",
+                                                     groups: [.init(items: items)], note: "Synthetic example data.", tagFilter: true,
+                                                     style: .cards, groupsBySchedule: true)))
     }
 
     /// "Agents": coding sessions that wait for an answer or still work.

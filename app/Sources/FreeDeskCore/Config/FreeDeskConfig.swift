@@ -559,6 +559,9 @@ public struct CustomWidget: Equatable, Sendable, Identifiable {
     public var tagColors: [TagColor]
     /// Who writes the widget file (`docs/needs-me.md`).
     public var source: Source
+    /// The date groups of a task list (`docs/needs-me.md`). Used only for a
+    /// file with `groupBy: "schedule"`.
+    public var dateGroups: DateGroupSettings
 
     public enum Source: String, CaseIterable, Sendable {
         /// A program outside FreeDesk (a producer) writes the file; FreeDesk
@@ -571,13 +574,14 @@ public struct CustomWidget: Equatable, Sendable, Identifiable {
     }
 
     public init(id: String, file: String, surfaces: [Surface] = [.dock], dismissUntilChanged: Bool = false,
-                tagColors: [TagColor] = [], source: Source = .file) {
+                tagColors: [TagColor] = [], source: Source = .file, dateGroups: DateGroupSettings = .init()) {
         self.id = id
         self.file = file
         self.surfaces = surfaces
         self.dismissUntilChanged = dismissUntilChanged
         self.tagColors = tagColors
         self.source = source
+        self.dateGroups = dateGroups
     }
 
     /// The configured color of `tag`, or `nil` when it has none or the

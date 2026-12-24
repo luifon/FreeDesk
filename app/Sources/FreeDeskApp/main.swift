@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             CalendarService.shared.useMockFromEnvironment()
             MainActor.assumeIsolated {
                 widgetLibrary.inject(MockWidgets.documents(), widgets: MockWidgets.widgets)
+                widgetLibrary.applyDateGroups(of: appConfig.active.widgets.custom)
                 NotificationCenter.default.post(name: DockWidgetSlots.tilesChanged, object: nil)
                 showWidgetStripFromEnvironment()
             }
@@ -270,7 +271,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .dropFirst()
             .sink { [weak self] custom, actions in
                 MainActor.assumeIsolated {
-                    guard let self, !self.mockMode, self.carousel != nil else { return }
+                    guard let self else { return }
+                    guard !self.mockMode, self.carousel != nil else {
+                        self.widgetLibrary.applyDateGroups(of: custom)
+                        return
+                    }
                     self.localLists.configure(widgets: custom)
                     self.widgetLibrary.configure(widgets: custom, actions: actions)
                     self.rebuildPages()

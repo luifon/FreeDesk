@@ -219,12 +219,25 @@ public struct ListPanel: Equatable, Sendable {
     }
 
     public struct Group: Equatable, Sendable {
+        /// The stable name of a group that FreeDesk made (`DateGroupPlan`);
+        /// `nil` for a group of the file.
+        public var id: String?
         public var title: String?
+        /// Shown after the title: the days the group holds.
+        public var detail: String?
         public var items: [Item]
-        public init(title: String? = nil, items: [Item]) {
+        public init(id: String? = nil, title: String? = nil, detail: String? = nil, items: [Item]) {
+            self.id = id
             self.title = title
+            self.detail = detail
             self.items = items
         }
+
+        /// The name under which a folded group is remembered; `nil` without
+        /// a heading. The title of a date group changes with its settings,
+        /// its id does not.
+        public var key: String? { id ?? title.map(Self.fileKey) }
+        static func fileKey(_ title: String) -> String { "file:\(title)" }
     }
 
     public struct Item: Equatable, Sendable, Identifiable {
@@ -250,10 +263,14 @@ public struct ListPanel: Equatable, Sendable {
         /// A longer text (version 1.2), for example a description. The cards
         /// style shows it when the card is expanded; line breaks are kept.
         public var body: String?
+        /// The task's dates and state (version 1.5), for a panel that
+        /// FreeDesk groups by date.
+        public var schedule: ItemSchedule?
 
         public init(id: String, version: String? = nil, changedAt: Date? = nil, title: String, meta: String? = nil,
                     badge: WidgetBadge? = nil, openURL: URL? = nil, openAction: String? = nil,
-                    actions: [WidgetItemAction] = [], tag: String? = nil, body: String? = nil) {
+                    actions: [WidgetItemAction] = [], tag: String? = nil, body: String? = nil,
+                    schedule: ItemSchedule? = nil) {
             self.id = id
             self.version = version
             self.changedAt = changedAt
@@ -265,6 +282,7 @@ public struct ListPanel: Equatable, Sendable {
             self.actions = actions
             self.tag = tag
             self.body = body
+            self.schedule = schedule
         }
 
         /// True when a click on the row or card opens something.
@@ -281,10 +299,14 @@ public struct ListPanel: Equatable, Sendable {
     /// example "+ Add". They run with an empty `{itemId}`.
     public var actions: [WidgetItemAction]
     public static let maxPanelActions = 3
+    /// `groupBy: "schedule"` (version 1.5): FreeDesk groups the items by
+    /// their `schedule` with the person's date groups (`grouped(by:)`), in
+    /// place of the file's groups.
+    public var groupsBySchedule: Bool
 
     public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil,
                 tagFilter: Bool = false, style: Style = .rows, bodyEmpty: String? = nil,
-                actions: [WidgetItemAction] = []) {
+                actions: [WidgetItemAction] = [], groupsBySchedule: Bool = false) {
         self.header = header
         self.empty = empty
         self.groups = groups
@@ -293,6 +315,7 @@ public struct ListPanel: Equatable, Sendable {
         self.style = style
         self.bodyEmpty = bodyEmpty
         self.actions = actions
+        self.groupsBySchedule = groupsBySchedule
     }
 
     /// The item a panel button runs for: no id, no version.
@@ -322,7 +345,7 @@ public struct ListPanel: Equatable, Sendable {
         var p = self
         p.groups = groups.compactMap { g in
             let items = g.items.filter { $0.tag == tag }
-            return items.isEmpty ? nil : Group(title: g.title, items: items)
+            return items.isEmpty ? nil : Group(id: g.id, title: g.title, detail: g.detail, items: items)
         }
         return p
     }

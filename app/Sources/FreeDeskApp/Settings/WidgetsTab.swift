@@ -25,6 +25,8 @@ struct WidgetsTab: View {
         VStack(alignment: .leading, spacing: 4) {
             TabTitle(text: "Widgets")
 
+            DateGroupsSection(model: model)
+
             SectionTitle(text: "Notch")
             FieldRow(label: "Notch bar") {
                 FDCheckbox(label: "Show the bar around the camera notch and its panel", isOn: $model.draft.notch.enabled)

@@ -96,12 +96,14 @@ final class ListPanelView: NSView, WidgetPanelContent {
     /// Sets the items (dismissed items already removed), the status of each
     /// item with a running or failed action, the color of each row tag, and
     /// the tag filter (`nil`: every item). `panel` is the whole list; the
-    /// view leaves out the items the filter does not select.
+    /// view leaves out the items the filter does not select. `foldingId`:
+    /// the widget whose folded groups are remembered (`GroupFoldingStore`);
+    /// `nil`: the groups cannot be folded. `foldedByDefault`: group keys.
     func show(_ panel: ListPanel, configured: Set<String>, dismissEnabled: Bool, status: [String: WidgetItemStatus],
-              tagColors: [String: NSColor] = [:], filter: String? = nil, collapsibleGroups: Bool = false) {
+              tagColors: [String: NSColor] = [:], filter: String? = nil, foldingId: String? = nil,
+              foldedByDefault: Set<String> = []) {
         let active = panel.activeFilter(filter)
-        document.groupPreference = collapsibleGroups && panel.style == .cards
-            ? (RunMode.usesSyntheticData ? "demo.needs-me.collapsedGroups" : "needs-me.collapsedGroups") : nil
+        document.setFolding(panel.style == .cards ? foldingId : nil, defaults: foldedByDefault)
         document.panel = panel.filtered(byTag: active)
         document.tagColumnWidth = ListDocumentView.tagColumnWidth(panel.tags)
         document.tagColors = tagColors
@@ -144,6 +146,9 @@ final class ListPanelView: NSView, WidgetPanelContent {
     }
 
     private func layoutDocument() {
+        // macOS sets its own scroller style again when a mouse is connected;
+        // that scroller would cover the right edge of the cards.
+        if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
         let barH = filterBar.height(width: bounds.width)
         // Not flipped: the bar is at the top of the view.
         filterBar.frame = NSRect(x: 0, y: bounds.height - barH, width: bounds.width, height: barH)
@@ -182,21 +187,49 @@ private final class ListDocumentView: NSView {
 
     override var isFlipped: Bool { true }
 
-    // Only Needs Me opts in. Keep the full panel for filtering, task counts
-    // and edit sessions, even when every group is collapsed.
-    var groupPreference: String? {
-        didSet {
-            collapsed = Set(groupPreference.flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
-        }
-    }
-    var onGroupToggle: (() -> Void)?
-    private var collapsed = Set<String>()
-    private var headers: [(rect: NSRect, title: String)] = []
-    private var hoverHeader: String?
+    // MARK: Folded groups
 
-    private func visibleItems(_ group: ListPanel.Group) -> [ListPanel.Item] {
-        if let title = group.title, collapsed.contains(title) { return [] }
-        return group.items
+    /// The widget whose folded groups are remembered; `nil`: no folding. The
+    /// full panel is kept for filtering, counts and edit sessions, also when
+    /// every group is folded.
+    private var foldingId: String?
+    private var foldedByDefault = Set<String>()
+    private var folding = GroupFolding()
+    var onGroupToggle: (() -> Void)?
+    private var headers: [(rect: NSRect, key: String)] = []
+    private var hoverHeader: String?
+    /// The "Show all" button of the line above the groups.
+    private var showAllRect: NSRect?
+    private var hoverShowAll = false
+
+    func setFolding(_ id: String?, defaults: Set<String>) {
+        foldingId = id
+        foldedByDefault = defaults
+        folding = id.map { GroupFoldingStore.load($0) } ?? GroupFolding()
+    }
+
+    private func isFolded(_ group: ListPanel.Group) -> Bool {
+        guard foldingId != nil, let key = group.key else { return false }
+        return folding.isFolded(key, defaults: foldedByDefault)
+    }
+
+    private func visibleItems(_ group: ListPanel.Group) -> [ListPanel.Item] { isFolded(group) ? [] : group.items }
+
+    private var foldedGroups: [ListPanel.Group] { panel.groups.filter { !$0.items.isEmpty && isFolded($0) } }
+
+    /// The height of the line that says how many items are folded; 0 when
+    /// none is.
+    private var foldedLineHeight: CGFloat { foldedGroups.isEmpty ? 0 : Self.foldedLineH }
+
+    private func changeFolding(_ change: (inout GroupFolding) -> Void) {
+        guard let foldingId else { return }
+        change(&folding)
+        GroupFoldingStore.save(folding, foldingId)
+        hoverHeader = nil
+        hoverShowAll = false
+        hoverRow = nil
+        hoverButton = nil
+        onGroupToggle?()
     }
 
     // MARK: Inline editor
@@ -275,10 +308,10 @@ private final class ListDocumentView: NSView {
         var frame: NSRect?
         if panel.style == .cards {
             if panel.allItems.isEmpty { y += 28 }
+            y += foldedLineHeight
             outer: for g in panel.groups where !g.items.isEmpty {
                 if g.title != nil { y += Self.groupH }
-                if let title = g.title, collapsed.contains(title),
-                   g.items.contains(where: { $0.id == v.session.itemId }) {
+                if isFolded(g), g.items.contains(where: { $0.id == v.session.itemId }) {
                     // Keep unsaved edits available when the section reopens.
                     v.isHidden = true
                     return
@@ -328,6 +361,7 @@ private final class ListDocumentView: NSView {
     private var textX: CGFloat { tagColumnWidth > 0 ? tagColumnWidth + Self.tagGap : 0 }
 
     static let groupH: CGFloat = 24
+    static let foldedLineH: CGFloat = 26
     static let padY: CGFloat = 6
     static let titleLine: CGFloat = 16
     static let metaH: CGFloat = 14
@@ -399,6 +433,7 @@ private final class ListDocumentView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         buttons.removeAll()
         headers.removeAll()
+        showAllRect = nil
         rows.removeAll()
         if panel.style == .cards { drawCards(); return }
         let w = bounds.width
@@ -563,7 +598,7 @@ private final class ListDocumentView: NSView {
     }
 
     private func cardsHeight(width: CGFloat) -> CGFloat {
-        var h: CGFloat = 0
+        var h: CGFloat = foldedLineHeight
         if panel.allItems.isEmpty { h += 28 }
         for g in panel.groups where !g.items.isEmpty {
             if g.title != nil { h += Self.groupH }
@@ -582,8 +617,10 @@ private final class ListDocumentView: NSView {
             PanelDrawing.text(panel.empty ?? "Nothing listed", NSPoint(x: 0, y: y + 6), Theme.mono(12), Theme.faint)
             y += 28
         }
+        let folded = foldedGroups
+        if !folded.isEmpty { drawFoldedLine(folded, y: y, width: w); y += Self.foldedLineH }
         for g in panel.groups where !g.items.isEmpty {
-            if let title = g.title { drawGroupHeader(title, count: g.items.count, y: y, width: w); y += Self.groupH }
+            if g.title != nil { drawGroupHeader(g, y: y, width: w); y += Self.groupH }
             for item in visibleItems(g) {
                 let layout = cardLayout(item, width: w)
                 drawCard(item, layout, in: NSRect(x: 0, y: y, width: w, height: layout.height))
@@ -599,15 +636,29 @@ private final class ListDocumentView: NSView {
         }
     }
 
-    /// "TODAY" and a dashed line to the right edge (the mock's section line).
-    private func drawGroupHeader(_ title: String, count: Int, y: CGFloat, width: CGFloat) {
+    /// "12 tasks in 2 folded groups" and "Show all", which opens them.
+    private func drawFoldedLine(_ folded: [ListPanel.Group], y: CGFloat, width: CGFloat) {
+        let count = folded.reduce(0) { $0 + $1.items.count }
+        let text = "\(count) task\(count == 1 ? "" : "s") in \(folded.count) folded group\(folded.count == 1 ? "" : "s")"
+        PanelDrawing.text(text, NSPoint(x: 0, y: y + 4), Self.cardMetaFont, Theme.muted)
+        let label = "Show all"
+        let w = ceil(PanelDrawing.width(label, Self.cardButtonFont)) + ListCardLayout.Metrics.buttonPadX * 2
+        let r = NSRect(x: width - w, y: y, width: w, height: ListCardLayout.Metrics.buttonH)
+        showAllRect = r
+        drawCardButton(label, in: r, enabled: true, hover: hoverShowAll)
+    }
+
+    /// "TODAY · 3", the days the group holds, and a dashed line to the right
+    /// edge (the mock's section line).
+    private func drawGroupHeader(_ group: ListPanel.Group, y: CGFloat, width: CGFloat) {
+        let title = group.title ?? ""
         let font = Theme.mono(10)
-        let interactive = groupPreference != nil
-        let ink = interactive && hoverHeader == title ? Theme.amber : (interactive ? Theme.muted : Theme.faint)
-        if interactive {
-            headers.append((NSRect(x: 0, y: y, width: width, height: Self.groupH), title))
+        let interactive = foldingId != nil
+        let ink = interactive && hoverHeader == group.key ? Theme.amber : (interactive ? Theme.muted : Theme.faint)
+        if interactive, let key = group.key {
+            headers.append((NSRect(x: 0, y: y, width: width, height: Self.groupH), key))
             let arrow = NSBezierPath()
-            let closed = collapsed.contains(title)
+            let closed = isFolded(group)
             let mid = y + 14
             arrow.move(to: NSPoint(x: closed ? 4 : 2, y: mid - (closed ? 4 : 2)))
             arrow.line(to: NSPoint(x: closed ? 8 : 6, y: mid + (closed ? 0 : 2)))
@@ -618,10 +669,14 @@ private final class ListDocumentView: NSView {
             ink.setStroke()
             arrow.stroke()
         }
-        let text = title.uppercased() + (interactive ? " · \(count)" : "")
+        let text = title.uppercased() + (interactive ? " · \(group.items.count)" : "")
         let x: CGFloat = interactive ? 17 : 0
         PanelDrawing.text(text, NSPoint(x: x, y: y + 8), font, ink, kern: 0.8)
-        let x0 = x + ceil(PanelDrawing.width(text, font, kern: 0.8)) + 8
+        var x0 = x + ceil(PanelDrawing.width(text, font, kern: 0.8)) + 8
+        if let detail = group.detail {
+            PanelDrawing.text(detail, NSPoint(x: x0 + 2, y: y + 8), font, Theme.faint)
+            x0 += ceil(PanelDrawing.width(detail, font)) + 10
+        }
         guard x0 < width else { return }
         let line = NSBezierPath()
         let ly = y + 8 + 7.5
@@ -748,14 +803,16 @@ private final class ListDocumentView: NSView {
     override func mouseMoved(with e: NSEvent) { updateHover(convert(e.locationInWindow, from: nil)) }
 
     override func mouseExited(with e: NSEvent) {
-        hoverHeader = nil; hoverButton = nil; hoverRow = nil; toolTip = nil
+        hoverHeader = nil; hoverShowAll = false; hoverButton = nil; hoverRow = nil; toolTip = nil
         NSCursor.arrow.set(); needsDisplay = true
     }
 
     private func updateHover(_ p: NSPoint) {
         // The open editor sets its own hover and cursor.
-        let header = headers.first { $0.rect.contains(p) }?.title
+        let header = headers.first { $0.rect.contains(p) }?.key
         if header != hoverHeader { hoverHeader = header; needsDisplay = true }
+        let showAll = showAllRect?.contains(p) == true
+        if showAll != hoverShowAll { hoverShowAll = showAll; needsDisplay = true }
         if let e = editorView, !e.isHidden, e.frame.contains(p) {
             if hoverButton != nil || hoverRow != nil { hoverButton = nil; hoverRow = nil; needsDisplay = true }
             toolTip = nil
@@ -771,19 +828,20 @@ private final class ListDocumentView: NSView {
             needsDisplay = true
         }
         toolTip = b.flatMap { buttons[$0].tip } ?? (b == nil ? click?.tip : nil)
-        let clickable = header != nil || (b.map { buttons[$0].enabled } ?? false) || rowId != nil
+        let clickable = header != nil || showAll || (b.map { buttons[$0].enabled } ?? false) || rowId != nil
         (clickable ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if let key = groupPreference, let hit = headers.first(where: { $0.rect.contains(p) }) {
-            collapsed = ListPanel.toggledExpansion(collapsed, clicked: hit.title)
-            UserDefaults.standard.set(collapsed.sorted(), forKey: key)
-            hoverHeader = nil
-            hoverRow = nil
-            hoverButton = nil
-            onGroupToggle?()
+        let defaults = foldedByDefault
+        if showAllRect?.contains(p) == true {
+            let keys = foldedGroups.compactMap(\.key)
+            changeFolding { $0.open(keys, defaults: defaults) }
+            return
+        }
+        if let hit = headers.first(where: { $0.rect.contains(p) }) {
+            changeFolding { $0.toggle(hit.key, defaults: defaults) }
             return
         }
         if let hit = buttons.first(where: { $0.rect.contains(p) }) {

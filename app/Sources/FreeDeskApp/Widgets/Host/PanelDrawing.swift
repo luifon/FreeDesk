@@ -134,8 +134,9 @@ enum PanelDrawing {
         let midY = top - dockHeaderHeight / 2
         tag.draw(at: NSPoint(x: bounds.minX + inset, y: midY - ts.height / 2))
         if let right, !right.isEmpty {
-            let f = Theme.mono(11)
             let avail = bounds.width - 2 * inset - 10 - ts.width
+            // A long line of counts is drawn smaller before it is cut.
+            let f = [11, 10.5, 10, 9.5, 9].lazy.map { Theme.mono($0) }.first { width(right, $0) <= avail } ?? Theme.mono(9)
             let s = NSAttributedString(string: truncate(right, avail, f), attributes: [.font: f, .foregroundColor: Theme.muted])
             let z = s.size()
             s.draw(at: NSPoint(x: bounds.maxX - inset - z.width, y: midY - z.height / 2))

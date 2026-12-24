@@ -61,11 +61,42 @@ final class WidgetLibrary {
     private var pruneTimer: Timer?
     private var staleTimer: Timer?
 
+    private var dayObservers: [NSObjectProtocol] = []
+
     init(paths: FreeDeskPaths = .standard) {
         self.paths = paths
+        // Date groups follow the clock: a new day, another time zone.
+        dayObservers = [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.regroupLists() }
+            }
+        }
+    }
+
+    private func regroupLists() {
+        for (id, s) in states {
+            if case .list(let p)? = s.document?.panel, p.groupsBySchedule { changes.send(id) }
+        }
     }
 
     // MARK: Configuration
+
+    /// Mock and demo mode: the synthetic widgets take the date groups of
+    /// `config.json`, so a change in Settings shows as in normal use.
+    func applyDateGroups(of configured: [CustomWidget]) {
+        guard injected else { return }
+        for i in widgets.indices {
+            guard let c = configured.first(where: { $0.id == widgets[i].id }), c.dateGroups != widgets[i].dateGroups else { continue }
+            foldingDefaultsChanged(from: widgets[i], to: c)
+            widgets[i].dateGroups = c.dateGroups
+            changes.send(c.id)
+        }
+    }
+
+    private func foldingDefaultsChanged(from old: CustomWidget, to new: CustomWidget) {
+        guard old.dateGroups.collapsed != new.dateGroups.collapsed else { return }
+        GroupFoldingStore.defaultsChanged(new.id, to: new.dateGroups)
+    }
 
     /// Starts or updates the set of widgets. Watchers are kept for widgets
     /// whose id and file did not change.
@@ -86,7 +117,11 @@ final class WidgetLibrary {
         }
         for w in widgets {
             if let o = old[w.id], o.file == w.file, watchers[w.id] != nil {
-                if o != w { changes.send(w.id) }   // surfaces or dismissal setting changed
+                // Surfaces, the dismissal setting or the date groups changed.
+                if o != w {
+                    foldingDefaultsChanged(from: o, to: w)
+                    changes.send(w.id)
+                }
                 continue
             }
             watchers[w.id]?.stop()

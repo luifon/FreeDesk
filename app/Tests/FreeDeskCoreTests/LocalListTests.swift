@@ -75,14 +75,21 @@ struct LocalListEditTests {
 struct LocalListWidgetTests {
     @Test("Groups follow the days, waiting and deferred; an overdue item stays in Overdue")
     func groups() {
-        func g(_ i: LocalList.Item) -> String { LocalListWidget.group(i, now: now, calendar: utc) }
+        // The group that the widget file gives the item.
+        func g(_ i: LocalList.Item) -> String? {
+            let json = LocalListWidget.document(widgetId: "needs-me", list: LocalList(items: [i]), now: now, calendar: utc)
+            guard case .list(let p)? = WidgetDecoder.decode(JSONPrinter.print(json), expectedId: "needs-me").document?.panel,
+                  p.groups.count == 1 else { return nil }
+            return p.groups[0].title
+        }
         #expect(g(item("a", "x", due: "2026-12-08")) == "Overdue")
         #expect(g(item("a", "x", due: "2026-12-08", status: .waiting)) == "Overdue")
         #expect(g(item("a", "x", planned: "2026-12-09")) == "Today")          // a passed "Do on" is today
         #expect(g(item("a", "x", planned: "2026-12-10")) == "Today")
         #expect(g(item("a", "x", due: "2026-12-11")) == "Tomorrow")
-        #expect(g(item("a", "x", due: "2026-12-17")) == "This week")
-        #expect(g(item("a", "x", due: "2026-12-18")) == "Later")
+        #expect(g(item("a", "x", due: "2026-12-17")) == "Next 7 days")
+        #expect(g(item("a", "x", due: "2026-12-18")) == "Next 14 days")
+        #expect(g(item("a", "x", due: "2027-03-11")) == "Beyond 3 months")
         #expect(g(item("a", "x")) == "No date")
         #expect(g(item("a", "x", status: .waiting)) == "Waiting")
         #expect(g(item("a", "x", status: .deferred, until: "2026-12-12")) == "Deferred")

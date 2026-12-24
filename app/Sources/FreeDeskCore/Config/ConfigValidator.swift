@@ -318,6 +318,10 @@ public enum ConfigValidator {
             } else { files[cw.file] = i }
             if cw.surfaces.isEmpty { v.add("\(p).surfaces", "needs at least one of \"dock\" and \"notch\"") }
             if Set(cw.surfaces).count != cw.surfaces.count { v.add("\(p).surfaces", "lists a surface twice") }
+            for issue in cw.dateGroups.issues() {
+                let gp = JSONPath("widgets.custom").appending(i).appending("dateGroups").appending(issue.key)
+                v.add(issue.index.map { gp.appending($0) } ?? gp, issue.message)
+            }
             var tags = Set<String>()
             for t in cw.tagColors {
                 // Tags are free text (spaces, dots), so the path is built

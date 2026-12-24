@@ -252,6 +252,10 @@ private final class WidgetReading {
         let style = listStyle(o)
         let bodyEmpty = o.string("bodyEmpty")
         let panelActions = actionList(o, limit: ListPanel.maxPanelActions)
+        let groupBy = o.string("groupBy")
+        if let groupBy, groupBy != "schedule" {
+            warn(o.path.appending("groupBy"), "unknown value \"\(groupBy)\"; expected \"schedule\"; the file's groups are used")
+        }
         var groups: [ListPanel.Group] = []
         var itemCount = 0, dropped = 0
         var seenIds = Set<String>()
@@ -282,7 +286,7 @@ private final class WidgetReading {
         }
         guard o.has("groups") else { return nil }
         return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter,
-                         style: style, bodyEmpty: bodyEmpty, actions: panelActions)
+                         style: style, bodyEmpty: bodyEmpty, actions: panelActions, groupsBySchedule: groupBy == "schedule")
     }
 
     /// A list's `style`: `rows` (the default) or `cards`. Another value is
@@ -315,13 +319,41 @@ private final class WidgetReading {
         }
         let open = i.object("open").map { listOpen($0) }
         let actions = actionList(i)
+        let schedule = i.optionalObject("schedule").map { itemSchedule($0) }
         guard let id, let title else {
             warn(p, "an item needs an id and a title; this item is left out")
             return nil
         }
         return ListPanel.Item(id: id, version: version, changedAt: changedAt, title: title, meta: meta,
                               badge: badge, openURL: open?.url, openAction: open?.action, actions: actions, tag: tag,
-                              body: body)
+                              body: body, schedule: schedule)
+    }
+
+    /// A list item's `schedule`. A value that cannot be read is left out
+    /// with a warning; the item stays in the list.
+    func itemSchedule(_ o: Obj) -> ItemSchedule {
+        defer { o.finish() }
+        func day(_ key: String) -> String? {
+            guard let s = o.string(key) else { return nil }
+            if ItemEditDay.parse(s) != nil { return s }
+            warn(o.path.appending(key), "\"\(s)\" is not a day such as 2026-12-05; ignored")
+            return nil
+        }
+        var state = ItemSchedule.State.open
+        if let s = o.string("state") {
+            if let known = ItemSchedule.State(rawValue: s) {
+                state = known
+            } else {
+                warn(o.path.appending("state"), "unknown state \"\(s)\"; expected open, waiting or done; open is used")
+            }
+        }
+        var until: ItemSchedule.Deferral?
+        if let s = o.string("deferredUntil") {
+            until = ItemSchedule.Deferral(s)
+            if until == nil { warn(o.path.appending("deferredUntil"), "\"\(s)\" is not a day or an ISO 8601 time; ignored") }
+        }
+        return ItemSchedule(day: day("day"), at: o.date("at"), due: day("due"), overdue: o.bool("overdue") ?? false,
+                            urgent: o.bool("urgent") ?? false, state: state, deferredUntil: until)
     }
 
     /// A list item's `open`: `{ "url" }` or `{ "action" }` (an action id

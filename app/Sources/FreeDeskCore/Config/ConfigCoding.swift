@@ -366,6 +366,7 @@ extension WidgetSettings {
                         r.sink.add(p.appending("source"), "unknown source \"\(name)\"; expected \"file\" or \"local-list\"")
                     }
                 }
+                if let g = c.object("dateGroups") { widget.dateGroups = DateGroupSettings.read(g) }
                 if let raw = c.raw("tagColors") {
                     let tp = p.appending("tagColors")
                     if case .object(let o) = raw {
@@ -425,6 +426,7 @@ extension WidgetSettings {
                 if !c.tagColors.isEmpty {
                     o["tagColors"] = .object(JSONObject(c.tagColors.map { ($0.tag, .string($0.color)) }))
                 }
+                if c.dateGroups != DateGroupSettings() { o["dateGroups"] = c.dateGroups.json() }
                 return .object(o)
             })),
         ]))

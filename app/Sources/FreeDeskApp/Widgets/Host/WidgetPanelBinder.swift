@@ -143,10 +143,12 @@ final class WidgetPanelBinder {
             : Set(library.actions.map(\.id))
         // A local list's own buttons are answered by FreeDesk.
         if w?.source == .localList { configured.formUnion(LocalListAction.allCases.map(\.rawValue)) }
-        v.show(library.visibleList(widgetId, p), configured: configured,
+        let groups = w?.dateGroups ?? DateGroupSettings()
+        v.show(library.visibleList(widgetId, p).grouped(by: DateGroupPlan(groups, now: Date())), configured: configured,
                dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:],
                tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId],
-               collapsibleGroups: widgetId == "needs-me")
+               foldingId: p.groupsBySchedule || widgetId == "needs-me" ? widgetId : nil,
+               foldedByDefault: p.groupsBySchedule ? groups.collapsedKeys : [])
     }
 
     private func open(_ url: URL) {

@@ -5,11 +5,67 @@ and the states open, waiting, deferred (until a day) and done. The panel
 uses the `cards` style of `docs/widgets.md`: one card per task, grouped by
 when it is due, with filter tags; a click on a card shows its description.
 
-Click a category heading to hide or show its tasks. The arrow shows whether
-the group is open, and the count includes the tasks matching the current
-filter. FreeDesk remembers closed categories by name on this Mac across
-panel openings and app restarts. Closing a category leaves the tasks and
-the Dock count unchanged.
+## Date groups
+
+FreeDesk groups the tasks itself, the same way for both sources below, by
+the settings in Settings › Widgets › Date groups. By default:
+
+| Group | Id | Holds |
+|---|---|---|
+| Overdue | `overdue` | the deadline was before today, or the producer says so |
+| Today | `today` | today, and a "Do on" day that has passed |
+| Tomorrow | `tomorrow` | tomorrow |
+| Next 7 days | `range-1` | day 2 to day 7 from today |
+| Next 14 days | `range-2` | day 8 to day 14 |
+| Next 30 days | `range-3` | day 15 to day 30 |
+| Next 3 months | `range-4` | day 31 to the same day of the month 3 months from today |
+| Beyond 3 months | `beyond` | every later day |
+| No date | `no-date` | no "Do on" day and no deadline |
+| Waiting | `waiting` | waiting or blocked |
+| Deferred | `deferred` | until the deferral ends |
+
+The task's day is the earlier of "Do on" and the deadline. An overdue or
+urgent task stays in its date group while it waits or is deferred. Done
+tasks of the built-in list, then items without a `schedule`, follow after
+these groups. A group without a task is not shown. The heading shows the
+count and, for a range, its dates ("NEXT 14 DAYS · 6  1–7 Jan"). The groups
+follow the clock: a task changes group at local midnight.
+
+**Ranges.** Settings edits only the end of each range, in days or calendar
+months. A range starts on the day after the group before it, so no day is in
+two groups or in none. The ends must rise; an end that does not is shown in
+red and not saved.
+
+**Turning a group off** never hides a task:
+
+- a group with days gives them to the next group that is on; when no later
+  group is on, the last one takes them and its title ends in "and later";
+- Overdue: its tasks go to the first group with days ("with overdue"); No
+  date: to the last one ("with no date");
+- Waiting, Deferred: their tasks go to their date group; the card still says
+  "waiting" or "deferred until".
+
+One group with days always stays on. The header counts and the tile do not
+depend on these settings.
+
+**Folded groups.** A click on a heading folds or opens the group; the count
+stays. "Start folded" in Settings sets the state a group has before a click.
+FreeDesk remembers the clicks on this Mac (in its preferences) across panel
+openings and restarts, until "Start folded" of that group changes to the same
+state. While a group is folded, a line above the list says how many tasks are
+folded, and "Show all" opens them.
+
+A change applies at once, also to an open panel. **Reset to the default
+groups** restores the table above. `config.json` holds the settings in the
+widget's `widgets.custom` entry, only when they are not the defaults:
+
+```json
+"dateGroups": {
+  "ranges": [{ "days": 7 }, { "days": 14 }, { "days": 30 }, { "months": 3 }],
+  "hidden": ["tomorrow"],
+  "collapsed": ["beyond", "deferred"]
+}
+```
 
 ## Two sources
 
@@ -40,12 +96,8 @@ in place; changing it back shows that list again.
 ### Panel
 
 - **+ Add** above the list opens the item window.
-- The groups, in this order: Overdue (the deadline was before today),
-  Today (the task's day is today or has passed), Tomorrow, This week (the 7
-  days after tomorrow), Later, No date, Waiting, Deferred (until a later
-  day), Done. The task's day is the earlier of "Do on" and the deadline. An
-  overdue task stays in Overdue also when it waits or is deferred; a
-  deferred task whose day came is in its date group again.
+- The date groups above, then Done. A deferred task whose day came is in its
+  date group again.
 - Inside a group: the earliest day first, then the oldest task. Deferred:
   the earliest end of the deferral first. Done: the latest first.
 - The line below the title: `do 5 Dec · due 9 Dec`, then `overdue N d`,
@@ -129,15 +181,20 @@ done tasks first.
 
 ### How FreeDesk writes the widget file
 
-FreeDesk writes `widgets/needs-me.widget.json` (format 1.4) at start, after
-every change, and every 5 minutes, so the date groups follow the clock; it
-writes only when the content changed. The buttons name the ids
+FreeDesk writes `widgets/needs-me.widget.json` (format 1.5) at start, after
+every change, and every 5 minutes, so the tile and the overdue texts follow
+the clock; it writes only when the content changed. The buttons name the ids
 `freedesk.list.add`, `.edit`, `.done`, `.reopen` and `.when`. FreeDesk
 answers these ids only for an entry whose `source` is `"local-list"`; in any
 other widget file they are not defined, like any id that `config.json` does
 not define.
 
 ## A producer as the source
+
+For the date groups, a producer sets `"groupBy": "schedule"` on the panel and
+gives each task a `schedule` (`docs/widgets.md`, "Schedule"). Without
+`groupBy`, FreeDesk shows the groups of the file and the date group settings
+have no effect.
 
 A producer writes the same kind of file with its own button ids, defined in
 `config.json` `actions` (`docs/widgets.md`, "Buttons and actions"). For
@@ -156,6 +213,10 @@ and "When" with an inline editor whose Save runs its own command:
 - `FreeDeskCore/LocalList/LocalList.swift`: the list, its edits and the file
   (unit tests in `LocalListTests.swift`).
 - `FreeDeskCore/LocalList/LocalListWidget.swift`: the widget document.
+- `FreeDeskCore/DateGroups/`: the settings, the groups of a day
+  (`DateGroupPlan`, the only grouping for both sources) and the folded groups
+  (unit tests in `DateGroupTests.swift`).
+- `FreeDeskApp/Settings/DateGroupsSection.swift`: the section in Settings.
 - `FreeDeskApp/Widgets/LocalList/`: the owner of the local lists and the
   item window.
 

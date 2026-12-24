@@ -6,16 +6,10 @@ import Foundation
 /// button, a "+ Add" button above the list, and a Done group from which an
 /// item can be reopened.
 ///
-/// Groups, in this order: Overdue (a deadline before today), Today (the
-/// item's day is today or has passed), Tomorrow, This week (the next 7 days
-/// after tomorrow), Later, No date, Waiting, Deferred (until a later day),
-/// Done. The item's day is the earlier of "Do on" and the deadline. An
-/// overdue item stays in Overdue also when it waits or is deferred. A
-/// deferred item whose day came is in its date group again.
+/// Each item carries its `schedule` and the panel has `groupBy: "schedule"`,
+/// so the panel shows the date groups chosen in Settings. The groups in the
+/// file are the default date groups (`DateGroupPlan`), then Done.
 public enum LocalListWidget {
-    public static let groupOrder = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date", "Waiting", "Deferred", "Done"]
-    static let dateGroups: Set<String> = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
-
     public struct Facts: Equatable {
         /// Days from today to the item's day; `nil` without a day.
         public var dayOffset: Int?
@@ -37,18 +31,21 @@ public enum LocalListWidget {
         return Facts(dayOffset: candidates.min(), daysOverdue: max(0, -(due ?? 0)))
     }
 
-    /// The group of an item.
-    public static func group(_ item: LocalList.Item, now: Date, calendar: Calendar) -> String {
-        if item.status == .done { return "Done" }
-        let f = facts(item, now: now, calendar: calendar)
-        if f.overdue { return "Overdue" }
-        if item.status == .deferred, let u = offset(item.deferredUntil, today: now, calendar: calendar), u > 0 { return "Deferred" }
-        if item.status == .waiting { return "Waiting" }
-        guard let d = f.dayOffset else { return "No date" }
-        if d <= 0 { return "Today" }
-        if d == 1 { return "Tomorrow" }
-        if d <= 7 { return "This week" }
-        return "Later"
+    /// The facts by which FreeDesk groups the item.
+    static func schedule(_ item: LocalList.Item) -> ItemSchedule {
+        // The text order of `YYYY-MM-DD` days is their date order.
+        ItemSchedule(day: [item.plannedOn, item.due].compactMap { $0 }.min(), due: item.due,
+                     state: item.status == .done ? .done : item.status == .waiting ? .waiting : .open,
+                     deferredUntil: item.status == .deferred ? item.deferredUntil.map { .day($0) } : nil)
+    }
+
+    private static func json(_ s: ItemSchedule) -> JSONValue {
+        var o = JSONObject()
+        if let d = s.day { o["day"] = .string(d) }
+        if let d = s.due { o["due"] = .string(d) }
+        if s.state != .open { o["state"] = .string(s.state.rawValue) }
+        if case .day(let d)? = s.deferredUntil { o["deferredUntil"] = .string(d) }
+        return .object(o)
     }
 
     /// "5 Dec" for a day.
@@ -73,14 +70,15 @@ public enum LocalListWidget {
         return nil
     }
 
-    static func meta(_ item: LocalList.Item, group: String, now: Date, calendar: Calendar) -> String {
+    /// `group`: `nil` for a done item.
+    static func meta(_ item: LocalList.Item, group: DateGroupSettings.Group?, now: Date, calendar: Calendar) -> String {
         var parts: [String] = []
         if let p = item.plannedOn { parts.append("do \(short(p, calendar: calendar))") }
         if let d = item.due { parts.append("due \(short(d, calendar: calendar))") }
         let f = facts(item, now: now, calendar: calendar)
         if f.overdue { parts.append("overdue \(f.daysOverdue) d") }
         if item.status == .waiting { parts.append("waiting") }
-        if item.status == .deferred, let u = item.deferredUntil, group == "Deferred" || f.overdue {
+        if item.status == .deferred, let u = item.deferredUntil, group == .deferred || f.overdue {
             parts.append("deferred until \(short(u, calendar: calendar))")
         }
         if item.status == .done, let at = item.doneAt {
@@ -89,14 +87,15 @@ public enum LocalListWidget {
         return parts.joined(separator: " · ")
     }
 
-    static func itemJSON(_ item: LocalList.Item, group: String, now: Date, calendar: Calendar) -> JSONValue {
+    static func itemJSON(_ item: LocalList.Item, group: DateGroupSettings.Group?, now: Date, calendar: Calendar) -> JSONValue {
         var o = JSONObject([("id", .string(item.id)), ("version", .string(item.version)),
                             ("changedAt", .string(LocalList.timestamp(item.updatedAt))), ("title", .string(item.title))])
         let m = meta(item, group: group, now: now, calendar: calendar)
         if !m.isEmpty { o["meta"] = .string(m) }
         if let t = item.tag { o["tag"] = .string(t) }
         if let b = item.body { o["body"] = .string(b) }
-        if group == "Overdue" { o["badge"] = .object(JSONObject([("text", .string("overdue")), ("level", .string("bad"))])) }
+        o["schedule"] = json(schedule(item))
+        if group == .overdue { o["badge"] = .object(JSONObject([("text", .string("overdue")), ("level", .string("bad"))])) }
         func button(_ a: LocalListAction, _ label: String) -> JSONValue {
             .object(JSONObject([("id", .string(a.rawValue)), ("label", .string(label))]))
         }
@@ -117,25 +116,6 @@ public enum LocalListWidget {
             ])
         }
         return .object(o)
-    }
-
-    /// The order inside a group: the earliest day first (no day last), then
-    /// the oldest item. Deferred: the earliest end first. Done: the latest
-    /// first.
-    static func sorted(_ items: [LocalList.Item], group: String, now: Date, calendar: Calendar) -> [LocalList.Item] {
-        items.sorted { a, b in
-            switch group {
-            case "Done":
-                return (a.doneAt ?? a.updatedAt) > (b.doneAt ?? b.updatedAt)
-            case "Deferred":
-                if a.deferredUntil != b.deferredUntil { return (a.deferredUntil ?? "") < (b.deferredUntil ?? "") }
-            default:
-                let da = facts(a, now: now, calendar: calendar).dayOffset ?? Int.max
-                let db = facts(b, now: now, calendar: calendar).dayOffset ?? Int.max
-                if da != db { return da < db }
-            }
-            return a.createdAt < b.createdAt
-        }
     }
 
     /// The size a written widget file may have: FreeDesk's read limit with
@@ -175,24 +155,36 @@ public enum LocalListWidget {
     public static func document(widgetId: String, title: String = "Needs me", list: LocalList, error: String? = nil,
                                 now: Date, calendar: Calendar = .current, bodies: Bool = true, doneItems: Bool = true,
                                 sizeNote: String? = nil) -> JSONValue {
-        var byGroup: [String: [LocalList.Item]] = [:]
-        for var item in list.items {
+        // The default groups, whatever Settings says: the counts and the tile
+        // do not depend on how the panel is grouped.
+        let plan = DateGroupPlan(now: now, calendar: calendar)
+        var byGroup: [DateGroupSettings.Group: [LocalList.Item]] = [:]
+        var doneList: [LocalList.Item] = []
+        // The oldest first; the order of equal tasks in every group.
+        for var item in list.items.sorted(by: { $0.createdAt < $1.createdAt }) {
             if !bodies { item.body = nil }
-            if !doneItems, item.status == .done { continue }
-            byGroup[group(item, now: now, calendar: calendar), default: []].append(item)
+            if item.status == .done {
+                if doneItems { doneList.append(item) }
+            } else {
+                byGroup[plan.group(schedule(item)), default: []].append(item)
+            }
         }
-        var groups: [JSONValue] = []
-        for g in groupOrder {
-            guard let items = byGroup[g], !items.isEmpty else { continue }
-            let ordered = sorted(items, group: g, now: now, calendar: calendar)
-            groups.append(.object(JSONObject([("title", .string(g)),
-                                              ("items", .array(ordered.map { itemJSON($0, group: g, now: now, calendar: calendar) }))])))
+        // Done: the latest first.
+        doneList.sort { ($0.doneAt ?? $0.updatedAt) > ($1.doneAt ?? $1.updatedAt) }
+        func groupJSON(_ title: String, _ items: [LocalList.Item], _ group: DateGroupSettings.Group?) -> JSONValue {
+            .object(JSONObject([("title", .string(title)),
+                                ("items", .array(items.map { itemJSON($0, group: group, now: now, calendar: calendar) }))]))
         }
-        let active = byGroup.filter { dateGroups.contains($0.key) }.flatMap(\.value)
-        let overdue = byGroup["Overdue"]?.count ?? 0
-        let waiting = byGroup["Waiting"]?.count ?? 0
-        let deferred = byGroup["Deferred"]?.count ?? 0
-        let done = byGroup["Done"]?.count ?? 0
+        var groups: [JSONValue] = plan.sections.compactMap { section in
+            guard let items = byGroup[section.group] else { return nil }
+            return groupJSON(section.title, plan.ordered(items.map { ($0, schedule($0)) }, in: section.group), section.group)
+        }
+        if !doneList.isEmpty { groups.append(groupJSON("Done", doneList, nil)) }
+        let active = byGroup.filter { $0.key != .waiting && $0.key != .deferred }.flatMap(\.value)
+        let overdue = byGroup[.overdue]?.count ?? 0
+        let waiting = byGroup[.waiting]?.count ?? 0
+        let deferred = byGroup[.deferred]?.count ?? 0
+        let done = doneList.count
         var header = "\(active.count) open · \(overdue) overdue"
         if waiting > 0 { header += " · \(waiting) waiting" }
         if deferred > 0 { header += " · \(deferred) deferred" }
@@ -213,7 +205,7 @@ public enum LocalListWidget {
         }
 
         let panel = JSONObject([
-            ("kind", .string("list")), ("style", .string("cards")), ("bodyEmpty", .string("No description")),
+            ("kind", .string("list")), ("style", .string("cards")), ("groupBy", .string("schedule")), ("bodyEmpty", .string("No description")),
             ("header", .string(error == nil ? header : "list file error")), ("tagFilter", .bool(true)),
             ("empty", .string(error ?? "Nothing on the list. Click + Add to add an item.")),
             ("actions", .array(error == nil ? [.object(JSONObject([("id", .string(LocalListAction.add.rawValue)),
@@ -225,7 +217,7 @@ public enum LocalListWidget {
                   + "FreeDesk keeps this list in \(widgetId).list.json in its support folder. Done items stay in the Done group, where Reopen puts them back; Edit › Delete removes an item."))),
         ])
         return .object(JSONObject([
-            ("format", .string("freedesk.widget/1.4")), ("id", .string(widgetId)), ("title", .string(title)),
+            ("format", .string("freedesk.widget/1.5")), ("id", .string(widgetId)), ("title", .string(title)),
             ("asOf", .string(LocalList.timestamp(now))), ("tile", .object(tile)), ("panel", .object(panel)),
         ]))
     }

@@ -52,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.4`. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.5`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -83,7 +83,13 @@ item, for example `{ "id": "freedesk.list.add", "label": "+ Add" }`. They
 are drawn in amber before the filter tags and run like an item's button,
 with an empty `{itemId}` and `{itemVersion}`. FreeDesk shows the groups and
 items in the file's order, so the producer decides the grouping and the
-order.
+order, unless the file has `groupBy`.
+
+`groupBy: "schedule"` (version 1.5): FreeDesk groups and orders the items by
+their `schedule`, with the date groups that the person chose in Settings ›
+Widgets › Date groups (`docs/needs-me.md`). The file still needs `groups`: an
+older FreeDesk shows them, and an item without a `schedule` stays in its
+group, after the date groups.
 
 `tagFilter: true` shows a row of filter tags above the list, one per
 distinct item `tag` in the order of their first item, in the tags' colors.
@@ -130,6 +136,27 @@ An item:
 | `badge` | `{ "text", "level" }` |
 | `open` | What a click on the row does. `{ "url" }`: FreeDesk opens the URL; `file:`, `javascript:` and `data:` URLs are not opened. `{ "action" }`: FreeDesk runs that action id from the `actions` section of `config.json`, the same way as a button (see "Buttons and actions"), with the label "Open"; an id that `config.json` does not define makes the row not clickable. With both keys, the URL is used. |
 | `actions` | Up to 4 buttons: `{ "id", "label", "dismiss", "edit" }`. `edit` (version 1.3) gives the button an inline editor; see "Inline editors". |
+| `schedule` | The task's dates and state (version 1.5), for a panel with `groupBy: "schedule"`; see "Schedule". |
+
+### Schedule
+
+`{ "day": "2026-12-26", "due": "2026-12-27", "urgent": true }`. Every key is
+optional; `{}` is a task without a date.
+
+| Key | Meaning |
+|---|---|
+| `day` | The task's day in local time, `YYYY-MM-DD`: the earlier of the day to do it and the deadline. Default: `due`. |
+| `at` | ISO 8601: the time on that day, for the order. Without it the task counts from the start of the day. |
+| `due` | The day of the deadline. The task is overdue from the next day. |
+| `overdue` | `true`: overdue, whatever `due` is. |
+| `urgent` | `true`: first in its group. |
+| `state` | `open` (the default), `waiting` or `done`. |
+| `deferredUntil` | A day (deferred until it starts) or an ISO 8601 time. |
+
+Inside a group: overdue tasks first, then urgent tasks, then the earliest time, then the file's
+order; in Deferred the earliest end of the deferral comes first. Done tasks
+keep the file's order. A value that cannot be read is ignored with a warning,
+and the item stays in the list.
 
 **`ranked-list`**: items in the producer's order, with up and down votes.
 `header` (default: the item count and the time of `asOf`), `brief` (a text
