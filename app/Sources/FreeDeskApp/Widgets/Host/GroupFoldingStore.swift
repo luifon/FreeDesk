@@ -20,19 +20,20 @@ enum GroupFoldingStore {
     static let changed = Notification.Name("FreeDeskGroupFoldingChanged")
 
     /// Applies `change` to the stored state, never to a view's older copy.
-    static func update(_ widgetId: String, _ change: (inout GroupFolding) -> Void) {
+    static func update(_ widgetId: String, notify: Bool = true, _ change: (inout GroupFolding) -> Void) {
         let old = load(widgetId)
         var folding = old
         change(&folding)
         guard folding != old else { return }
         UserDefaults.standard.set(folding.clicked, forKey: key(widgetId))
-        NotificationCenter.default.post(name: changed, object: widgetId)
+        if notify { NotificationCenter.default.post(name: changed, object: widgetId) }
     }
 
     /// Applies the default state of the groups, at the start and after a
-    /// change in Settings.
+    /// change in Settings. Without the notification: the views still have
+    /// the old defaults, and the library's change follows with the new ones.
     static func applyDefaults(_ widgetId: String, _ settings: DateGroupSettings) {
-        update(widgetId) { $0.defaultsChanged(to: settings.collapsedKeys) }
+        update(widgetId, notify: false) { $0.defaultsChanged(to: settings.collapsedKeys) }
     }
 }
 
