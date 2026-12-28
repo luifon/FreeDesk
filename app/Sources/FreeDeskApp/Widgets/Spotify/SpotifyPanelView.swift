@@ -228,20 +228,33 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private func updateLibraryPresentation() {
         let row = opened && showsLibrary ? widget.library.row : nil
         let account = opened ? widget.library.accountRow : nil
-        let action = row?.action
+        let action = row?.action ?? (account?.action == .retryRemoval ? .retryRemoval : nil)
         let saved = row?.isSaved == true
         let selection = action == .like ? widget.library.selection : nil
-        if selection != heartSelection || row?.enabled != true {
+        if action == nil || action != heartAction || selection != heartSelection || row?.enabled != true {
             addHeart.setHovered(false)
         }
         heartSelection = selection
+        if action != heartAction || addHeart.image == nil {
+            let symbol: String
+            switch action {
+            case .like: symbol = "heart"
+            case .connect: symbol = "link"
+            case .cancel: symbol = "xmark"
+            case .dismissNotice: symbol = "exclamationmark.circle"
+            case .check, .retryRead, .retryRemoval, .disconnect: symbol = "arrow.clockwise"
+            case nil: symbol = "ellipsis"
+            }
+            addHeart.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+        }
         heartAction = action
         addHeart.isHidden = saved || (row == nil && account == nil)
-        addHeart.isEnabled = action != nil && row?.enabled == true
+        addHeart.isEnabled = action != nil && row?.enabled != false
         savedHeart.isHidden = !saved
-        let status = row?.text ?? account?.text ?? "Liked Songs"
+        let status = (action == .retryRemoval ? account?.text : row?.text) ?? account?.text ?? "Liked Songs"
         let hint = action.map { status == "Liked Songs" ? $0.title : status + " · " + $0.title } ?? status
-        addHeart.toolTip = hint
+        if addHeart.toolTip != hint { addHeart.toolTip = hint }
         addHeart.setAccessibilityLabel(hint)
         let menu = NSMenu()
         menu.addItem(withTitle: saved ? "In Liked Songs" : status, action: nil, keyEquivalent: "")
@@ -308,7 +321,11 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                 (t.name, Self.nameFont, Theme.ink, 18),
                 (t.artist, Self.artistFont, Theme.muted, 16),
             ]
-            if !t.album.isEmpty { rows.append((t.album, Self.albumFont, Theme.faint, 15)) }
+            if let notice = widget.library.storageNotice {
+                rows.append((notice, Self.messageFont, Theme.warn, 15))
+            } else if !t.album.isEmpty {
+                rows.append((t.album, Self.albumFont, Theme.faint, 15))
+            }
             if let state { rows.append((state, Self.messageFont, Theme.muted, 15)) }
             let height = rows.dropLast().reduce(0) { $0 + $1.3 } + 14
             var y = coverRect.midY - height / 2 - 1
@@ -618,8 +635,6 @@ private final class SpotifyAddHeart: NSButton {
         super.init(frame: .zero)
         let label = SpotifyLibrarySource.Action.like.title
         title = ""
-        image = NSImage(systemSymbolName: "heart", accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
         imagePosition = .imageOnly
         contentTintColor = Theme.ink
         isBordered = false

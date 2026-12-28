@@ -82,6 +82,8 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
         if mockSaved == nil { model.checkIfDue() }
     }
 
+    var storageNotice: String? { model.storageNotice }
+
     var accountRow: Row? {
         guard model.canDisconnect else { return nil }
         if model.canRetryRemoval {
