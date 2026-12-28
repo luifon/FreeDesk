@@ -162,10 +162,10 @@ struct WidgetTilePreview: View {
                 ScrollView(.horizontal) {
                     UsageTilePreview()
                         .fixedSize()
+                        .frame(minWidth: 204)
                         .accessibilityLabel("Provider quotas from Orca")
                 }
                 .frame(maxWidth: 204, minHeight: 62, maxHeight: 62)
-                .defaultScrollAnchor(.center)
             case .text(let label, let value):
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label).font(SettingsStyle.mono(9.5)).tracking(0.8).foregroundStyle(SettingsStyle.muted)

@@ -250,12 +250,14 @@ private final class UsageRows: NSView {
                 switch reading {
                 case .available(_, let reset):
                     amount = reading.percentText ?? "–"
-                    detail = reset.map { "Resets " + $0.formatted(date: .abbreviated, time: .shortened) }
+                    detail = reset.map { "Resets " + $0.formatted(date: .numeric, time: .shortened) }
                         ?? "Reset time unavailable"
                 case .stale(let remaining, let age, let reset):
                     amount = reading.percentText.map { "OLD · " + $0 } ?? "OLD"
                     if remaining == nil, let reset {
-                        detail = "Reset " + reset.formatted(date: .abbreviated, time: .shortened)
+                        detail = "Reset " + reset.formatted(date: .numeric, time: .shortened)
+                    } else if let reset {
+                        detail = WidgetFreshness.ageText(age) + " ago · resets " + reset.formatted(date: .numeric, time: .shortened)
                     } else {
                         detail = "Last sample " + WidgetFreshness.ageText(age) + " ago"
                     }
@@ -264,7 +266,9 @@ private final class UsageRows: NSView {
                     detail = "Unavailable"
                 }
                 draw(amount, at: NSPoint(x: 79, y: top), size: 12, color: reading.color(for: provider))
-                draw(detail, at: NSPoint(x: 164, y: top + 1), size: 11, color: Theme.muted)
+                let detailWidth = (detail as NSString).size(withAttributes: [.font: Theme.mono(11)]).width
+                let detailSize = 11 * min(1, max(1, bounds.width - 168) / max(1, detailWidth))
+                draw(detail, at: NSPoint(x: 164, y: top + 1), size: detailSize, color: Theme.muted)
                 top += 21
             }
             if Self.needsSessionNote(provider) {

@@ -17,8 +17,9 @@ accounts and providers without a percentage stay out of the list. A
 single provider uses one 68-point slot. Three providers use three slots
 side by side. The Dock scrolls horizontally when the row is full.
 
-Click the tile for all reported windows per provider, with each percentage
-remaining and its own reset time. A 300-minute session appears as **5h**.
+Click the tile for the provider’s weekly, monthly and session limits. Each
+shows its own percentage remaining and reset time when available. Model-specific
+subquotas are excluded. A 300-minute session appears as **5h**.
 Other session lengths use their actual duration. When a weekly provider
 has no session reading, **5h · Not reported** means no five-hour value
 was supplied. Click again to close the panel.
