@@ -63,10 +63,10 @@ final class AIUsageWidget: BuiltInWidgetProvider, UsageAwareWidget {
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self else { timer.invalidate(); return }
-                let pages = max(1, (state.providers.count + 1) / 2)
-                page = (page + 1) % pages
+                let pages = max(1, (self.state.providers.count + 1) / 2)
+                self.page = (self.page + 1) % pages
                 OrcaUsageFeed.shared.refresh()
-                changed.send()
+                self.changed.send()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
