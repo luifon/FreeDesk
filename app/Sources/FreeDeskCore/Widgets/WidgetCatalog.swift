@@ -99,6 +99,10 @@ public enum WidgetCatalog {
                            summary: "The track that plays, the player buttons and the lyrics. It can also replace Spotify's app icon.",
                            needs: "The Spotify app and the Automation permission (macOS asks at the first use)", needsSetup: false,
                            sample: .text(label: "SPOTIFY", value: "▶ Track · Artist"), customWidget: nil, actions: []),
+        WidgetCatalogEntry(id: BuiltInWidget.aiUsage.rawValue, name: "AI usage",
+                           summary: "Weekly usage remaining for Claude Code and Codex. Click to see the reset times.",
+                           needs: "Local quota producers (see docs/ai-usage.md)", needsSetup: true,
+                           sample: .text(label: "WEEKLY REMAINING", value: "Claude · Codex"), customWidget: nil, actions: []),
     ]
 
     public static func entry(_ id: String) -> WidgetCatalogEntry? { entries.first { $0.id == id } }

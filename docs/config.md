@@ -85,7 +85,7 @@ Each entry of `items` has exactly one of these keys:
 | `{ "folder": "~/…", "label": "…" }` | A folder. |
 | `{ "link": "https://…", "label": "…" }` | A link; the URL needs a scheme. |
 
-Built-in widget ids: `calendar`, `system`, `clocks`, `focus`, `controls`,
+Built-in widget ids: `calendar`, `system`, `ai-usage`, `clocks`, `focus`, `controls`,
 `screenshots`, `quick-note`, `actions`, `workspace`, `spotify`.
 
 Each app is in a workspace at most once (in the list or in one group), and

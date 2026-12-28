@@ -17,6 +17,9 @@ format (`docs/widgets.md`); the weather producer in `producers/weather` is
 one, and a personal task system such as Nucleus can be another (for
 example as the source of the Needs me list, `docs/needs-me.md`).
 
+The optional [AI usage widget](docs/ai-usage.md) shows the weekly quota
+remaining for Claude Code and Codex.
+
 Settings › Widget gallery shows every widget with a sample of its tile, what
 it does and what it needs, and adds it to or removes it from each
 workspace's Dock; the Dock's right-click menu opens it (Add widgets…). The

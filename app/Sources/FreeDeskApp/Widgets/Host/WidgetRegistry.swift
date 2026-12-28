@@ -66,12 +66,18 @@ protocol WidgetPanelSource: AnyObject {
     /// The content draws its own header row; the panel then draws only its
     /// background and border.
     var drawsOwnHeader: Bool { get }
+    /// Dismisses a transient details panel after this interval.
+    var autoDismissAfter: TimeInterval? { get }
     var onViewReplaced: (() -> Void)? { get set }
     var onOpenedURL: (() -> Void)? { get set }
     var onFreeTextEditing: ((Bool) -> Void)? { get set }
     var surfaceFrame: () -> NSRect { get set }
     func refresh()
     func endReasonMode()
+}
+
+extension WidgetPanelSource {
+    var autoDismissAfter: TimeInterval? { nil }
 }
 
 extension WidgetPanelBinder: WidgetPanelSource {
@@ -85,6 +91,7 @@ enum WidgetRegistry {
     static let factories: [String: @MainActor () -> BuiltInWidgetProvider] = [
         BuiltInWidget.calendar.rawValue: { CalendarWidget() },
         BuiltInWidget.system.rawValue: { SystemStatusWidget() },
+        BuiltInWidget.aiUsage.rawValue: { AIUsageWidget() },
         BuiltInWidget.clocks.rawValue: { ClocksWidget() },
         BuiltInWidget.focus.rawValue: { FocusWidget() },
         BuiltInWidget.spotify.rawValue: { SpotifyWidget() },
