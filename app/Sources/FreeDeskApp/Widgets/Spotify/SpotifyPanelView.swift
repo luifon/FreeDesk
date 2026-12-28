@@ -231,7 +231,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         let action = row?.action ?? (account?.action == .retryRemoval ? .retryRemoval : nil)
         let saved = row?.isSaved == true
         let selection = action == .like ? widget.library.selection : nil
-        if action == nil || action != heartAction || selection != heartSelection || row?.enabled != true {
+        if action == nil || action != heartAction || selection != heartSelection || row?.enabled == false {
             addHeart.setHovered(false)
         }
         heartSelection = selection
@@ -306,7 +306,8 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         drawCover(in: coverRect, image: widget.artwork.image(shown?.track.artworkURL))
         let textX = coverRect.maxX + 10
         let textW = w - textX
-        let message = SpotifyDisplay.panelMessage(status)
+        let notice = widget.library.panelNotice
+        let message = notice ?? SpotifyDisplay.panelMessage(status)
         let messageColor: NSColor
         switch status {
         case .permissionDenied: messageColor = Theme.warn
@@ -321,12 +322,15 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                 (t.name, Self.nameFont, Theme.ink, 18),
                 (t.artist, Self.artistFont, Theme.muted, 16),
             ]
-            if let notice = widget.library.storageNotice {
-                rows.append((notice, Self.messageFont, Theme.warn, 15))
-            } else if !t.album.isEmpty {
-                rows.append((t.album, Self.albumFont, Theme.faint, 15))
+            if let notice {
+                // Use the album and status space within the existing cover height.
+                for line in PanelDrawing.wrapped(notice, width: textW, font: Self.messageFont, maxLines: 2) {
+                    rows.append((line, Self.messageFont, Theme.warn, 15))
+                }
+            } else {
+                if !t.album.isEmpty { rows.append((t.album, Self.albumFont, Theme.faint, 15)) }
+                if let state { rows.append((state, Self.messageFont, Theme.muted, 15)) }
             }
-            if let state { rows.append((state, Self.messageFont, Theme.muted, 15)) }
             let height = rows.dropLast().reduce(0) { $0 + $1.3 } + 14
             var y = coverRect.midY - height / 2 - 1
             for (text, font, color, step) in rows {
@@ -336,7 +340,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         } else if let message {
             var y = coverRect.minY + 6
             for line in PanelDrawing.wrapped(message, width: textW, font: Self.messageFont, maxLines: 4) {
-                PanelDrawing.text(line, NSPoint(x: textX, y: y), Self.messageFont, messageColor)
+                PanelDrawing.text(line, NSPoint(x: textX, y: y), Self.messageFont, notice == nil ? messageColor : Theme.warn)
                 y += 15
             }
         }
