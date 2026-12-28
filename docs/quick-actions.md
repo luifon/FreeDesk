@@ -18,7 +18,7 @@ Each entry has exactly one of these keys (`docs/config.md`, `quickActions`):
 | `shortcut` | Runs the shortcut with `/usr/bin/shortcuts run "<name>"`. |
 
 Programs, shell lines and shortcuts run through FreeDesk's command runner
-(the same one as widget actions and dictation):
+(the same one as widget actions):
 
 - Each runs in its own process group. At its time limit (`timeout`, default
   30 seconds, 1–600) the whole group gets SIGTERM, and SIGKILL one second
@@ -44,44 +44,18 @@ come only from `config.json`.
 
 ## Built-in actions
 
-Settings › Quick actions shows each built-in action by its name (Dictate in
-Portuguese, Dictate in English, Start the focus timer, Mute microphones,
+Settings › Quick actions shows each built-in action by its name (Start the focus timer, Mute microphones,
 Switch workspace, Save window layout, Dock settings) with one line about
 what it does below the picker (`BuiltInQuickAction.name`, `.summary`);
 `config.json` keeps the id.
 
 | `builtIn` | What it does |
 |---|---|
-| `dictate-pt` | The same as the Portuguese dictation key: starts a Portuguese recording when none runs, and stops the recording that runs otherwise. |
-| `dictate-en` | The same for English. |
 | `focus-start` | Starts the focus timer's current phase (`docs/focus.md`). When it already runs, the result says so. |
 | `mic-mute` | Mutes every microphone, or unmutes them when they are muted. |
 | `switch-workspace` | Switches to the workspace named in `workspace`, or to the next workspace in the configured order when `workspace` is absent. The button runs until the workspace manager reports the end of the switch: "switched to …" (with the count of windows it could not reach), or a failure: only the Dock changed (no Accessibility), the switch did not start (`windows.json` could not be written), or a later switch replaced it. |
 | `save-layout` | Saves the window layout of the active workspace (`docs/workspaces.md`). |
 | `dock-settings` | Closes the panel and opens Settings on the Dock tab (the same as "Dock Settings…" in the Dock's right-click menu). |
-
-A click on a dictation button closes the panel first, so the app that had
-keyboard focus before the panel opened gets it back and receives the paste.
-The recording state then shows on the controls tile and in the notch.
-
-Dictation and mic mute are the controls widget's (`docs/controls.md`): a
-quick action does the same as its key or button, and the transcript goes to
-the app that had focus before the panel opened; when another app has focus
-at the end of the transcription, it is kept in the controls panel with a
-**Copy** button. A dictation button follows the dictation to its end:
-
-- A start click runs until the recording runs ("recording pt"), or fails
-  with the controls widget's message. While macOS asks for the Microphone
-  permission it keeps running; without any change for 5 seconds it fails
-  with "the recording did not start".
-- When the recorder fails after the recording started, the button shows the
-  failure.
-- A stop click runs until the transcript was pasted ("Pasted 12 characters")
-  or kept (a failure with the reason). A click while a transcription runs
-  changes nothing.
-
-With no dictation command set, the dictation buttons fail with "dictation is
-off".
 
 ## States
 
@@ -89,10 +63,9 @@ A button's border and a second line under its label show its state:
 
 | State | Color | Meaning |
 |---|---|---|
-| running… | amber | The program, the switch or the dictation step runs. A click on it does nothing until it ends. A button keeps its run when it moves in Settings. |
+| running… | amber | The action is running. A click on it does nothing until it ends. A button keeps its run when it moves in Settings. |
 | done | green | The action finished. Shown for 10 seconds. |
 | failed | red | The action failed. Shown for 5 minutes. |
-| recording | red | A dictation button whose language records now. A click stops it. |
 | muted | red | The mic-mute button while the microphones are muted. A click unmutes. |
 
 The line under the buttons shows the last result: the first line of the

@@ -230,7 +230,7 @@ struct NotchBarTests {
 
     @Test("Meeting: the whole title at the left, calendar name and countdown at the right, urgency and color; no \"…\"")
     func meeting() {
-        let s = NotchBarState.make(dictation: .idle, next: next, showsMeetings: true, message: nil, now: t0)
+        let s = NotchBarState.make(next: next, showsMeetings: true, message: nil)
         #expect(s.kind == .meeting)
         #expect(s.left == "Design review with a long title")
         #expect(s.right == "Team calendar long · in 3m")
@@ -245,38 +245,13 @@ struct NotchBarTests {
         #expect(!s.flashes(ack))
     }
 
-    @Test("Recording comes before the meeting, on the black bar, with the elapsed time")
-    func recording() {
-        let s = NotchBarState.make(dictation: .recording(.pt, since: t0.addingTimeInterval(-12)), next: next,
-                                   showsMeetings: true, message: nil, now: t0)
-        #expect(s.kind == .recording)
-        #expect(s.left == "● REC pt")
-        #expect(s.right == "00:12")
-        #expect(s.urgency == .calm)
-        #expect(!s.flashes(MeetingAcknowledgements()))
-    }
-
-    @Test("Transcribing after the recording stops")
-    func transcribing() {
-        let s = NotchBarState.make(dictation: .transcribing(.en, since: t0), next: nil, showsMeetings: true,
-                                   message: nil, now: t0)
-        #expect(s.kind == .transcribing)
-        #expect(s.left == "dictation en")
-        #expect(s.right == "transcribing…")
-    }
-
     @Test("Messages and the empty bar")
     func messages() {
-        #expect(NotchBarState.make(dictation: .idle, next: nil, showsMeetings: true, message: nil, now: t0).left
+        #expect(NotchBarState.make(next: nil, showsMeetings: true, message: nil).left
                 == "no more meetings")
-        let denied = NotchBarState.make(dictation: .idle, next: next, showsMeetings: true, message: "No calendar access", now: t0)
+        let denied = NotchBarState.make(next: next, showsMeetings: true, message: "No calendar access")
         #expect(denied.kind == .message && denied.left == "No calendar access" && denied.urgency == .calm)
-        #expect(NotchBarState.make(dictation: .idle, next: nil, showsMeetings: false, message: nil, now: t0).kind == .empty)
-    }
-
-    @Test("Elapsed time format", arguments: [(0.0, "00:00"), (12.0, "00:12"), (75.0, "01:15"), (3723.0, "1:02:03")])
-    func elapsed(seconds: Double, text: String) {
-        #expect(NotchBarState.elapsed(since: t0, now: t0.addingTimeInterval(seconds)) == text)
+        #expect(NotchBarState.make(next: nil, showsMeetings: false, message: nil).kind == .empty)
     }
 }
 

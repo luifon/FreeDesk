@@ -16,11 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastCards: [NotchMeetingCard] = []
     /// Shown in the bar instead of a meeting ("No calendar access").
     private var barMessage: String?
-    /// The dictation state (W8), shown in the bar while it is not idle.
-    private var dictation: DictationPhase = .idle
-    private var dictationSubscription: AnyCancellable?
-    /// Updates the elapsed time in the bar once a second while recording.
-    private var recordingTimer: Timer?
     /// Red meetings whose flash was stopped by a click on any surface (the
     /// app's one state, `MeetingAcknowledgementCenter`).
     private var acknowledged: MeetingAcknowledgements {
@@ -120,7 +115,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openSettingsFromEnvironment()
         openGalleryOnNewInstall()
 
-        startDictationState()
         followAcknowledgements()
 
         if RunMode.usesSyntheticData {
@@ -454,35 +448,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: bar
 
-    /// Follows the dictation state of the controls (W8).
-    private func startDictationState() {
-        MainActor.assumeIsolated {
-            dictationSubscription = ControlsCenter.shared.phase
-                .removeDuplicates()
-                .sink { [weak self] phase in self?.dictationChanged(phase) }
-        }
-    }
-
-    private func dictationChanged(_ phase: DictationPhase) {
-        dictation = phase
-        if phase.isRecording {
-            if recordingTimer == nil {
-                let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateBar() }
-                RunLoop.main.add(t, forMode: .common)
-                recordingTimer = t
-            }
-        } else {
-            recordingTimer?.invalidate()
-            recordingTimer = nil
-        }
-        updateBar()
-    }
-
     /// Shows the current bar state and resizes the collapsed bar to it.
     private func updateBar() {
         guard bandView != nil else { return }
-        let state = NotchBarState.make(dictation: dictation, next: lastCards.first, showsMeetings: notchShowsMeetings,
-                                       message: barMessage, now: Date())
+        let state = NotchBarState.make(next: lastCards.first, showsMeetings: notchShowsMeetings, message: barMessage)
         bandView.apply(state)
         if !isExpanded { applyCollapsedFrame() }
         updateFlash()
@@ -626,8 +595,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (l, r) = flankWidths()
         let (frame, gapMinX) = geo.collapsedFrame(leftFlank: l, rightFlank: r, barExtra: barExtra)
         bandView.gapMinX = gapMinX
-        // The recording time changes every second with the same width: skip
-        // the window update when the frame is the same.
         if panel.frame != frame { panel.setFrame(frame, display: true, animate: false) }
         bandView.frame = NSRect(x: 0, y: 0, width: frame.width, height: bandHeight)
         carousel.frame = NSRect(x: 0, y: 0, width: frame.width, height: 0)

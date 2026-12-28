@@ -3,7 +3,7 @@ import Foundation
 /// The contents of `config.json`: every setting FreeDesk has.
 ///
 /// The file and the Settings window show the same values. Sections for
-/// features that later parts build (Dock, workspaces, widgets, dictation) are
+/// features that later parts build (Dock, workspaces, widgets) are
 /// already here, so the file has one shape from the start. The format is
 /// documented in `docs/config.md` and `docs/config.schema.json`.
 public struct FreeDeskConfig: Equatable, Sendable {
@@ -13,7 +13,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
     /// Version 3: each workspace has one ordered `items` list (apps,
     /// instances, app groups, widgets, folders, links) in place of `apps`,
     /// `widgets`, `folders` and `links`.
-    public static let currentSchemaVersion = 3
+    /// Version 4 retires the dictation section and its built-in quick actions.
+    public static let currentSchemaVersion = 4
 
     public var schemaVersion: Int
     public var workspaces: [Workspace]
@@ -25,7 +26,6 @@ public struct FreeDeskConfig: Equatable, Sendable {
     /// one of these ids; it can never supply a command itself.
     public var actions: [ConfiguredAction]
     public var quickActions: [QuickAction]
-    public var dictation: DictationSettings
     public var notch: NotchSettings
     /// Keys of `config.json` that this version does not know (`UnknownKeys`).
     public var unknownKeys = UnknownKeys()
@@ -33,14 +33,13 @@ public struct FreeDeskConfig: Equatable, Sendable {
     public init(schemaVersion: Int = FreeDeskConfig.currentSchemaVersion,
                 workspaces: [Workspace], dock: DockSettings = .init(), widgets: WidgetSettings = .init(),
                 actions: [ConfiguredAction] = [], quickActions: [QuickAction] = [],
-                dictation: DictationSettings = .init(), notch: NotchSettings = .init()) {
+                notch: NotchSettings = .init()) {
         self.schemaVersion = schemaVersion
         self.workspaces = workspaces
         self.dock = dock
         self.widgets = widgets
         self.actions = actions
         self.quickActions = quickActions
-        self.dictation = dictation
         self.notch = notch
     }
 
@@ -77,9 +76,8 @@ public struct FreeDeskConfig: Equatable, Sendable {
     }()
 
     /// The values for the sections that an existing `config.json` does not
-    /// have: the defaults from before the widget gallery (2026-12-10). A file
-    /// that worked before reads the same way; only a new install gets
-    /// `defaults`.
+    /// have, based on the defaults from before the widget gallery (2026-12-10).
+    /// New installs use `defaults`.
     public static let fileDefaults = FreeDeskConfig(
         workspaces: [
             Workspace(id: "work", name: "Work", shortcut: "cmd+opt+1",
@@ -93,8 +91,6 @@ public struct FreeDeskConfig: Equatable, Sendable {
             CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
         ]),
         quickActions: [
-            QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt")),
-            QuickAction(label: "Dictate en", icon: "mic", action: .builtIn("dictate-en")),
             QuickAction(label: "Start focus", icon: "timer", action: .builtIn("focus-start")),
         ],
         notch: NotchSettings(pages: ["meetings", "news", "weather", "finance"])
@@ -700,11 +696,6 @@ public struct QuickAction: Hashable, Sendable {
 }
 
 public enum BuiltInQuickAction: String, CaseIterable, Sendable {
-    /// Starts a Portuguese recording, or stops the recording that runs (the
-    /// same as the Portuguese dictation key).
-    case dictatePt = "dictate-pt"
-    /// The same for English.
-    case dictateEn = "dictate-en"
     /// Starts the focus timer's current phase (W4).
     case focusStart = "focus-start"
     /// Mutes every microphone, or unmutes them when they are muted (W8).
@@ -719,8 +710,6 @@ public enum BuiltInQuickAction: String, CaseIterable, Sendable {
     /// The name Settings shows for the action.
     public var name: String {
         switch self {
-        case .dictatePt: return "Dictate in Portuguese"
-        case .dictateEn: return "Dictate in English"
         case .focusStart: return "Start the focus timer"
         case .micMute: return "Mute microphones"
         case .switchWorkspace: return "Switch workspace"
@@ -732,8 +721,6 @@ public enum BuiltInQuickAction: String, CaseIterable, Sendable {
     /// What the action does, in one line.
     public var summary: String {
         switch self {
-        case .dictatePt: return "Starts a Portuguese recording, or stops the recording that runs, as the Portuguese dictation key does."
-        case .dictateEn: return "Starts an English recording, or stops the recording that runs, as the English dictation key does."
         case .focusStart: return "Starts the focus timer's current phase."
         case .micMute: return "Mutes every microphone, or unmutes them when they are muted."
         case .switchWorkspace: return "Switches to the chosen workspace, or to the next one in the order of Settings › Workspaces."
@@ -748,24 +735,6 @@ public enum QuickActionTiming {
     /// The time limit of the P2 `CommandRunner` for configured commands.
     public static let defaultTimeout = 30
     public static let timeoutRange = 1...600
-}
-
-// MARK: - Dictation and notch
-
-public struct DictationSettings: Equatable, Sendable {
-    /// Hotkey that starts and stops a Portuguese recording.
-    public var pt: String
-    /// Hotkey that starts and stops an English recording.
-    public var en: String
-    /// Program (and arguments) that records and transcribes. FreeDesk adds
-    /// `start`, then `stop <lang>`. Empty: dictation is off.
-    public var command: [String]
-
-    public init(pt: String = "opt+space", en: String = "opt+shift+space", command: [String] = []) {
-        self.pt = pt
-        self.en = en
-        self.command = command
-    }
 }
 
 public struct NotchSettings: Equatable, Sendable {

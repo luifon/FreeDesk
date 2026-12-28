@@ -47,10 +47,7 @@
   },
   "actions": {},
   "quickActions": [
-    { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
-    { "label": "Dictate en", "icon": "mic", "builtIn": "dictate-en" },
     { "label": "Start focus", "icon": "timer", "builtIn": "focus-start" }
   ],
-  "dictation": { "pt": "", "en": "", "command": [] },
   "notch": { "pages": ["meetings", "news", "weather", "finance"] }
 }

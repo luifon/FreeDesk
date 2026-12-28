@@ -8,7 +8,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case dock = "Dock"
     case widgets = "Widgets"
     case quickActions = "Quick actions"
-    case dictation = "Dictation"
     case layout = "Layout"
     case permissions = "Permissions"
     case about = "About"

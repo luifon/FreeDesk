@@ -9,7 +9,7 @@ struct UnknownKeysTests {
     static let keptMessage = "not used by this FreeDesk version, kept in the file"
 
     /// The defaults with keys from a later version at the root, in a section,
-    /// in the second workspace and in the dictation section.
+    /// in the second workspace and in the notch section.
     static func textWithUnknownKeys() throws -> String {
         var value = FreeDeskConfig.defaults.json()
         value["futureSection"] = .object(JSONObject([("enabled", .bool(true)), ("levels", .array([.int(1), .int(2)]))]))
@@ -17,7 +17,7 @@ struct UnknownKeysTests {
         guard case .array(var list)? = value["workspaces"] else { throw TestFailure("no workspaces") }
         list[1]["wallpaper"] = .string("blue")
         value["workspaces"] = .array(list)
-        value["dictation"]?["model"] = .null
+        value["notch"]?["appearance"] = .null
         return JSONPrinter.print(value)
     }
 
@@ -34,7 +34,7 @@ struct UnknownKeysTests {
         #expect(c.workspaces.map(\.id) == FreeDeskConfig.defaults.workspaces.map(\.id))
         let warnings = DocumentLoader.warnings(c, text: text)
         #expect(Set(warnings.map(\.path.description)) ==
-                ["futureSection", "dock.magnify", "workspaces[1].wallpaper", "dictation.model"])
+                ["futureSection", "dock.magnify", "workspaces[1].wallpaper", "notch.appearance"])
         let lines = text.components(separatedBy: "\n")
         for w in warnings {
             let line = try #require(w.line, "\(w.path): no line")
@@ -52,8 +52,8 @@ struct UnknownKeysTests {
         let (written, _) = try JSONParser.parse(c.fileText())
         #expect(written["futureSection"] == original["futureSection"])
         #expect(written["dock"]?["magnify"] == .double(1.5))
-        #expect(written["dictation"]?["model"] == .null)
-        #expect(written["dictation"]?.objectKeys.contains("model") == true)
+        #expect(written["notch"]?["appearance"] == .null)
+        #expect(written["notch"]?.objectKeys.contains("appearance") == true)
         guard case .array(let list)? = written["workspaces"] else { Issue.record("no workspaces"); return }
         #expect(list[1]["wallpaper"] == .string("blue"))
         #expect(list[0]["wallpaper"] == nil)

@@ -37,7 +37,7 @@ struct ConfigModelTests {
     func decodeExample() throws {
         let result = load(try exampleText())
         let c = try #require(result.document, "issues: \(result.issues)")
-        #expect(c.schemaVersion == 3)
+        #expect(c.schemaVersion == FreeDeskConfig.currentSchemaVersion)
         #expect(c.workspaces.map(\.name) == ["Work", "Personal"])
         #expect(c.workspaces[0].allApps.contains(.instance("research")))
         #expect(c.workspaces[0].groups.map(\.name) == ["Browsers"])
@@ -55,7 +55,6 @@ struct ConfigModelTests {
         #expect(c.widgets.custom[3].color(ofTag: "Garden") == nil)
         #expect(c.actions.map(\.id) == ["tasks.done", "tasks.open"])
         #expect(c.quickActions.map(\.action.kind) == [.builtIn, .command, .shortcut, .builtIn])
-        #expect(c.dictation.command == ["/usr/local/bin/example-dictate"])
         #expect(c.notch.pages == ["meetings", "news", "weather", "finance"])
     }
 
@@ -113,7 +112,6 @@ struct ConfigModelTests {
         #expect(c.dock == DockSettings())
         #expect(c.widgets == FreeDeskConfig.fileDefaults.widgets)
         #expect(c.notch == FreeDeskConfig.fileDefaults.notch)
-        #expect(c.dictation == DictationSettings())
         #expect(c.workspaces[0].items.isEmpty)
     }
 }
@@ -207,11 +205,7 @@ struct ConfigValidationTests {
         ("unknown built-in quick action", { $0["quickActions"] = .array([.object(JSONObject([
             ("label", .string("x")), ("icon", .string("bolt")), ("builtIn", .string("teleport"))]))]) },
          "quickActions[0].builtIn",
-         "unknown built-in action \"teleport\"; expected one of dictate-pt, dictate-en, focus-start, mic-mute, switch-workspace, save-layout, dock-settings"),
-        ("dictation key", { $0["dictation"]?["pt"] = .string("opt+space+x") },
-         "dictation.pt", "\"opt+space+x\" has two keys (\"space\" and \"x\"); use one"),
-        ("dictation key equals workspace key", { $0["dictation"]?["en"] = .string("cmd+opt+2") },
-         "dictation.en", "⌥⌘2 is already used by workspaces[1].shortcut"),
+         "unknown built-in action \"teleport\"; expected one of focus-start, mic-mute, switch-workspace, save-layout, dock-settings"),
         ("unknown notch page", { $0["notch"]?["pages"] = .array([.string("meetings"), .string("stocks")]) },
          "notch.pages[1]", "unknown page \"stocks\"; use meetings or the id of a widgets.custom entry with the surface \"notch\" (now: meetings, news, weather, finance)"),
         ("wrong type", { $0["dock"]?["keepWindowsOffDock"] = .string("yes") },
@@ -285,6 +279,39 @@ struct ConfigMigrationTests {
         #expect(c.workspaces.map(\.id) == ["work", "personal"])
     }
 
+    @Test("Legacy dictation is removed while other actions, shortcuts and unknown keys survive")
+    func retireDictation() throws {
+        let text = """
+        {
+          "schemaVersion": 3,
+          "workspaces": [{ "id": "work", "name": "Work", "shortcut": "opt+space", "items": [] }],
+          "dictation": { "pt": "opt+space", "en": "opt+shift+space", "command": ["example-dictate"] },
+          "quickActions": [
+            { "label": "Portuguese", "builtIn": "dictate-pt" },
+            { "label": "Microphone", "builtIn": "mic-mute", "futureOption": true },
+            { "label": "English", "builtIn": "dictate-en" },
+            { "label": "Orca", "command": ["/usr/bin/open", "-a", "Orca"] }
+          ]
+        }
+        """
+        let result = load(text)
+        guard case .valid(let config, migratedFrom: 3) = result else {
+            Issue.record("legacy config failed to migrate: \(result.issues)")
+            return
+        }
+        #expect(config.workspaces.first?.shortcut == "opt+space")
+        #expect(config.quickActions.map(\.action) == [.builtIn("mic-mute"), .command(["/usr/bin/open", "-a", "Orca"])])
+        let written = config.json()
+        #expect(written["dictation"] == nil)
+        guard case .array(let actions)? = written["quickActions"] else {
+            Issue.record("missing quick actions")
+            return
+        }
+        #expect(actions.first?["futureOption"] == .bool(true))
+        #expect(load(config.fileText()).document == config)
+        #expect(try JSONDecoder().decode(FreeDeskConfig.self, from: Data(text.utf8)) == config)
+    }
+
     @Test("A document at the target version is unchanged")
     func noOp() throws {
         let (doc, _) = try JSONParser.parse(try exampleText())
@@ -295,10 +322,10 @@ struct ConfigMigrationTests {
 
     @Test("A newer version is refused with a message")
     func newer() throws {
-        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": 3"#, with: #""schemaVersion": 7"#)
+        let text = try exampleText().replacingOccurrences(of: #""schemaVersion": \#(FreeDeskConfig.currentSchemaVersion)"#, with: #""schemaVersion": 7"#)
         let issues = load(text).issues
         #expect(issues == [ConfigIssue(path: JSONPath("schemaVersion"),
-                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to 3",
+                                       message: "version 7 was written by a newer FreeDesk; this FreeDesk reads versions up to \(FreeDeskConfig.currentSchemaVersion)",
                                        line: 2)])
     }
 
@@ -440,7 +467,7 @@ struct ItemsMigrationTests {
         let result = load(Self.v2)
         guard case .valid(let c, let from) = result else { Issue.record("not valid: \(result.issues)"); return }
         #expect(from == 2)
-        #expect(c.schemaVersion == 3)
+        #expect(c.schemaVersion == FreeDeskConfig.currentSchemaVersion)
         #expect(c.workspaces[0].items == [
             .app(.bundle("com.apple.finder")), .app(.bundle("com.example.mail")), .app(.bundle("com.example.browser")),
             .app(.instance("research")),
@@ -469,7 +496,7 @@ struct ItemsMigrationTests {
             Issue.record("no workspaces"); return
         }
         #expect(w1.keys == ["id", "name", "shortcut", "note", "items"])
-        #expect(r.documentVersion == 3)
+        #expect(r.documentVersion == FreeDeskConfig.currentSchemaVersion)
     }
 
     @Test("A wrong type stops the migration with its path")
@@ -488,7 +515,7 @@ struct ItemsMigrationTests {
         #expect(throws: ConfigMigrator.Failure.self) { try ConfigMigrator.standard.migrate(doc) }
     }
 
-    @Test("The migrated file is written in the version 3 format and reads back the same")
+    @Test("The migrated file is written in the current format and reads back the same")
     func roundTrip() throws {
         let c = try #require(load(Self.v2).document)
         let again = try #require(load(c.fileText()).document)

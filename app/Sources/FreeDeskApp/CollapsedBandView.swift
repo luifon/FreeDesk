@@ -14,8 +14,7 @@ import FreeDeskCore
 ///   when calm (the color of the camera housing), amber at 15 minutes or
 ///   less, red at 5 minutes or less and while live; red flashes (the mock's
 ///   brightness step) until the meeting is acknowledged.
-/// - Recording: "● REC pt" and the elapsed time in red on black.
-/// - Transcribing, messages: light text on black.
+/// - Messages: light text on black.
 final class CollapsedBandView: NSView {
     private(set) var state = NotchBarState(kind: .empty, left: "", right: "")
     var cornerRadius: CGFloat = 11 { didSet { needsDisplay = true } }
@@ -33,7 +32,6 @@ final class CollapsedBandView: NSView {
     static let lineWidth: CGFloat = 3
     static let lineGap: CGFloat = 7
     static let font = Theme.mono(11)
-    static let boldFont = Theme.mono(11, .semibold)
 
     override var isFlipped: Bool { false }
 
@@ -67,7 +65,7 @@ final class CollapsedBandView: NSView {
     }
 
     static func layout(_ state: NotchBarState, minimum: CGFloat = 40) -> Layout {
-        let f = state.kind == .recording ? boldFont : font
+        let f = font
         let extra: CGFloat = state.kind == .meeting ? lineWidth + lineGap : 0
         let pad = textPad * 2 + extra
         var lines = [state.left]
@@ -118,14 +116,11 @@ final class CollapsedBandView: NSView {
 
         let ink: NSColor, accent: NSColor, nameColor: NSColor, f: NSFont
         switch state.kind {
-        case .recording:
-            (ink, accent, f) = (MeetingColors.recording, MeetingColors.recording, Self.boldFont)
-            nameColor = accent
         case .meeting:
             let t = MeetingColors.text(state.calendarColor ?? .fallback, u, on: .bar)
             (ink, accent, f) = (t.title, t.calendar, Self.font)
             nameColor = t.calendarName
-        case .transcribing, .message, .empty:
+        case .message, .empty:
             (ink, accent, f) = (MeetingColors.ns(MeetingPalette.onDark), CalendarStyle.muted, Self.font)
             nameColor = accent
         }

@@ -1,9 +1,8 @@
 # Notch
 
 The notch bar is one black bar across the top of the built-in display, the
-camera cutout included. It shows the next meeting, or the dictation state
-while a dictation runs. Hover over it to open the panel below it; the panel has
-one page per entry of
+camera cutout included. It shows the next meeting. Hover over it to open
+the panel below it, which has one page per entry of
 `notch.pages` in `config.json` (meetings, news, weather, finance, and any
 file-fed widget with the `notch` surface).
 
@@ -24,8 +23,6 @@ the right, a divider below; `PanelDrawing.dockHeader`). Colors follow
 | Next meeting more than 15 minutes away | calendar-color line, title | calendar name · countdown, in the calendar color | black |
 | 15 minutes or less | same | calendar name in a near-black label, in the calendar color · countdown | amber |
 | 5 minutes or less, or live | same | same as amber | red, flashing until acknowledged |
-| Dictation recording | `● REC pt` in red | elapsed time `00:12` in red | black |
-| Dictation transcribing | `dictation pt` | `transcribing…` | black |
 | No meeting in the next 18 hours | `no more meetings` | | black |
 | Calendars access refused | `No calendar access` | | black |
 
@@ -34,9 +31,7 @@ cover the app's menus and the status items. No text is cut with "…": when
 "calendar name · countdown" is too wide, the calendar name is left out; a
 title too wide for one line goes onto two lines in a smaller font (9.5
 points). Only a title longer than two lines ends after the second line, at a
-word (`TileTextFit`, the same rule as the Dock tiles). A recording is shown before the meeting, on black, so the
-red text stays readable; when the dictation ends, the bar shows the meeting
-again.
+word (`TileTextFit`, the same rule as the Dock tiles).
 
 Meetings of hidden calendars (`widgets.calendar.calendars.<title>.hidden`,
 Settings › Widgets › Calendar › Calendars shown) are left out of the bar and
@@ -166,8 +161,6 @@ on amber is shown as a dark yellow-brown.
 - `FREEDESK_MOCK_LONG_TEXT=1` adds a meeting at the same time as the next
   one, with a long title in a calendar with a long name, to check the text
   fit on the cards, the tile and the panel.
-- `FREEDESK_MOCK_CONTROLS=<recording-pt|recording-en|transcribing>` shows a
-  dictation state in the bar (see `controls.md`).
 - `FREEDESK_MOCK_EXPAND=1` opens the panel; `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
   selects its page.
 

@@ -153,27 +153,6 @@ private struct OptionalIntField: View {
     }
 }
 
-struct DictationTab: View {
-    @ObservedObject var model: SettingsModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TabTitle(text: "Dictation")
-            FieldRow(label: "Portuguese", issues: model.issues("dictation.pt")) {
-                HotkeyField(text: $model.draft.dictation.pt, invalid: model.hasIssue("dictation.pt"))
-            }
-            FieldRow(label: "English", issues: model.issues("dictation.en")) {
-                HotkeyField(text: $model.draft.dictation.en, invalid: model.hasIssue("dictation.en"))
-            }
-            FieldRow(label: "Command", issues: model.issues(under: JSONPath("dictation.command"))) {
-                CommandField(command: $model.draft.dictation.command, placeholder: "empty: dictation is off")
-            }
-            Note(text: "FreeDesk runs \"<command> start\", then \"<command> stop <lang>\" and pastes its output into the focused field. The key that started the recording sets the language; either key stops it. The notch bar shows the recording state.")
-            Note(text: "FreeDesk registers each key as a macOS hotkey. When macOS refuses one, FreeDesk reads it with an event tap (needs Accessibility); the controls panel shows which. While another app holds macOS Secure Input (a password field, some terminals), the keys start no recording and nothing is pasted; the pt and en buttons in the controls widget still start one. Record does not see a hotkey that FreeDesk or another program already uses; type the hotkey instead.")
-        }
-    }
-}
-
 struct LayoutTab: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var app: AppConfig

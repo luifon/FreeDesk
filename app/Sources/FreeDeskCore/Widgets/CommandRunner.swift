@@ -5,7 +5,7 @@ import Foundation
 ///
 /// - The program starts in its own process group (`POSIX_SPAWN_SETPGROUP`).
 ///   At the time limit the whole group gets SIGTERM, and SIGKILL one second
-///   later, so children of the program (for example a transcriber started by
+///   later, so children of the program (for example a process started by
 ///   a script) end with it. The time-limit failure is reported only after
 ///   no process of the group exists any more (at most `groupGrace` after
 ///   SIGKILL; otherwise the failure says that some still run). After a

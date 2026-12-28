@@ -69,7 +69,6 @@ struct SettingsView: View {
         case .dock: return [JSONPath("dock")]
         case .widgets: return [JSONPath("widgets"), JSONPath("actions"), JSONPath("notch")]
         case .quickActions: return [JSONPath("quickActions")]
-        case .dictation: return [JSONPath("dictation")]
         case .layout, .permissions, .about: return []
         }
     }
@@ -81,7 +80,6 @@ struct SettingsView: View {
         case .dock: DockTab(model: model)
         case .widgets: WidgetsTab(model: model)
         case .quickActions: QuickActionsTab(model: model)
-        case .dictation: DictationTab(model: model)
         case .layout: LayoutTab(model: model, app: app)
         case .permissions: PermissionsTab()
         case .about: AboutTab()

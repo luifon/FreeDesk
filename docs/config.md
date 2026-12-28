@@ -18,7 +18,7 @@ example with synthetic values.
   `open ~/Development/freedesk/app/FreeDesk.app`).
 - Right-click the notch bar → **Settings…** (or **Open config.json**).
 - For screenshots: start the binary with `FREEDESK_OPEN_SETTINGS=1`, or with a
-  tab name (`widget-gallery`, `workspaces`, `dock`, `widgets`, `quick-actions`, `dictation`,
+  tab name (`widget-gallery`, `workspaces`, `dock`, `widgets`, `quick-actions`,
   `layout`, `permissions`).
 
 The right-hand pane of the window shows the file as FreeDesk read it, with
@@ -60,8 +60,8 @@ change from Settings.
 
 ### `schemaVersion`
 
-Required. This FreeDesk writes version 3 and reads versions 1 to 3; an older
-file is migrated at start (see the end of `workspaces` and of `notch`).
+Required. This FreeDesk writes version 4 and reads versions 1 to 4; an older
+file is migrated at start (see `workspaces`, `quickActions` and `notch`).
 
 ### `workspaces`
 
@@ -194,7 +194,7 @@ Any other `{…}` is an error. The ids `outbox` and `dismiss` are reserved (see
 Buttons of the quick-actions widget, in order: `label`, `icon` (SF Symbols
 name), and exactly one of:
 
-- `builtIn`: `dictate-pt`, `dictate-en`, `focus-start`, `mic-mute`,
+- `builtIn`: `focus-start`, `mic-mute`,
   `switch-workspace`, `save-layout`, `dock-settings`
 - `command`: program and arguments
 - `shell`: one command line, run with `/bin/sh -c`
@@ -210,12 +210,8 @@ Optional fields:
 
 What each action does is in `docs/quick-actions.md`.
 
-### `dictation`
-
-`pt` and `en` hotkeys, and `command`: the program (and arguments) that records
-and transcribes. FreeDesk runs `<command> start`, then `<command> stop <lang>`.
-An empty list turns dictation off. Details (keys, paste, Secure Input) are in
-`docs/controls.md`.
+Schema version 4 removes the legacy `dictation` section and the
+`dictate-pt` and `dictate-en` built-in quick actions during migration.
 
 ### `notch`
 

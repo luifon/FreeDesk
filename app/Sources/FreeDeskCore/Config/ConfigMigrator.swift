@@ -29,7 +29,7 @@ public struct ConfigMigrator: Sendable {
     /// The migrator for this FreeDesk. A change to the schema adds a step here
     /// and raises `FreeDeskConfig.currentSchemaVersion`.
     public static let standard = ConfigMigrator(targetVersion: FreeDeskConfig.currentSchemaVersion,
-                                                steps: [.notchPagesBecomeWidgets, .workspaceItemsList])
+                                                steps: [.notchPagesBecomeWidgets, .workspaceItemsList, .retireDictation])
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case notAnObject
@@ -253,4 +253,17 @@ extension ConfigMigration {
 struct MigrationError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
+}
+
+extension ConfigMigration {
+    /// Version 3 → 4. Remove retired dictation configuration before
+    /// decoding so obsolete commands and shortcuts cannot affect loading.
+    public static let retireDictation = ConfigMigration(from: 3, summary: "retire dictation") { doc in
+        doc["dictation"] = nil
+        if case .array(let actions)? = doc["quickActions"] {
+            doc["quickActions"] = .array(actions.filter { action in
+                action["builtIn"] != .string("dictate-pt") && action["builtIn"] != .string("dictate-en")
+            })
+        }
+    }
 }

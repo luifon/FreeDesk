@@ -8,7 +8,7 @@ some optional widgets read data that another program writes.
 The Dock shows the pinned and running apps of the active workspace with
 badges, a right-click menu and window previews, followed by widget tiles.
 A click on a tile opens its panel. The built-in widgets are calendar, system
-status, city clocks, focus timer, controls and dictation, screenshots, quick
+status, city clocks, focus timer, controls, screenshots, quick
 note, quick actions, workspaces and Spotify. FreeDesk also keeps a list of things to do ("Needs me",
 `docs/needs-me.md`), and the Agents widget lists the sessions of the Orca
 coding-agent app that wait for you (`producers/agents/README.md`). Programs
@@ -31,7 +31,7 @@ The notch bar sits in the menu bar around the camera cutout. It shows the
 next meeting with its calendar's color, and its background shows how close
 the meeting is: black when far, amber at 15 minutes or less, red at 5 minutes
 or less and while the meeting is live. A red bar flashes until you click the
-meeting's card. While a dictation runs, the bar shows the recording state.
+meeting's card.
 Hover over it to open a panel below the notch with pages for meetings, news,
 weather and finance. Details: `docs/notch.md`.
 
@@ -146,7 +146,6 @@ grant stays valid after a rebuild. A build signed with a different
 certificate, or with a different bundle id, makes macOS ask again.
 
 - **Calendars**: asked on the first start. Allow it to see meetings.
-- **Microphone**: asked at the first dictation (`docs/controls.md`).
 - **Automation (Spotify)**: asked at the first read of the Spotify widget
   (`docs/spotify.md`).
 - **Notifications**: the focus timer shows a banner at the end of a phase
@@ -154,7 +153,7 @@ certificate, or with a different bundle id, makes macOS ask again.
 - **Accessibility**: the Dock uses it for badges, New Window, bringing a
   process forward, keeping windows above the Dock, and closing, minimizing
   and raising windows from the previews; workspaces use it to minimize and
-  restore windows; dictation uses it to paste the text. **Screen Recording**:
+  restore windows. **Screen Recording**:
   images in the window previews (without it the previews show titles only).
   They have no prompt string in the bundle; grant them in System Settings →
   Privacy & Security.

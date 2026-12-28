@@ -197,18 +197,11 @@ public struct QuickActionBoard: Equatable, Sendable {
     /// such button is configured. An unknown or ended run changes nothing.
     /// `panelOpen` tells whether the person sees the result now.
     public mutating func finish(_ id: QuickActionRunID, outcome: QuickActionOutcome, at now: Date, panelOpen: Bool) {
-        guard let run = runs.removeValue(forKey: id) else { return }
-        record(run.action, outcome: outcome, at: now, panelOpen: panelOpen)
-    }
-
-    /// Records a result that belongs to no click, for example a recording
-    /// that failed after it started.
-    public mutating func record(_ action: QuickAction, outcome: QuickActionOutcome, at now: Date, panelOpen: Bool) {
-        guard actions.contains(action) else { return }
+        guard let run = runs.removeValue(forKey: id), actions.contains(run.action) else { return }
         var unseen = false
         if case .failed = outcome { unseen = !panelOpen }
-        results[action] = Result(outcome: outcome, at: now, unseen: unseen)
-        lastResult = action
+        results[run.action] = Result(outcome: outcome, at: now, unseen: unseen)
+        lastResult = run.action
     }
 
     /// The panel opened: every failure has been seen.
@@ -294,114 +287,6 @@ public enum QuickActionText {
     public static func logOutput(_ output: String) -> String {
         guard output.count > logOutputLimit else { return output }
         return String(output.prefix(logOutputLimit)) + " … (first \(logOutputLimit) of \(output.count) characters)"
-    }
-}
-
-/// Follows one dictation that a quick-action button started or stopped, so
-/// the button shows what really happened: the recording started, the
-/// recorder failed (also after it started), the transcript was pasted or
-/// kept, or the stop failed. The controls widget (W8) runs the dictation;
-/// this type only reads its phase and its notice after each change.
-public struct QuickActionDictationWatch: Equatable, Sendable {
-    public enum Stage: Equatable, Sendable {
-        /// The click asked for a recording; it has not started yet (the
-        /// recorder starts, or macOS asks for the Microphone permission).
-        case starting
-        /// The recording runs.
-        case recording
-        /// The recording stopped; the transcription runs.
-        case stopping
-    }
-
-    public let action: QuickAction
-    public let language: DictationLanguage
-    public private(set) var stage: Stage
-    /// Notices older than this belong to an earlier dictation.
-    public private(set) var since: Date
-    /// The click that waits for its result; `nil` after the result.
-    public private(set) var run: QuickActionRunID?
-
-    /// A watch for a click. `before` is the dictation phase just before the
-    /// click: idle means the click starts a recording, recording means it
-    /// stops one. A click while a transcription runs changes nothing; its
-    /// outcome comes from `busyOutcome`.
-    public init?(action: QuickAction, language: DictationLanguage, before: DictationPhase, run: QuickActionRunID, at now: Date) {
-        self.action = action
-        self.language = language
-        self.since = now
-        self.run = run
-        switch before {
-        case .idle: stage = .starting
-        case .recording: stage = .stopping
-        case .transcribing: return nil
-        }
-    }
-
-    public static func busyOutcome(_ phase: DictationPhase) -> QuickActionOutcome {
-        .done("still transcribing \(phase.language?.rawValue ?? ""); wait for the paste")
-    }
-
-    /// One result to show, and whether the watch goes on.
-    public struct Step: Equatable, Sendable {
-        /// `run` set: the result ends that click; `nil`: a result without a
-        /// click (a later failure).
-        public var outcome: QuickActionOutcome?
-        public var run: QuickActionRunID?
-        public var keep: Bool
-    }
-
-    /// Reads the dictation state after a change. `notice` is the controls
-    /// widget's last notice (any age). A start that shows no recording and
-    /// no notice after `startLimit` failed, unless macOS still asks for the
-    /// Microphone permission (`permissionPending`).
-    public mutating func step(phase: DictationPhase, notice: DictationNotice?, now: Date,
-                              startLimit: TimeInterval = 5, permissionPending: Bool = false) -> Step {
-        let fresh = notice.flatMap { $0.at >= since ? $0 : nil }
-        func end(_ o: QuickActionOutcome?) -> Step {
-            let r = run
-            run = nil
-            return Step(outcome: o, run: r, keep: false)
-        }
-        func fromNotice(default d: QuickActionOutcome?) -> QuickActionOutcome? {
-            guard let fresh else { return d }
-            return fresh.isError ? .failed(fresh.text) : .done(fresh.text)
-        }
-        switch (stage, phase) {
-        case (.starting, .recording(let l, _)):
-            stage = .recording
-            let r = run
-            run = nil
-            return Step(outcome: .done("recording \(l.rawValue)"), run: r, keep: true)
-        case (.starting, .transcribing), (.recording, .transcribing):
-            stage = .stopping
-            return Step(outcome: nil, run: nil, keep: true)
-        case (.starting, .idle):
-            // Nothing yet (macOS may still ask for the permission), or the
-            // start failed with a notice.
-            if fresh != nil { return end(fromNotice(default: nil)) }
-            if permissionPending { return Step(outcome: nil, run: nil, keep: true) }
-            if now.timeIntervalSince(since) >= startLimit { return end(.failed("the recording did not start")) }
-            return Step(outcome: nil, run: nil, keep: true)
-        case (.recording, .idle):
-            // The recording ended without a stop click here: a failure of
-            // the recorder, or a stop that ended at once.
-            return end(fromNotice(default: nil))
-        case (.stopping, .idle):
-            return end(fromNotice(default: .done("stopped")))
-        case (.recording, .recording), (.stopping, .transcribing):
-            return Step(outcome: nil, run: nil, keep: true)
-        case (.stopping, .recording):
-            // A new recording started (a key) before this watch saw the end.
-            return end(fromNotice(default: .done("stopped")))
-        }
-    }
-
-    /// A second click on the button of a running recording: the watch
-    /// follows the stop.
-    public mutating func stopClicked(run: QuickActionRunID, at now: Date) {
-        stage = .stopping
-        since = now
-        self.run = run
     }
 }
 

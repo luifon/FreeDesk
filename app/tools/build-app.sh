@@ -68,11 +68,7 @@ cp .build/release/FreeDeskDockGuard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
 install -m 0755 ../tools/freedesk-off "$STAGE/Contents/Resources/freedesk-off"
 install -m 0755 ../tools/freedesk-on "$STAGE/Contents/Resources/freedesk-on"
 
-# Every usage string the later parts need is written now, so the bundle keeps
-# one shape: Calendars (meetings), Microphone (the dictation recorder runs as a
-# child process of FreeDesk, so macOS attributes the microphone to FreeDesk),
-# Apple Events (Spotify control). Accessibility and Screen Recording have no
-# Info.plist string; the app asks for them at runtime.
+# Bundle usage strings for Calendars and Apple Events (Spotify control).
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -100,8 +96,6 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <string>FreeDesk shows your next meetings in the notch and the Dock.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>FreeDesk shows your next meetings in the notch and the Dock.</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>FreeDesk records audio for dictation from one press of a dictation key to the next.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>FreeDesk controls Spotify playback from its Dock widget.</string>
 </dict>

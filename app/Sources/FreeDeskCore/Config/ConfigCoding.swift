@@ -36,7 +36,6 @@ extension FreeDeskConfig {
         if let items = r.list("quickActions") {
             c.quickActions = items.compactMap { QuickAction.read($1, path: $0, sink: sink) }
         }
-        if let o = r.object("dictation") { c.dictation = DictationSettings.read(o) }
         if let o = r.object("notch") {
             c.notch = NotchSettings(enabled: o.bool("enabled", default: true),
                                     pages: o.stringList("pages", default: NotchSettings().pages))
@@ -66,7 +65,6 @@ extension FreeDeskConfig {
         for a in actions { actionsObject[a.id] = .object(JSONObject([("command", .strings(a.command))])) }
         o["actions"] = .object(actionsObject)
         o["quickActions"] = .array(quickActions.map { $0.json() })
-        o["dictation"] = dictation.json()
         o["notch"] = .object(JSONObject([("enabled", .bool(notch.enabled)), ("pages", .strings(notch.pages))]))
         return unknownKeys.applied(to: .object(o))
     }
@@ -79,15 +77,20 @@ extension JSONValue {
 // MARK: - Codable
 
 /// `FreeDeskConfig` can pass through `JSONDecoder` and `JSONEncoder`. Decoding
-/// applies the same checks as `ConfigLoader` (types and `ConfigValidator`;
-/// unknown keys are kept) and throws `DecodingError.dataCorrupted` that lists
-/// every issue. FreeDesk's own file handling uses `ConfigLoader`, which also
-/// reports line numbers and runs migrations.
+/// uses the same migrations and validation as `DocumentLoader` and keeps
+/// unknown keys. It throws `DecodingError.dataCorrupted` for an invalid
+/// document. FreeDesk’s file loader also reports line numbers.
 extension FreeDeskConfig: Codable {
     public init(from decoder: Decoder) throws {
         let value = try JSONValue(from: decoder)
         let sink = IssueSink()
-        let config = FreeDeskConfig.read(value, sink: sink)
+        let migrated: ConfigMigrator.Result
+        do {
+            migrated = try ConfigMigrator.standard.migrate(value)
+        } catch {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: error.description))
+        }
+        let config = FreeDeskConfig.read(migrated.document, sink: sink)
         let issues = sink.issues + ConfigValidator.validate(config)
         guard issues.isEmpty else {
             throw DecodingError.dataCorrupted(.init(
@@ -493,20 +496,5 @@ extension QuickAction {
         if let workspace { o["workspace"] = .string(workspace) }
         if let timeout { o["timeout"] = .int(timeout) }
         return .object(o)
-    }
-}
-
-extension DictationSettings {
-    static func read(_ r: ObjectReader) -> DictationSettings {
-        var d = DictationSettings()
-        d.pt = r.string("pt", default: d.pt)
-        d.en = r.string("en", default: d.en)
-        d.command = r.stringList("command", default: d.command)
-        r.finish()
-        return d
-    }
-
-    func json() -> JSONValue {
-        .object(JSONObject([("pt", .string(pt)), ("en", .string(en)), ("command", .strings(command))]))
     }
 }

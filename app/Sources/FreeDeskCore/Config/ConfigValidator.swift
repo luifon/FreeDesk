@@ -15,7 +15,6 @@ public enum ConfigValidator {
         validateWidgets(c, &v)
         validateActions(c, &v)
         validateQuickActions(c, &v)
-        validateDictation(c, &v)
         validateNotch(c, &v)
         validateHotkeysUnique(c, &v)
         return v.issues
@@ -402,16 +401,7 @@ public enum ConfigValidator {
         }
     }
 
-    // MARK: Dictation, notch, hotkeys
-
-    static func validateDictation(_ c: FreeDeskConfig, _ v: inout Collector) {
-        for (key, text) in [("pt", c.dictation.pt), ("en", c.dictation.en)] where !text.isEmpty {
-            do { _ = try Hotkey.parse(text) } catch { v.add("dictation.\(key)", "\"\(text)\" \(error)") }
-        }
-        if let program = c.dictation.command.first, isBlank(program) {
-            v.add("dictation.command[0]", "the program must not be empty")
-        }
-    }
+    // MARK: Notch and hotkeys
 
     static func validateNotch(_ c: FreeDeskConfig, _ v: inout Collector) {
         if c.notch.pages.isEmpty { v.add("notch.pages", "needs at least one page") }
@@ -433,8 +423,7 @@ public enum ConfigValidator {
 
     /// Two settings must not use the same hotkey.
     static func validateHotkeysUnique(_ c: FreeDeskConfig, _ v: inout Collector) {
-        var entries: [(String, String)] = c.workspaces.enumerated().map { ("workspaces[\($0.offset)].shortcut", $0.element.shortcut) }
-        entries += [("dictation.pt", c.dictation.pt), ("dictation.en", c.dictation.en)]
+        let entries: [(String, String)] = c.workspaces.enumerated().map { ("workspaces[\($0.offset)].shortcut", $0.element.shortcut) }
         var owner: [Hotkey: String] = [:]
         for (path, text) in entries {
             guard let key = try? Hotkey.parse(text) else { continue }

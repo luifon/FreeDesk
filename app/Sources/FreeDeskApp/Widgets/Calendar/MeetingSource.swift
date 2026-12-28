@@ -39,5 +39,4 @@ enum MeetingColors {
     }
 
     /// The recording text: the mock's `#ff5b4f`.
-    static let recording = NSColor(hex: 0xff5b4f)
 }

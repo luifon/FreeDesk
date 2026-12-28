@@ -101,7 +101,7 @@ enum WidgetRegistry {
     /// Built-in widgets that the host makes at start and not only when a
     /// tile asks for them, because they do work while no Dock shows them
     /// (the focus timer reports a phase end in every workspace; the controls
-    /// widget owns the dictation keys and the microphone mute; the
+    /// widget manages microphone mute; the
     /// screenshots widget copies new screenshots to the clipboard; the
     /// quick-note widget prunes done notes from its queue file).
     static let background: Set<String> = [BuiltInWidget.focus.rawValue, BuiltInWidget.controls.rawValue,

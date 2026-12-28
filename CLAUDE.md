@@ -14,8 +14,8 @@ earlier work on it.
 - Synthetic data for screenshots: start the binary with `FREEDESK_MOCK=1`;
   add `FREEDESK_MOCK_EXPAND=1` and `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
   to open a page.
-  `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the meeting urgency and
-  `FREEDESK_MOCK_CONTROLS=recording-pt` the dictation state (`docs/notch.md`).
+  `FREEDESK_MOCK_CALENDAR=<later|12m|3m|live>` sets the meeting urgency.
+  `FREEDESK_MOCK_CONTROLS=muted` shows muted audio controls (`docs/controls.md`).
 - Recordings for other people: `tools/freedesk-demo start|step|stop`
   (`docs/demo.md`): synthetic data, a separate demo folder, only demo apps.
 

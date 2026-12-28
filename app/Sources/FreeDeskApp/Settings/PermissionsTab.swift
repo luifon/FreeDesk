@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import AVFoundation
 import Carbon
 import EventKit
 import SwiftUI
@@ -12,17 +11,15 @@ enum Permission: String, CaseIterable, Identifiable, Sendable {
     case calendars = "Calendars (full access)"
     case screenRecording = "Screen Recording"
     case automationSpotify = "Automation (Spotify)"
-    case microphone = "Microphone"
 
     var id: String { rawValue }
 
     var usedBy: String {
         switch self {
-        case .accessibility: return "Dock window actions, workspaces, keeping windows above the Dock, badges, pasting dictation, the ⌥Space fallback"
+        case .accessibility: return "Dock window actions, workspaces, keeping windows above the Dock, badges"
         case .calendars: return "Calendar widget, notch meetings"
         case .screenRecording: return "Window titles of other apps, window preview images"
         case .automationSpotify: return "Spotify widget"
-        case .microphone: return "Dictation"
         }
     }
 
@@ -34,7 +31,6 @@ enum Permission: String, CaseIterable, Identifiable, Sendable {
         case .calendars: anchor = "Privacy_Calendars"
         case .screenRecording: anchor = "Privacy_ScreenCapture"
         case .automationSpotify: anchor = "Privacy_Automation"
-        case .microphone: anchor = "Privacy_Microphone"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!
     }
@@ -83,12 +79,6 @@ enum Permission: String, CaseIterable, Identifiable, Sendable {
             case OSStatus(procNotFound): return .unknown("Spotify is not running; state unknown")
             case let other: return .unknown("unknown (status \(other))")
             }
-        case .microphone:
-            switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: return .granted
-            case .notDetermined: return .notAsked
-            default: return .denied
-            }
         }
     }
 
@@ -110,8 +100,6 @@ enum Permission: String, CaseIterable, Identifiable, Sendable {
                 _ = Self.automationStatus(ask: true)
                 Task { @MainActor in completion() }
             }
-        case .microphone:
-            AVCaptureDevice.requestAccess(for: .audio) { _ in Task { @MainActor in completion() } }
         }
     }
 

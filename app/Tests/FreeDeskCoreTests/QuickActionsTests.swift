@@ -15,12 +15,10 @@ final class QuickActionsTests: XCTestCase {
 
     private let backup = QuickAction(label: "Run backup", icon: "gearshape", action: .command(["example-backup", "--all"]))
     private let failing = QuickAction(label: "Fail", icon: "xmark", action: .shell("exit 3"))
-    private let dictate = QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt"))
 
     // MARK: Resolving
 
     func testBuiltInResolvesToItsAction() {
-        XCTAssertEqual(step(dictate), .builtIn(.dictatePt, workspace: nil))
         XCTAssertEqual(step(QuickAction(label: "F", icon: "timer", action: .builtIn("focus-start"))), .builtIn(.focusStart, workspace: nil))
         XCTAssertEqual(step(QuickAction(label: "W", icon: "rectangle", action: .builtIn("switch-workspace"), workspace: "personal")),
                        .builtIn(.switchWorkspace, workspace: "personal"))
@@ -196,16 +194,6 @@ final class QuickActionsTests: XCTestCase {
         XCTAssertEqual(board.status(1, at: t0), .idle)
     }
 
-    func testRecordWithoutARun() {
-        var board = QuickActionBoard(actions: [dictate])
-        board.record(dictate, outcome: .failed("Recording stopped: exit status 1"), at: t0, panelOpen: false)
-        XCTAssertEqual(board.status(0, at: t0), .failed("Recording stopped: exit status 1", at: t0))
-        XCTAssertTrue(board.showsUnseenFailure(at: t0))
-        board.record(backup, outcome: .done("x"), at: t0, panelOpen: true)
-        XCTAssertEqual(board.resultLine(at: t0)?.text, "Dictate pt failed: Recording stopped: exit status 1",
-                       "a result of a button that is not configured is dropped")
-    }
-
     // MARK: Environment, paths, logging
 
     func testEnvironmentPassesOnlyTheListedVariables() {
@@ -306,87 +294,8 @@ final class QuickActionsTests: XCTestCase {
         XCTAssertTrue(issues.contains("quickActions[4].timeout: must be from 1 to 600 seconds"), "\(issues)")
     }
 
-    /// A new install has no dictation command, so its buttons are the
-    /// built-in actions that work without setup.
     func testDefaultConfigurationHasOnlyButtonsThatWorkWithoutSetup() {
         XCTAssertEqual(FreeDeskConfig.defaults.quickActions.map(\.action),
                        [.builtIn("focus-start"), .builtIn("mic-mute"), .builtIn("switch-workspace"), .builtIn("dock-settings")])
-    }
-}
-
-/// W7 review: a dictation started or stopped by a button follows the
-/// controls widget until its real end.
-final class QuickActionDictationWatchTests: XCTestCase {
-    private let t = Date(timeIntervalSince1970: 1_800_000_000)
-    private let button = QuickAction(label: "Dictate pt", icon: "mic", action: .builtIn("dictate-pt"))
-    private let run = QuickActionRunID(value: 7)
-    private func notice(_ text: String, error: Bool, at s: TimeInterval) -> DictationNotice {
-        DictationNotice(text: text, isError: error, at: t.addingTimeInterval(s))
-    }
-
-    func testStartThenRecorderFailsLater() throws {
-        var w = try XCTUnwrap(QuickActionDictationWatch(action: button, language: .pt, before: .idle, run: run, at: t))
-        // Nothing yet: the button keeps running.
-        XCTAssertEqual(w.step(phase: .idle, notice: nil, now: t), .init(outcome: nil, run: nil, keep: true))
-        let started = w.step(phase: .recording(.pt, since: t), notice: nil, now: t.addingTimeInterval(0.2))
-        XCTAssertEqual(started, .init(outcome: .done("recording pt"), run: run, keep: true))
-        // The recorder exits with an error: a result without a click.
-        let failed = w.step(phase: .idle, notice: notice("Recording stopped: exit status 1", error: true, at: 3), now: t.addingTimeInterval(3))
-        XCTAssertEqual(failed, .init(outcome: .failed("Recording stopped: exit status 1"), run: nil, keep: false))
-    }
-
-    func testStartFailsAtOnceOrNeverStarts() throws {
-        var w = try XCTUnwrap(QuickActionDictationWatch(action: button, language: .pt, before: .idle, run: run, at: t))
-        let old = notice("Pasted 4 characters (pt)", error: false, at: -60)
-        XCTAssertEqual(w.step(phase: .idle, notice: old, now: t.addingTimeInterval(1)).outcome, nil, "an older notice is ignored")
-        XCTAssertEqual(w.step(phase: .idle, notice: nil, now: t.addingTimeInterval(6), permissionPending: true).outcome, nil,
-                       "waits while macOS asks for the permission")
-        XCTAssertEqual(w.step(phase: .idle, notice: nil, now: t.addingTimeInterval(6)),
-                       .init(outcome: .failed("the recording did not start"), run: run, keep: false))
-
-        var w2 = try XCTUnwrap(QuickActionDictationWatch(action: button, language: .pt, before: .idle, run: run, at: t))
-        XCTAssertEqual(w2.step(phase: .idle, notice: notice("Recording did not start: exit status 2", error: true, at: 0.5),
-                               now: t.addingTimeInterval(0.5)),
-                       .init(outcome: .failed("Recording did not start: exit status 2"), run: run, keep: false))
-    }
-
-    func testStopEndsWithThePasteOrTheKeptText() throws {
-        var w = try XCTUnwrap(QuickActionDictationWatch(action: button, language: .pt, before: .idle, run: run, at: t))
-        _ = w.step(phase: .recording(.pt, since: t), notice: nil, now: t)
-        let stop = QuickActionRunID(value: 8)
-        w.stopClicked(run: stop, at: t.addingTimeInterval(5))
-        XCTAssertEqual(w.step(phase: .transcribing(.pt, since: t), notice: nil, now: t.addingTimeInterval(5)).outcome, nil)
-        let kept = notice("Not pasted: the focus moved from Notes to Mail", error: true, at: 8)
-        XCTAssertEqual(w.step(phase: .idle, notice: kept, now: t.addingTimeInterval(8)),
-                       .init(outcome: .failed("Not pasted: the focus moved from Notes to Mail"), run: stop, keep: false))
-
-        var w2 = try XCTUnwrap(QuickActionDictationWatch(action: button, language: .pt, before: .recording(.pt, since: t), run: run, at: t))
-        XCTAssertEqual(w2.step(phase: .idle, notice: notice("Pasted 12 characters (pt)", error: false, at: 2), now: t.addingTimeInterval(2)),
-                       .init(outcome: .done("Pasted 12 characters (pt)"), run: run, keep: false))
-    }
-
-    func testClickWhileTranscribing() {
-        XCTAssertNil(QuickActionDictationWatch(action: button, language: .pt, before: .transcribing(.en, since: t), run: run, at: t))
-        XCTAssertEqual(QuickActionDictationWatch.busyOutcome(.transcribing(.en, since: t)),
-                       .done("still transcribing en; wait for the paste"))
-    }
-}
-
-/// W7 review: the transcript goes only to the app that had focus at the
-/// press.
-final class DictationPasteTargetTests: XCTestCase {
-    private let notes = DictationPasteTarget(pid: 100, name: "Notes")
-    private let mail = DictationPasteTarget(pid: 200, name: "Mail")
-    private let own = DictationPasteTarget(pid: 300, name: "FreeDesk")
-
-    func testPasteOnlyIntoTheTarget() {
-        XCTAssertEqual(DictationDelivery.decide(secureInput: .off, accessibility: true, target: notes, front: notes, ownPid: 300), .paste)
-        XCTAssertEqual(DictationDelivery.decide(secureInput: .off, accessibility: true, target: notes, front: own, ownPid: 300),
-                       .activateThenPaste(notes), "FreeDesk's panel had focus: bring the target back first")
-        XCTAssertEqual(DictationDelivery.decide(secureInput: .off, accessibility: true, target: notes, front: mail, ownPid: 300),
-                       .keep(reason: "the focus moved from Notes to Mail"))
-        XCTAssertEqual(DictationDelivery.decide(secureInput: .off, accessibility: true, target: nil, front: mail, ownPid: 300), .paste)
-        XCTAssertEqual(DictationDelivery.decide(secureInput: .off, accessibility: false, target: notes, front: notes, ownPid: 300),
-                       .keep(reason: "FreeDesk needs Accessibility to paste"))
     }
 }

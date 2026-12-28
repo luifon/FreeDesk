@@ -2,253 +2,6 @@ import Foundation
 import Testing
 @testable import FreeDeskCore
 
-// MARK: - Dictation state machine
-
-@Suite struct DictationMachineTests {
-    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-    let cmd = ["/usr/local/bin/dictate"]
-
-    /// Starts a recording and reports that `start` ended.
-    func recording(_ language: DictationLanguage = .pt) -> DictationMachine {
-        var m = DictationMachine()
-        _ = m.press(language, trigger: .key, command: cmd, now: t0)
-        _ = m.startFinished(run: 1, failure: nil, now: t0)
-        return m
-    }
-
-    @Test func keyStartsRecordingInItsLanguage() {
-        var m = DictationMachine()
-        #expect(m.press(.pt, trigger: .key, command: cmd, now: t0) == .runStart(run: 1, argv: cmd + ["start"]))
-        #expect(m.phase == .recording(.pt, since: t0))
-    }
-
-    @Test func eitherKeyStopsAndTheStartingLanguageStays() {
-        var m = recording(.pt)
-        #expect(m.press(.en, trigger: .key, command: cmd, now: t0 + 5) == .runStop(.pt, run: 1, argv: cmd + ["stop", "pt"]))
-        #expect(m.phase == .transcribing(.pt, since: t0 + 5))
-    }
-
-    @Test func pressesWhileTranscribingAreIgnored() {
-        var m = recording()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 1)
-        #expect(m.press(.en, trigger: .key, command: cmd, now: t0 + 2) == .none)
-        #expect(m.phase.isTranscribing)
-    }
-
-    @Test func stopBeforeStartEndedWaitsForStart() {
-        var m = DictationMachine()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0)
-        // A fast second press while `start` still runs.
-        #expect(m.press(.pt, trigger: .key, command: cmd, now: t0 + 0.1) == .none)
-        #expect(m.stopPending)
-        #expect(m.phase.isTranscribing)
-        // A stop result cannot arrive before the stop was sent.
-        #expect(m.stopFinished(run: 1, outcome: .success("x"), now: t0 + 0.2) == nil)
-        #expect(m.startFinished(run: 1, failure: nil, now: t0 + 0.3) == .runStop(.pt, run: 1, argv: cmd + ["stop", "pt"]))
-        #expect(m.stopFinished(run: 1, outcome: .success("olá"), now: t0 + 2) == "olá")
-    }
-
-    @Test func failedStartWithAWaitingStopEndsTheRecording() {
-        var m = DictationMachine()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0)
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 0.1)
-        #expect(m.startFinished(run: 1, failure: "exit status 1", now: t0 + 0.2) == .none)
-        #expect(m.phase == .idle)
-        #expect(m.notice?.isError == true)
-    }
-
-    @Test func commandIsFixedForTheRecording() {
-        var m = DictationMachine()
-        _ = m.press(.en, trigger: .key, command: ["/old/dictate"], now: t0)
-        _ = m.startFinished(run: 1, failure: nil, now: t0)
-        // Settings cleared or replaced the command during the recording.
-        #expect(m.press(.en, trigger: .key, command: [], now: t0 + 1) == .runStop(.en, run: 1, argv: ["/old/dictate", "stop", "en"]))
-        var n = DictationMachine()
-        _ = n.press(.pt, trigger: .key, command: ["/old/dictate"], now: t0)
-        #expect(n.stopAtQuit == ["/old/dictate", "stop", "pt"])
-    }
-
-    @Test func stopAtQuitOnlyWhileTheRecorderRuns() {
-        var m = recording()
-        #expect(m.stopAtQuit == cmd + ["stop", "pt"])
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 1)   // stop runs
-        #expect(m.stopAtQuit == nil)
-        #expect(DictationMachine().stopAtQuit == nil)
-    }
-
-    @Test func secureInputBlocksKeysButNotButtons() {
-        var m = DictationMachine()
-        #expect(m.press(.pt, trigger: .key, command: cmd, secureInput: .on(holder: "Example Terminal"), now: t0) == .none)
-        #expect(m.phase == .idle)
-        #expect(m.notice?.text.contains("held by Example Terminal") == true)
-        #expect(m.press(.pt, trigger: .button, command: cmd, secureInput: .on(holder: nil), now: t0) == .runStart(run: 1, argv: cmd + ["start"]))
-        _ = m.startFinished(run: 1, failure: nil, now: t0)
-        // Stopping is allowed: the paste is checked separately.
-        #expect(m.press(.pt, trigger: .key, command: cmd, secureInput: .on(holder: nil), now: t0 + 1) != .none)
-    }
-
-    @Test func deliveryNeverPastesDuringSecureInputOrWithoutAccessibility() {
-        #expect(DictationDelivery.decide(secureInput: .off, accessibility: true) == .paste)
-        if case .keep(let reason) = DictationDelivery.decide(secureInput: .on(holder: "Example App"), accessibility: true) {
-            #expect(reason.contains("Secure Input"))
-        } else {
-            Issue.record("pasted during Secure Input")
-        }
-        #expect(DictationDelivery.decide(secureInput: .off, accessibility: false) != .paste)
-    }
-
-    @Test func unpastedTextIsKeptUntilCopiedOrANewRecording() {
-        var m = recording()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 1)
-        let text = m.stopFinished(run: 1, outcome: .success("segredo"), now: t0 + 2)
-        m.keepUnpasted(text!, reason: "Secure Input is on", now: t0 + 2)
-        #expect(m.unpasted == "segredo")
-        _ = m.press(.pt, trigger: .button, command: cmd, now: t0 + 3)
-        #expect(m.unpasted == nil)
-    }
-
-    @Test func transcriptKeepsLeadingAndDropsTrailingWhiteSpace() {
-        var m = recording()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 3)
-        #expect(m.stopFinished(run: 1, outcome: .success("  Olá mundo. \n\n  "), now: t0 + 6) == "  Olá mundo.")
-        #expect(m.phase == .idle)
-    }
-
-    @Test func emptyTranscriptMeansNoSpeech() {
-        var m = recording(.en)
-        _ = m.press(.en, trigger: .key, command: cmd, now: t0 + 1)
-        #expect(m.stopFinished(run: 1, outcome: .success(" \n"), now: t0 + 2) == nil)
-        #expect(m.notice?.text == "No speech detected (en)")
-    }
-
-    @Test func noCommandGivesAMessageAndNoRun() {
-        var m = DictationMachine()
-        #expect(m.press(.pt, trigger: .key, command: [], now: t0) == .none)
-        #expect(m.phase == .idle)
-        #expect(m.notice?.isError == true)
-    }
-
-    @Test func failedStopKeepsNothingToPaste() {
-        var m = recording()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0 + 1)
-        #expect(m.stopFinished(run: 1, outcome: .failure(DictationFailure("stopped after 600 s")), now: t0 + 2) == nil)
-        #expect(m.notice?.isError == true)
-    }
-
-    @Test func lateResultOfAnEarlierRunIsIgnored() {
-        var m = DictationMachine()
-        _ = m.press(.pt, trigger: .key, command: cmd, now: t0)
-        _ = m.startFinished(run: 1, failure: "boom", now: t0)
-        _ = m.press(.en, trigger: .key, command: cmd, now: t0 + 1)       // run 2
-        #expect(m.startFinished(run: 1, failure: "late", now: t0 + 2) == .none)
-        #expect(m.phase == .recording(.en, since: t0 + 1))
-        _ = m.startFinished(run: 2, failure: nil, now: t0 + 2)
-        _ = m.press(.en, trigger: .key, command: cmd, now: t0 + 3)
-        #expect(m.stopFinished(run: 1, outcome: .success("old"), now: t0 + 4) == nil)
-        #expect(m.stopFinished(run: 2, outcome: .success("new"), now: t0 + 4) == "new")
-    }
-
-    @Test func noticeExpires() {
-        var m = DictationMachine()
-        m.setNotice("x", isError: false, now: t0)
-        #expect(m.visibleNotice(now: t0 + 5) != nil)
-        #expect(m.visibleNotice(now: t0 + DictationNotice.lifetime + 1) == nil)
-    }
-
-    @Test func elapsedText() {
-        #expect(DictationDisplay.elapsed(since: t0, now: t0 + 7) == "0:07")
-        #expect(DictationDisplay.elapsed(since: t0, now: t0 + 125) == "2:05")
-        #expect(DictationDisplay.elapsed(since: t0, now: t0 + 3723) == "1:02:03")
-        #expect(DictationDisplay.elapsed(since: t0, now: t0 - 3) == "0:00")
-    }
-}
-
-// MARK: - Clipboard
-
-@Suite struct ClipboardRestoreTests {
-    @Test func restoredAfterTheDelayWhenUnchanged() {
-        var c = ClipboardRestore<String>()
-        let s = c.snapshotForPaste(currentChangeCount: 10) { "earlier" }
-        c.didWrite(s, changeCount: 11)
-        #expect(c.restoreDue(changeCount: 11, current: 11) == "earlier")
-        #expect(!c.hasPending)
-    }
-
-    @Test func aNewerCopyIsKept() {
-        var c = ClipboardRestore<String>()
-        c.didWrite(c.snapshotForPaste(currentChangeCount: 10) { "earlier" }, changeCount: 11)
-        #expect(c.restoreDue(changeCount: 11, current: 12) == nil)
-    }
-
-    @Test func overlappingPastesKeepTheFirstSnapshot() {
-        var c = ClipboardRestore<String>()
-        c.didWrite(c.snapshotForPaste(currentChangeCount: 10) { "earlier" }, changeCount: 11)
-        // The second paste comes before the first restore: the clipboard
-        // holds FreeDesk's first transcript, which must not be saved.
-        let second = c.snapshotForPaste(currentChangeCount: 11) { "first transcript" }
-        #expect(second == "earlier")
-        c.didWrite(second, changeCount: 12)
-        #expect(c.restoreDue(changeCount: 11, current: 12) == nil)    // the first timer
-        #expect(c.restoreDue(changeCount: 12, current: 12) == "earlier")
-    }
-
-    @Test func quitPutsTheSnapshotBack() {
-        var c = ClipboardRestore<String>()
-        c.didWrite(c.snapshotForPaste(currentChangeCount: 1) { "a copied file" }, changeCount: 2)
-        #expect(c.restoreAtQuit(current: 2) == "a copied file")
-        #expect(c.restoreAtQuit(current: 2) == nil)
-        var d = ClipboardRestore<String>()
-        d.didWrite("x", changeCount: 2)
-        #expect(d.restoreAtQuit(current: 3) == nil)    // the user copied something newer
-    }
-}
-
-// MARK: - Keys and Secure Input
-
-@Suite struct DictationKeysTests {
-    @Test func defaultKeysMatchExactModifiers() {
-        let keys = DictationKeys(DictationSettings())
-        #expect(keys.problems.isEmpty)
-        #expect(keys.match(keyCode: 0x31, flags: 0x80000) == .pt)
-        #expect(keys.match(keyCode: 0x31, flags: 0x80000 | 0x20000) == .en)
-        #expect(keys.match(keyCode: 0x31, flags: 0x80000 | 0x100000) == nil)
-        #expect(keys.match(keyCode: 0x31, flags: 0) == nil)
-        #expect(keys.match(keyCode: 0x31, flags: 0x80000 | 0x10000 | 0x800000) == .pt)
-        #expect(keys.match(keyCode: 0x00, flags: 0x80000) == nil)
-    }
-
-    @Test func emptyKeyIsOffAndBadKeyIsReported() {
-        let keys = DictationKeys(DictationSettings(pt: "", en: "opt+bogus", command: []))
-        #expect(keys.pt == nil)
-        #expect(keys.en == nil)
-        #expect(keys.problems.count == 1)
-    }
-
-    @Test func duplicateKeyKeepsPortuguese() {
-        let keys = DictationKeys(DictationSettings(pt: "ctrl+d", en: "ctrl+d", command: []))
-        #expect(keys.pt != nil)
-        #expect(keys.en == nil)
-        #expect(keys.problems.count == 1)
-    }
-
-    @Test func secureInputPausesEveryConfiguredKey() {
-        #expect(DictationKeys(DictationSettings()).pausedBySecureInput == [.pt, .en])
-        #expect(DictationKeys(DictationSettings(pt: "", en: "cmd+shift+d", command: [])).pausedBySecureInput == [.en])
-    }
-
-    @Test func secureInputMessageAndHolder() {
-        let key = Hotkey(modifiers: [.option], key: "space")
-        let text = SecureInputText.message(holder: "Terminal", paused: [key])
-        #expect(text.contains("held by Terminal"))
-        #expect(text.contains("⌥Space paused"))
-        #expect(!SecureInputText.message(holder: nil, paused: [key]).contains("held by"))
-        #expect(SecureInputText.holderPid(NSNumber(value: 412)) == 412)
-        #expect(SecureInputText.holderPid("  87 ") == 87)
-        #expect(SecureInputText.holderPid(NSNumber(value: 0)) == nil)
-        #expect(SecureInputText.holderPid(nil) == nil)
-    }
-}
-
 // MARK: - Audio
 
 /// A fake audio system: devices with input controls and the default outputs.
@@ -538,7 +291,7 @@ final class FakeAudio: AudioHardware {
     }
 }
 
-// MARK: - Command runner (dictation needs)
+// MARK: - Command runner
 
 @Suite struct CommandRunnerGroupTests {
     let env = ["PATH": "/usr/bin:/bin"]
@@ -566,8 +319,8 @@ final class FakeAudio: AudioHardware {
     }
 
     @Test func aBackgroundProcessOfASuccessfulCommandKeepsRunning() throws {
-        let pidFile = tempFile("recorder")
-        // Like `nucleus-dictate start`: a recorder with its own output.
+        let pidFile = tempFile("background")
+        // The background process redirects both output streams.
         let r = CommandRunner.runSync(program: "/bin/sh",
                                       arguments: ["-c", "nohup sleep 30 >/dev/null 2>&1 & echo $! > \(pidFile.path)"],
                                       environment: env, timeout: 5)
@@ -587,7 +340,7 @@ final class FakeAudio: AudioHardware {
         #expect(Date().timeIntervalSince(started) < 4)
     }
 
-    @Test func overflowIsAFailureForDictation() {
+    @Test func overflowCanBeConfiguredAsAFailure() {
         let options = CommandRunner.Options(captureLimit: 1000, overflow: .fail, trim: false)
         let r = CommandRunner.runSync(program: "/bin/sh", arguments: ["-c", "head -c 5000 /dev/zero | tr '\\\\0' a"],
                                       environment: env, timeout: 10, options: options)

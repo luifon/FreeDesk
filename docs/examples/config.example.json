@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "workspaces": [
     {
       "id": "work",
@@ -118,7 +118,7 @@
     "tasks.open": { "command": ["/usr/local/bin/example-tasks", "open", "{itemId}"] }
   },
   "quickActions": [
-    { "label": "Dictate pt", "icon": "mic", "builtIn": "dictate-pt" },
+    { "label": "Mute microphones", "icon": "mic.slash", "builtIn": "mic-mute" },
     {
       "label": "Run backup",
       "icon": "gearshape",
@@ -133,10 +133,5 @@
       "workspace": "personal"
     }
   ],
-  "dictation": {
-    "pt": "opt+space",
-    "en": "opt+shift+space",
-    "command": ["/usr/local/bin/example-dictate"]
-  },
   "notch": { "enabled": true, "pages": ["meetings", "news", "weather", "finance"] }
 }

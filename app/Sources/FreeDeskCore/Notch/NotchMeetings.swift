@@ -290,8 +290,7 @@ public enum NotchMeetings {
 
 // MARK: Bar
 
-/// What the collapsed notch bar shows. A dictation recording comes first;
-/// then the next meeting; then a message.
+/// The next meeting or a status message on the collapsed notch bar.
 public struct NotchBarState: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         /// The meetings page is not configured: an empty black bar.
@@ -302,18 +301,12 @@ public struct NotchBarState: Equatable, Sendable {
         /// left, the calendar name and the countdown at the right in the
         /// calendar color.
         case meeting
-        /// "● REC pt" and the elapsed time, in red on the black bar.
-        case recording
-        /// The recording stopped and the dictation command is turning it
-        /// into text.
-        case transcribing
     }
 
     public var kind: Kind
     public var left: String
     public var right: String
-    /// The background: the meeting's urgency; `.calm` (black) for the other
-    /// kinds, so the red recording text stays readable.
+    /// The background follows meeting urgency and is black for other kinds.
     public var urgency: MeetingUrgency
     /// The next meeting's calendar color (only for `.meeting`).
     public var calendarColor: HexColor?
@@ -342,16 +335,7 @@ public struct NotchBarState: Equatable, Sendable {
     /// `message` is shown when there is no meeting to show (for example
     /// "No calendar access"); `nil` with `showsMeetings` false gives an
     /// empty bar.
-    public static func make(dictation: DictationPhase, next: NotchMeetingCard?, showsMeetings: Bool,
-                            message: String?, now: Date) -> NotchBarState {
-        switch dictation {
-        case .recording(let language, let since):
-            return NotchBarState(kind: .recording, left: "● REC \(language.rawValue)", right: elapsed(since: since, now: now))
-        case .transcribing(let language, _):
-            return NotchBarState(kind: .transcribing, left: "dictation \(language.rawValue)", right: "transcribing…")
-        case .idle:
-            break
-        }
+    public static func make(next: NotchMeetingCard?, showsMeetings: Bool, message: String?) -> NotchBarState {
         if let message { return NotchBarState(kind: .message, left: message, right: "") }
         guard showsMeetings else { return NotchBarState(kind: .empty, left: "", right: "") }
         guard let m = next else { return NotchBarState(kind: .message, left: noMeetings, right: "") }
@@ -360,14 +344,6 @@ public struct NotchBarState: Equatable, Sendable {
         s.rightName = m.calendarName
         s.rightRest = m.countdown
         return s
-    }
-
-    /// Recording time as "00:12" (minutes and seconds), "1:02:03" from one
-    /// hour.
-    public static func elapsed(since: Date, now: Date) -> String {
-        let total = max(0, Int(now.timeIntervalSince(since)))
-        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 
     /// The bar flashes while its meeting is red and not acknowledged.

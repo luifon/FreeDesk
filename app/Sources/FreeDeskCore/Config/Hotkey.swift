@@ -6,7 +6,7 @@ import Foundation
 /// The text form has modifier names and one key name joined by `+`. The
 /// canonical order of modifiers is `cmd`, `ctrl`, `opt`, `shift`. Key codes
 /// are the macOS virtual key codes (`kVK_*` in Carbon's `Events.h`), so the
-/// Dock and dictation parts can register the hotkey without a second table.
+/// Dock and workspace features can register the hotkey without a second table.
 public struct Hotkey: Equatable, Hashable, Sendable, CustomStringConvertible {
     public struct Modifiers: OptionSet, Hashable, Sendable {
         public let rawValue: Int
