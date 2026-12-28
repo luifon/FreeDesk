@@ -97,10 +97,10 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private static let controlsBottom: CGFloat = 4 + cover + 14 + 30 + buttonSize.height
 
     private enum Control: CaseIterable {
-        case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch, library
+        case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch, library, libraryAccount
     }
     private var rects: [Control: NSRect] = [:]
-    private var libraryHit: (SpotifyLibrarySource.Action, SpotifyLibrarySelection)?
+    private var libraryHit: (SpotifyLibrarySource.Action, SpotifyLibrarySelection?)?
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
 
@@ -143,11 +143,13 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             case .note: part = Self.noteHeight
             }
             return part + 6 + Self.switchRowHeight + (showsLibrary ? Self.libraryRowHeight : 0)
+                + (widget.library.accountRow != nil ? Self.libraryRowHeight : 0)
         }
     }
 
     @MainActor
     private var showsLibrary: Bool {
+        if widget.library.isConnecting { return true }
         guard case .running(let snapshot) = widget.status else { return false }
         return snapshot.playback != .stopped && snapshot.track != nil
     }
@@ -300,7 +302,11 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private func drawBelowControls(width w: CGFloat) {
         var y = Self.controlsBottom + 6
         if showsLibrary {
-            drawLibraryRow(at: y, width: w)
+            drawLibraryRow(widget.library.row, control: .library, at: y, width: w)
+            y += Self.libraryRowHeight
+        }
+        if let account = widget.library.accountRow {
+            drawLibraryRow(account, control: .libraryAccount, at: y, width: w)
             y += Self.libraryRowHeight
         }
         switch lyricsPart {
@@ -320,20 +326,24 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     }
 
     @MainActor
-    private func drawLibraryRow(at y: CGFloat, width: CGFloat) {
+    private func drawLibraryRow(_ row: SpotifyLibrarySource.Row, control: Control, at y: CGFloat, width: CGFloat) {
         separator(at: y, width: width)
-        let row = widget.library.row
         var textWidth = width
-        if let action = row.action, let selection = widget.library.selection {
+        if let action = row.action {
             let buttonWidth = ceil(PanelDrawing.width(action.title, Self.timeFont)) + 24
             let button = NSRect(x: width - buttonWidth, y: y + 5, width: buttonWidth, height: Self.buttonSize.height)
-            drawTextButton(button, label: action.title, hover: hover == .library)
-            rects[.library] = button
-            libraryHit = (action, selection)
+            drawTextButton(button, label: action.title, hover: hover == control && row.enabled, enabled: row.enabled)
+            if row.enabled {
+                rects[control] = button
+                if control == .library { libraryHit = (action, widget.library.selection) }
+            }
             textWidth = button.minX - 10
         }
-        PanelDrawing.text(PanelDrawing.truncate(row.text, textWidth, Self.messageFont),
-                          NSPoint(x: 0, y: y + 10), Self.messageFont, Theme.muted)
+        let lines = PanelDrawing.wrapped(row.text, width: textWidth, font: Self.messageFont, maxLines: 2)
+        let firstY = y + (lines.count == 1 ? 10 : 3)
+        for (index, line) in lines.enumerated() {
+            PanelDrawing.text(line, NSPoint(x: 0, y: firstY + CGFloat(index) * 14), Self.messageFont, Theme.muted)
+        }
     }
 
     private func separator(at y: CGFloat, width w: CGFloat) {
@@ -491,11 +501,11 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                     from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
-    private func drawTextButton(_ r: NSRect, label: String, hover: Bool) {
+    private func drawTextButton(_ r: NSRect, label: String, hover: Bool, enabled: Bool = true) {
         NSColor(hex: 0x1b1b1b).setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
         let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5); path.lineWidth = 1
         (hover ? Theme.amber : Theme.border2).setStroke(); path.stroke()
-        let a = NSAttributedString(string: label, attributes: [.font: Self.timeFont, .foregroundColor: Theme.ink])
+        let a = NSAttributedString(string: label, attributes: [.font: Self.timeFont, .foregroundColor: enabled ? Theme.ink : Theme.faint])
         let z = a.size()
         a.draw(at: NSPoint(x: r.midX - z.width / 2, y: r.midY - z.height / 2))
     }
@@ -545,6 +555,10 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                     widget.spotifyLibraryAction(action, selection: selection, window: window) { [weak self] editing in
                         self?.onFreeTextEditing?(editing)
                     }
+                }
+            case .libraryAccount:
+                if event.clickCount == 1 {
+                    widget.spotifyLibraryAction(.disconnect, selection: nil, window: window, editing: { _ in })
                 }
             case .bar:
                 if let r = rects[.bar], r.width > 0 { widget.seek(fraction: Double((p.x - r.minX) / r.width)) }

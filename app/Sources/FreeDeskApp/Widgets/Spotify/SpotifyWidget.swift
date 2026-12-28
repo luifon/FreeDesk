@@ -248,6 +248,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
     func panelOpened() {
         openPanels += 1
         guard openPanels == 1 else { return }
+        library.panelOpened()
         if permission == .denied { permission = .unknown }
         refresh()
         poll.start(at: Date())
@@ -275,7 +276,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         panelTimer?.invalidate()
         panelTimer = nil
         updateLyrics()
-        updateLibrary()
+        library.panelClosed()
     }
 
     // MARK: State
@@ -397,7 +398,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         library.update(track: openPanels > 0 ? SpotifyLibraryTrack(status) : nil)
     }
 
-    func spotifyLibraryAction(_ action: SpotifyLibrarySource.Action, selection: SpotifyLibrarySelection,
+    func spotifyLibraryAction(_ action: SpotifyLibrarySource.Action, selection: SpotifyLibrarySelection?,
                               window: NSWindow?, editing: @escaping (Bool) -> Void) {
         guard openPanels > 0 else { return }
         library.perform(action, for: selection, window: window, editing: editing) { [weak self] in
@@ -442,12 +443,12 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
     }
 
     func next() {
-        library.update(track: nil)
+        library.update(track: nil, changingTrack: true)
         mockOr({ $0.skip(1) }) { command(SpotifyScript.next) }
     }
 
     func previous() {
-        library.update(track: nil)
+        library.update(track: nil, changingTrack: true)
         mockOr({ $0.skip(-1) }) { command(SpotifyScript.previous) }
     }
 

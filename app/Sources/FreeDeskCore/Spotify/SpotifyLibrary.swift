@@ -36,6 +36,8 @@ public enum SpotifyLibraryError: Error, Equatable {
     case authorizationDenied
     case invalidCallback
     case invalidResponse
+    case invalidGrant
+    case invalidClient
     case unauthorized
     case forbidden
     case rateLimited(TimeInterval)

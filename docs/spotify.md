@@ -84,9 +84,20 @@ app. That browser account determines which Liked Songs library FreeDesk
 checks and updates. Once connected, click **Like** on the song you want
 to save. [Spotify access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
 
-FreeDesk remembers the public Client ID and keeps authorization tokens in
-memory for this run. Connect again after relaunching or if Spotify revokes
-access. The feature uses the [Spotify PKCE authorization flow](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow),
+FreeDesk remembers the public Client ID. By default, the Spotify login lasts
+until FreeDesk quits. Select **Remember this Spotify login on this Mac**
+during setup to keep the refresh token in the Mac’s local Keychain. FreeDesk
+keeps the access token in memory in either mode. Use **Disconnect** to clear
+FreeDesk’s login and remove its saved Keychain entry, then connect again to
+switch accounts. To revoke FreeDesk’s access at Spotify, remove the app from
+your [Spotify account’s app permissions](https://www.spotify.com/account/apps/).
+
+If FreeDesk asks you to connect again, authorize the Spotify account you use
+on this Mac. If the panel says to check Spotify User Management, confirm
+that account is listed in the app’s Developer Dashboard before retrying.
+[Spotify User Management](https://developer.spotify.com/personal/documentation/web-api/concepts/user-management)
+
+The feature uses the [Spotify PKCE authorization flow](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow),
 [Check User’s Saved Items](https://developer.spotify.com/personal/documentation/web-api/reference/check-library-contains)
 and [Save Items to Library](https://developer.spotify.com/personal/documentation/web-api/reference/save-library-items).
 
