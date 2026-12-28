@@ -8,6 +8,7 @@ import Foundation
 /// needs-me list fed by its own producer) stays as it is.
 public struct WidgetCatalogEntry: Equatable, Sendable, Identifiable {
     public enum Sample: Equatable, Sendable {
+        case aiUsage
         /// A small label above a value, as most tiles.
         case text(label: String, value: String)
         /// An SF Symbols icon above a short label (a square tile).
@@ -43,6 +44,10 @@ public enum WidgetCatalog {
         """
 
     public static let entries: [WidgetCatalogEntry] = [
+        WidgetCatalogEntry(id: BuiltInWidget.aiUsage.rawValue, name: "AI usage",
+                           summary: "Weekly percentage remaining for Claude Code and Codex. Click for reset times.",
+                           needs: "Local quota producers (see docs/ai-usage.md)", needsSetup: true,
+                           sample: .aiUsage, customWidget: nil, actions: []),
         WidgetCatalogEntry(id: BuiltInWidget.calendar.rawValue, name: "Calendar",
                            summary: "The next meeting on the tile; a month and the day's meetings in the panel. Reads every calendar of the Calendar app.",
                            needs: "Calendars permission (macOS asks at the first use)", needsSetup: false,
@@ -99,13 +104,28 @@ public enum WidgetCatalog {
                            summary: "The track that plays, the player buttons and the lyrics. It can also replace Spotify's app icon.",
                            needs: "The Spotify app and the Automation permission (macOS asks at the first use)", needsSetup: false,
                            sample: .text(label: "SPOTIFY", value: "▶ Track · Artist"), customWidget: nil, actions: []),
-        WidgetCatalogEntry(id: BuiltInWidget.aiUsage.rawValue, name: "AI usage",
-                           summary: "Weekly usage remaining for Claude Code and Codex. Click to see the reset times.",
-                           needs: "Local quota producers (see docs/ai-usage.md)", needsSetup: true,
-                           sample: .text(label: "WEEKLY REMAINING", value: "Claude · Codex"), customWidget: nil, actions: []),
     ]
 
     public static func entry(_ id: String) -> WidgetCatalogEntry? { entries.first { $0.id == id } }
+
+    /// The same ordered, unique catalog backs every Dock picker. Custom
+    /// file widgets only belong here if their author enabled the Dock.
+    public static func dockEntries(in config: FreeDeskConfig) -> [WidgetCatalogEntry] {
+        var result = entries
+        var seen = Set(entries.map(\.id))
+        for widget in config.widgets.custom where widget.surfaces.contains(.dock) && seen.insert(widget.id).inserted {
+            result.append(WidgetCatalogEntry(id: widget.id, name: widget.id,
+                summary: "Custom Dock widget", needs: widget.file, needsSetup: false,
+                sample: .icon(symbol: "square.grid.2x2", label: widget.id),
+                customWidget: widget, actions: []))
+        }
+        return result
+    }
+
+    public static func settingShown(_ shown: Bool, id: String, in workspace: String,
+                                    config: FreeDeskConfig) -> FreeDeskConfig {
+        shown ? adding(id, to: workspace, in: config) : removing(id, from: workspace, in: config)
+    }
 
     // MARK: Notch pages
 

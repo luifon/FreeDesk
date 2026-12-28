@@ -48,6 +48,8 @@ final class AddWidgetWidget: BuiltInWidgetProvider, HostAwareWidget {
         config.workspaces.first { $0.id == workspaceId }?.name ?? workspaceId
     }
 
+    var entries: [WidgetCatalogEntry] { WidgetCatalog.dockEntries(in: config) }
+
     func isShown(_ entry: WidgetCatalogEntry) -> Bool {
         WidgetCatalog.isShown(entry.id, in: workspaceId, config: config)
     }
@@ -58,7 +60,7 @@ final class AddWidgetWidget: BuiltInWidgetProvider, HostAwareWidget {
         let ws = workspaceId
         let on = isShown(entry)
         host?.editConfig? { c in
-            on ? WidgetCatalog.removing(entry.id, from: ws, in: c) : WidgetCatalog.adding(entry.id, to: ws, in: c)
+            WidgetCatalog.settingShown(!on, id: entry.id, in: ws, config: c)
         }
     }
 
@@ -109,8 +111,8 @@ final class AddWidgetPanelSource: WidgetPanelSource {
     private unowned let widget: AddWidgetWidget
     var title: String { "Add a widget to \(widget.workspaceName)" }
     var headerRight: String? {
-        let shown = WidgetCatalog.entries.filter { widget.isShown($0) }.count
-        return "\(WidgetCatalog.entries.count) widgets · \(shown) in this Dock"
+        let shown = widget.entries.filter { widget.isShown($0) }.count
+        return "\(widget.entries.count) widgets · \(shown) in this Dock"
     }
     var fixedSize: NSSize? { AddWidgetWidget.panelSize }
     var drawsOwnHeader: Bool { false }
@@ -178,7 +180,7 @@ struct AddWidgetList: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(WidgetCatalog.entries) { entry in
+                    ForEach(model.widget.entries) { entry in
                         AddWidgetRow(entry: entry, shown: model.widget.isShown(entry)) { model.widget.toggle(entry) }
                     }
                 }

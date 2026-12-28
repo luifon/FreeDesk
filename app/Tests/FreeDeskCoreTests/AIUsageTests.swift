@@ -57,6 +57,9 @@ struct AIUsageTests {
         let workspace = config.workspaces[0].id
         let id = BuiltInWidget.aiUsage.rawValue
         #expect(!config.workspaces.contains { $0.widgetIds.contains(id) })
+        #expect(WidgetCatalog.entry(id)?.sample == .aiUsage)
+        #expect(WidgetCatalog.entries.filter { $0.id == id }.count == 1)
+        #expect(ConfigValidator.knownWidgetIds(config).contains(id))
         let added = WidgetCatalog.adding(id, to: workspace, in: config)
         #expect(WidgetCatalog.isShown(id, in: workspace, config: added))
         #expect(added.widgets.custom == config.widgets.custom)

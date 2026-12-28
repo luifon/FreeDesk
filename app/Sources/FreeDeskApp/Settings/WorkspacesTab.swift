@@ -111,7 +111,11 @@ struct DockItemsEditor: View {
                 IconButton(symbol: "arrow.down", help: "Move later in the Dock") { move(i, to: i + 1) }
                     .disabled(i == w.wrappedValue.items.count - 1)
                 IconButton(symbol: "minus", help: removeHelp(item), destructive: true) {
-                    if w.wrappedValue.items.indices.contains(i) { w.wrappedValue.items.remove(at: i) }
+                    if case .widget(let id) = item {
+                        model.draft = WidgetCatalog.settingShown(false, id: id, in: w.wrappedValue.id, config: model.draft)
+                    } else if w.wrappedValue.items.indices.contains(i) {
+                        w.wrappedValue.items.remove(at: i)
+                    }
                 }
             }
             .contextMenu {
@@ -191,7 +195,9 @@ struct DockItemsEditor: View {
         where ws.location(of: AppRef(value: entry)) == nil && !candidates.contains(entry) {
             candidates.append(entry)
         }
-        let widgets = ConfigValidator.knownWidgetIds(model.draft).filter { !ws.widgetIds.contains($0) }
+        let widgets = WidgetCatalog.dockEntries(in: model.draft).filter {
+            !WidgetCatalog.isShown($0.id, in: ws.id, config: model.draft)
+        }
         return HStack(spacing: 6) {
             Button("Add app…") {
                 if let id = SystemCatalog.chooseApp(), w.wrappedValue.location(of: .bundle(id)) == nil {
@@ -212,8 +218,10 @@ struct DockItemsEditor: View {
             }
             if !widgets.isEmpty {
                 Menu("Add widget") {
-                    ForEach(widgets, id: \.self) { id in
-                        Button(WidgetCatalog.entry(id)?.name ?? id) { w.wrappedValue.items.append(.widget(id)) }
+                    ForEach(widgets) { entry in
+                        Button(entry.name) {
+                            model.draft = WidgetCatalog.settingShown(true, id: entry.id, in: ws.id, config: model.draft)
+                        }
                     }
                     Divider()
                     Button("Widget gallery (what each widget does)…") { model.tab = .gallery }

@@ -1,5 +1,6 @@
 import FreeDeskCore
 import SwiftUI
+import Combine
 
 /// Settings › Widget gallery: one card per widget (`WidgetCatalog`) with a
 /// sample of its tile, what it does, what it needs, and one button per
@@ -32,7 +33,7 @@ struct GalleryTab: View {
                      + "The order in the Dock is changed by dragging there or in Settings › Workspaces.")
             }
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                ForEach(WidgetCatalog.entries) { entry in
+                ForEach(WidgetCatalog.dockEntries(in: model.draft)) { entry in
                     GalleryCard(model: model, entry: entry)
                 }
             }
@@ -136,9 +137,7 @@ private struct GalleryCard: View {
                 ForEach(model.draft.workspaces) { ws in
                     let on = WidgetCatalog.isShown(entry.id, in: ws.id, config: model.draft)
                     Button(on ? "✓ \(ws.name)" : "+ \(ws.name)") {
-                        model.draft = on
-                            ? WidgetCatalog.removing(entry.id, from: ws.id, in: model.draft)
-                            : WidgetCatalog.adding(entry.id, to: ws.id, in: model.draft)
+                        model.draft = WidgetCatalog.settingShown(!on, id: entry.id, in: ws.id, config: model.draft)
                     }
                     .buttonStyle(FDButtonStyle(selected: on))
                     .help(on ? "Remove \(entry.name) from the \(ws.name) Dock" : "Add \(entry.name) to the end of the \(ws.name) Dock")
@@ -152,13 +151,17 @@ private struct GalleryCard: View {
     }
 }
 
-/// A sample of the widget's Dock tile, drawn with invented values.
+/// Shared Dock picker and gallery preview. AI usage draws the actual tile.
 struct WidgetTilePreview: View {
     let sample: WidgetCatalogEntry.Sample
 
     var body: some View {
         Group {
             switch sample {
+            case .aiUsage:
+                UsageTilePreview()
+                    .frame(width: AIUsageWidget.tileWidth, height: 62)
+                    .accessibilityLabel("Weekly percentages for Claude Code and Codex")
             case .text(let label, let value):
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label).font(SettingsStyle.mono(9.5)).tracking(0.8).foregroundStyle(SettingsStyle.muted)
@@ -177,6 +180,33 @@ struct WidgetTilePreview: View {
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x151517)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x333333), lineWidth: 1))
-        .help("A sample of the tile, with invented values")
+        .help(sample == .aiUsage ? "Weekly percentages remaining" : "A sample of the tile, with invented values")
     }
+}
+
+private struct UsageTilePreview: NSViewRepresentable {
+    final class Face: NSView {
+        let widget = AIUsageWidget()
+        var updates: AnyCancellable?
+
+        override func draw(_ dirtyRect: NSRect) {
+            widget.tileFace.drawTile(in: bounds, hovering: false, open: false)
+        }
+    }
+
+    func makeNSView(context: Context) -> Face {
+        let face = Face()
+        face.widget.configure(.defaults, mock: RunMode.usesSyntheticData)
+        face.updates = face.widget.tileChanged.sink { [weak face] in
+            face?.needsDisplay = true
+        }
+        face.widget.setInUse(true)
+        return face
+    }
+    static func dismantleNSView(_ face: Face, coordinator: ()) {
+        face.updates = nil
+        face.widget.setInUse(false)
+    }
+
+    func updateNSView(_ nsView: Face, context: Context) {}
 }

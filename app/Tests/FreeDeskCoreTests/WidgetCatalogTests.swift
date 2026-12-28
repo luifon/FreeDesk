@@ -4,6 +4,24 @@ import Testing
 
 @Suite("Widget gallery and new-install defaults")
 struct WidgetCatalogTests {
+    @Test("Dock pickers share ordered entries, workspace state and setup")
+    func dockPicker() {
+        var config = FreeDeskConfig.defaults
+        config.widgets.custom += [CustomWidget(id: "local", file: "local.json", surfaces: [.dock]),
+                                  CustomWidget(id: "page", file: "page.json", surfaces: [.notch])]
+        let entries = WidgetCatalog.dockEntries(in: config)
+        #expect(entries.first?.id == "ai-usage")
+        #expect(entries.map(\.id) == WidgetCatalog.entries.map(\.id) + ["local"])
+        let work = config.workspaces[0].id
+        let personal = config.workspaces[1].id
+        let added = WidgetCatalog.settingShown(true, id: "ai-usage", in: personal, config: config)
+        #expect(WidgetCatalog.isShown("ai-usage", in: personal, config: added))
+        #expect(!WidgetCatalog.isShown("ai-usage", in: work, config: added))
+        #expect(WidgetCatalog.settingShown(false, id: "ai-usage", in: personal, config: added) == config)
+        let list = WidgetCatalog.settingShown(true, id: "needs-me", in: work, config: config)
+        #expect(list.widgets.custom.contains { $0.id == "needs-me" })
+    }
+
     @Test("The defaults have no problem, show only meetings in the notch, and have the agents entries")
     func defaults() {
         let c = FreeDeskConfig.defaults
