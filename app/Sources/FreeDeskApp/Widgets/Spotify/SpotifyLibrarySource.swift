@@ -17,7 +17,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
             case .retryRead: return "Retry Keychain"
             case .dismissNotice: return "Dismiss"
             case .check: return "Check status"
-            case .like: return "Like"
+            case .like: return "Add to Liked Songs"
             }
         }
     }
@@ -26,6 +26,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
         let text: String
         let action: Action?
         var enabled = true
+        var isSaved = false
     }
 
     private let model = SpotifyLibrarySession(transport: { try await SpotifyLibrarySource.network.data(for: $0) },
@@ -110,7 +111,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
         }
         if let mockSaved {
             return mockSaved.contains(selection.track.uri)
-                ? Row(text: "In Liked Songs", action: nil)
+                ? Row(text: "Liked Songs", action: nil, isSaved: true)
                 : Row(text: "Liked Songs", action: .like)
         }
         if Date() < connectRetryAt { return Row(text: "Spotify rate limit · wait to retry", action: nil) }
@@ -119,7 +120,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
             return Row(text: connectionError ?? model.connectionNotice ?? "Liked Songs", action: model.canDisconnect ? nil : .connect)
         case .checking: return Row(text: "Checking Liked Songs…", action: nil)
         case .available: return Row(text: "Liked Songs", action: .like, enabled: !model.isChecking)
-        case .liked: return Row(text: "In Liked Songs", action: nil)
+        case .liked: return Row(text: "Liked Songs", action: nil, isSaved: true)
         case .saving: return Row(text: "Adding to Liked Songs…", action: nil)
         case .rateLimited: return Row(text: "Spotify rate limit · wait to retry", action: nil)
         case .failed(let message): return Row(text: message, action: .check)

@@ -104,11 +104,34 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private var libraryAccountHit: SpotifyLibrarySource.Action?
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
+    private let addHeart = SpotifyAddHeart()
+    private let savedHeart = NSImageView()
+    private var heartSelection: SpotifyLibrarySelection?
 
     init(widget: SpotifyWidget) {
         self.widget = widget
         super.init(frame: .zero)
-        subscription = widget.stateChanged.sink { [weak self] in self?.needsDisplay = true }
+        addHeart.target = self
+        addHeart.action = #selector(addToLikedSongs)
+        addHeart.isHidden = true
+        addSubview(addHeart)
+
+        let savedLabel = "In Liked Songs"
+        savedHeart.image = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: savedLabel)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))?
+            .tinted(NSColor(hex: 0x1ed760))
+        savedHeart.imageScaling = .scaleNone
+        savedHeart.toolTip = savedLabel
+        savedHeart.setAccessibilityElement(true)
+        savedHeart.setAccessibilityRole(.image)
+        savedHeart.setAccessibilityLabel(savedLabel)
+        savedHeart.isHidden = true
+        addSubview(savedHeart)
+
+        subscription = widget.stateChanged.sink { [weak self] in
+            self?.needsDisplay = true
+            self?.needsLayout = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -182,6 +205,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         opened = false
         libraryHit = nil
         libraryAccountHit = nil
+        heartSelection = nil
         widget.panelClosed()
         animationTimer?.invalidate()
         animationTimer = nil
@@ -189,6 +213,29 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     }
 
     private var barY: CGFloat { 4 + Self.cover + 14 }
+
+    override func layout() {
+        super.layout()
+        MainActor.assumeIsolated {
+            let row = showsLibrary ? widget.library.row : nil
+            let canAdd = row?.action == .like
+            let frame = NSRect(x: bounds.width - Self.buttonSize.width, y: Self.controlsBottom + 11,
+                               width: Self.buttonSize.width, height: Self.buttonSize.height)
+            addHeart.frame = frame
+            addHeart.isHidden = !canAdd
+            addHeart.isEnabled = canAdd && row?.enabled == true
+            heartSelection = canAdd ? widget.library.selection : nil
+            savedHeart.frame = frame
+            savedHeart.isHidden = row?.isSaved != true
+            window?.invalidateCursorRects(for: addHeart)
+        }
+    }
+
+    @objc private func addToLikedSongs() {
+        MainActor.assumeIsolated {
+            widget.spotifyLibraryAction(.like, selection: heartSelection, window: window, editing: { _ in })
+        }
+    }
 
     // MARK: Draw
 
@@ -332,7 +379,9 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private func drawLibraryRow(_ row: SpotifyLibrarySource.Row, control: Control, at y: CGFloat, width: CGFloat) {
         separator(at: y, width: width)
         var textWidth = width
-        if let action = row.action {
+        if row.action == .like || row.isSaved {
+            textWidth -= Self.buttonSize.width + 10
+        } else if let action = row.action {
             let buttonWidth = ceil(PanelDrawing.width(action.title, Self.timeFont)) + 24
             let button = NSRect(x: width - buttonWidth, y: y + 5, width: buttonWidth, height: Self.buttonSize.height)
             drawTextButton(button, label: action.title, hover: hover == control && row.enabled, enabled: row.enabled)
@@ -539,7 +588,8 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             hover = hit
             needsDisplay = true
         }
-        (hit != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+        let overAddHeart = !addHeart.isHidden && addHeart.isEnabled && addHeart.frame.contains(p)
+        (hit != nil || overAddHeart ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -569,5 +619,55 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             }
         }
         needsDisplay = true
+    }
+}
+
+private final class SpotifyAddHeart: NSButton {
+    private var hoverTracking: NSTrackingArea?
+
+    init() {
+        super.init(frame: .zero)
+        let label = SpotifyLibrarySource.Action.like.title
+        title = ""
+        image = NSImage(systemSymbolName: "heart", accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+        imagePosition = .imageOnly
+        contentTintColor = Theme.ink
+        isBordered = false
+        sendAction(on: .leftMouseDown)
+        toolTip = label
+        setAccessibilityLabel(label)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.borderWidth = 1
+        layer?.borderColor = Theme.border2.cgColor
+        layer?.backgroundColor = NSColor(hex: 0x1b1b1b).cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+        addTrackingArea(tracking)
+        hoverTracking = tracking
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        layer?.borderColor = (isEnabled ? Theme.amber : Theme.border2).cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) { layer?.borderColor = Theme.border2.cgColor }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1 { super.mouseDown(with: event) }
     }
 }

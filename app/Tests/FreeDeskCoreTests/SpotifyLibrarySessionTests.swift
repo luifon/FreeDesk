@@ -96,6 +96,27 @@ struct SpotifyLibrarySessionTests {
         #expect(fixture.session.status == .liked)
     }
 
+    @Test("Reopened and changed tracks show saved only after their own readback")
+    func savedStatusOnOpenAndTrackChange() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        fixture.session.update(track: nil)
+        fixture.session.update(track: fixture.track)
+        #expect(fixture.session.status == .checking)
+        await fixture.check(saved: true)
+        #expect(fixture.session.status == .liked)
+
+        let nextTrack = try #require(SpotifyLibraryTrack(uri: "spotify:track:0000000000000000000002"))
+        fixture.session.update(track: nextTrack)
+        #expect(fixture.session.status == .checking)
+        await fixture.check(saved: true)
+        #expect(fixture.session.status == .liked)
+
+        let selection = try #require(fixture.session.selection)
+        #expect(fixture.session.like(selection) { nextTrack } == nil)
+        #expect(fixture.methods == ["GET"])
+    }
+
     @Test("A successful PUT with a negative verification stays unconfirmed")
     func unconfirmedSave() async throws {
         let fixture = Fixture()
