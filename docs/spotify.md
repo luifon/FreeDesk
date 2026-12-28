@@ -215,6 +215,8 @@ changes. A file that cannot be read counts as no last track.
 `FREEDESK_MOCK=1` sends no Apple events and shows synthetic tracks.
 `FREEDESK_MOCK_SPOTIFY=<playing|paused|stopped|closed|starting|waiting|denied|noanswer|notinstalled>`
 picks the state (default `playing`); the buttons change the synthetic
-state. **Like** saves synthetic songs in memory. `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
+state. Clicking the outline heart saves the synthetic song in memory.
+The filled heart shows that the song is saved.
+ `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
 switch on with invented lines (`timed`) or the given state; no request is sent,
 and the switch changes only the running app, not `config.json`.
