@@ -13,11 +13,17 @@ and wait for you:
 | interrupted | An agent of the session was interrupted. |
 | finished | The producer saw the session work and then stop, and it was not the session shown in Orca then. |
 
-Worker sessions (worktrees with a parent) are never listed. A click on a row
-opens the session in Orca. A Bot row opens and focuses the exact conversation
-through `orca bot chats open`, including when the Bot lives in a folder.
-Other rows activate their workspace. **Clear** marks the workspace read in
-Orca. The row returns after a later poll observes it working and then stopping.
+The list excludes child workspaces, including children of folders, and rows
+whose agents are all linked to parent panes. When a workspace has both main
+and worker agents, the main agents determine its status.
+
+A Bot row looks up the owner's home chat through `orca bot chats` and focuses
+it with `orca bot chats open`, including when the Bot lives in a folder.
+Other rows activate their workspace. **Clear** marks the workspace read in Orca.
+The row returns after a poll started after Clear observes it working and a
+later poll observes it stopping. If a poll spans Clear and sees work on the
+cleared row, the producer checks again immediately. A turn that ends before
+this fresh reading may stay hidden.
 
 ## Requirements
 

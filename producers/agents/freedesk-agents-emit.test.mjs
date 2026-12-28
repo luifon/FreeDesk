@@ -307,7 +307,10 @@ hold() {
   while [ ! -f "${dir}/release-$1" ]; do sleep 0.02; done
 }
 case "$2" in
-  ps) hold poll; cat "${dir}/ps.json" ;;
+  ps)
+    hold poll
+    cat "${dir}/ps.json"
+    if [ -f "${dir}/next-ps.json" ]; then mv "${dir}/next-ps.json" "${dir}/ps.json"; fi ;;
   set)
     echo "$@" >> "${dir}/set.log"
     case "$4" in *inst-1) hold first-clear ;; esac
@@ -319,10 +322,18 @@ case "$2" in
       fi ;;
     esac
     echo '{"ok":true}' ;;
-  activate|chats)
+  chats)
+    if [ "$3" != open ]; then
+      printf '%s\\n' "$@" >> "${dir}/chats.log"
+      cat "${dir}/chats.json"
+      exit
+    fi
     printf '%s\\n' "$@" >> "${dir}/open.log"
     if [ -f "${dir}/refuse-open" ]; then echo "orca: refused open" >&2; exit 1; fi
-    echo '{"ok":true}' ;;
+    if [ -f "${dir}/focus.json" ]; then cat "${dir}/focus.json"; else echo '{"ok":true,"result":{"focused":true}}'; fi ;;
+  activate)
+    printf '%s\\n' "$@" >> "${dir}/open.log"
+    if [ -f "${dir}/activate.json" ]; then cat "${dir}/activate.json"; else echo '{"ok":true,"result":{"hostWindow":"requested"}}'; fi ;;
 esac
 `);
   fs.chmodSync(bin, 0o755);
@@ -334,7 +345,8 @@ function setup() {
   const bin = fakeOrca(dir);
   process.env.ORCA_BIN = bin;
   const p = paths(dir, { FREEDESK_SUPPORT_DIR: dir });
-  const setOrca = (wts) => fs.writeFileSync(path.join(dir, "ps.json"), JSON.stringify({ result: { worktrees: wts } }));
+  const setResult = (file, result) => fs.writeFileSync(path.join(dir, file), JSON.stringify({ ok: true, result }));
+  const setOrca = (worktrees, file = "ps.json") => setResult(file, { worktrees });
   const doc = () => JSON.parse(fs.readFileSync(p.widget, "utf8"));
   const state = () => JSON.parse(fs.readFileSync(p.state, "utf8"));
   const items = () => doc().panel.groups[0].items;
@@ -354,49 +366,82 @@ function setup() {
     else process.env.ORCA_BIN = previous;
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  return { dir, p, setOrca, doc, state, items, touch, command, waitFor, done };
+  return { dir, p, setOrca, setResult, doc, state, items, touch, command, waitFor, done };
 }
 
 const botHome = (over = {}) => waiting({
-  worktreeId: "folder:bot-home", identity: null, worktreeInstanceId: null,
-  workspaceKind: "folder-workspace", bot: "Example Bot", botHome: true,
+  worktreeId: "folder:bot-home", identity: null, worktreeInstanceId: null, displayName: "Research & Writing",
+  workspaceKind: "folder-workspace", bot: "Research & Writing", botHome: true,
   address: { worktree: "folder:bot-home", environment: "paired-mac" },
   agents: [
-    agent("done", T0, "private prompt", { orcaSessionId: "exact-chat" }),
-    agent("done", T0, "child prompt", { orcaSessionId: "child-chat", parentPaneKey: "pane-1" }),
+    agent("done", T0, "transient prompt", { orcaSessionId: "other-chat", paneKey: "other-pane" }),
+    agent("done", T0, "home prompt", { orcaSessionId: "exact-chat", paneKey: "home-pane" }),
   ],
   ...over,
 });
 
-test("integration: Bot Open focuses the exact conversation, while Clear addresses the folder", async () => {
+const ownerHome = { id: "exact-chat", home: true, homeOf: "owner" };
+const folderWorker = (over = {}) => waiting({
+  worktreeId: "repo-a::/work/folder-worker", identity: { key: "wt2:local:folder-worker" },
+  parentWorktreeId: null, workspaceLineage: { parentWorkspaceKey: "folder:bot-home" },
+  parent: { state: "known", selector: "folder:bot-home" },
+  ...over,
+});
+const paneWorker = (over = {}) => waiting({
+  worktreeId: "repo-a::/work/pane-worker", identity: { key: "wt2:local:pane-worker" },
+  agents: [agent("done", T0, "worker prompt", { parentPaneKey: "home-pane" })],
+  ...over,
+});
+
+test("integration: Bot Open resolves the owner's home with two or zero reported agents", async () => {
   const t = setup();
   const foregrounded = [];
   const options = {
     runCommand: async (program, args, timeout) => {
       if (program !== "/usr/bin/open") return run(program, args, timeout);
       foregrounded.push(args);
+      return { ok: true };
     },
   };
   try {
     const bot = botHome();
-    const worker = botHome({ worktreeId: "folder:worker", parentWorktreeId: bot.worktreeId });
+    const worker = folderWorker();
+    const byPane = paneWorker();
     // Orca also annotates ordinary worktrees with the Bot that created them.
-    const ordinary = waiting({ bot: "Example Bot" });
-    t.setOrca([bot, ordinary, worker]);
+    const ordinary = waiting({ bot: bot.bot });
+    t.setResult("chats.json", { chats: [
+      { id: "other-chat", home: false, title: "Home Chat" },
+      { id: "guest-home", home: true, homeOf: "guest" },
+      ownerHome,
+    ] });
+    t.setOrca([bot, ordinary, worker, byPane]);
     await poll(t.p);
     assert.equal(t.items().length, 2);
+    assert.match(t.items().find((i) => i.id === keyOf(bot)).meta, / · 2 workers · /);
     await open(keyOf(bot), t.p, options);
     await open(KEY, t.p, options);
     await assert.rejects(open(keyOf(worker), t.p, options), /no longer/);
+    await assert.rejects(open(keyOf(byPane), t.p, options), /no longer/);
+    await assert.rejects(clear(keyOf(worker), "1", t.p), /no longer/);
+    await assert.rejects(clear(keyOf(byPane), "1", t.p), /no longer/);
+    await clear(KEY, versionOf(t.state().sessions[KEY]), t.p);
+    assert.deepEqual(t.items().map((i) => i.id), [keyOf(bot)]);
+    assert.match(t.items()[0].meta, / · 2 workers · /);
+    t.setOrca([botHome({ agents: [] }), ordinary, worker, byPane]);
+    await poll(t.p);
+    await open(keyOf(bot), t.p, options);
+    const openHome = ["bot", "chats", "open", "exact-chat", "--focus", "--bot", bot.bot, "--environment", "paired-mac", "--json"];
     assert.deepEqual(fs.readFileSync(path.join(t.dir, "open.log"), "utf8").trim().split("\n"), [
-      "bot", "chats", "open", "exact-chat", "--bot", "Example Bot", "--focus", "--environment", "paired-mac", "--json",
+      ...openHome,
       "worktree", "activate", "--worktree", "identity:wt2:local:inst-1", "--json",
+      ...openHome,
     ]);
-    assert.equal(foregrounded.length, 2);
-    assert.doesNotMatch(fs.readFileSync(t.p.state, "utf8"), /private prompt|child prompt/);
+    assert.equal(foregrounded.length, 1);
+    assert.match(fs.readFileSync(path.join(t.dir, "chats.log"), "utf8"), /--bot\nResearch & Writing\n--environment\npaired-mac/);
+    assert.doesNotMatch(fs.readFileSync(t.p.state, "utf8"), /transient prompt|home prompt|worker prompt/);
     await clear(keyOf(bot), versionOf(t.state().sessions[keyOf(bot)]), t.p);
     assert.match(fs.readFileSync(path.join(t.dir, "set.log"), "utf8"), /--worktree folder:bot-home --environment paired-mac --read/);
-    assert.deepEqual(t.items().map((i) => i.id), [KEY]);
+    assert.deepEqual(t.items(), []);
   } finally { t.done(); }
 });
 
@@ -407,14 +452,17 @@ test("integration: upgrade resolves legacy Bot rows and refuses an unavailable o
     runCommand: async (program, args, timeout) => {
       if (program !== "/usr/bin/open") return run(program, args, timeout);
       foregrounded = true;
+      return { ok: true };
     },
   };
   try {
     const bot = botHome();
     const key = keyOf(bot);
+    t.setResult("chats.json", { chats: [ownerHome] });
     t.setOrca([bot]);
     await poll(t.p);
     const old = t.state();
+    delete old.snapshotVersion;
     delete old.last[0].botHome;
     delete old.last[0].address;
     fs.writeFileSync(t.p.state, JSON.stringify(old));
@@ -423,9 +471,12 @@ test("integration: upgrade resolves legacy Bot rows and refuses an unavailable o
     const log = path.join(t.dir, "open.log");
     assert.match(fs.readFileSync(log, "utf8"), /chats\nopen\nexact-chat/);
     fs.unlinkSync(log);
-    t.setOrca([botHome({ agents: [agent("done", T0, "", { orcaSessionId: "one" }), agent("done", T0, "", { orcaSessionId: "two" })] })]);
+    t.setResult("chats.json", { chats: [ownerHome, { ...ownerHome, id: "second-owner-home" }] });
+    t.setOrca([bot]);
     await poll(t.p);
-    await assert.rejects(open(key, t.p, options), /single Bot conversation/);
+    await assert.rejects(open(key, t.p, options), /single owner home chat/);
+    t.setResult("chats.json", { chats: [{ id: "other-chat", home: false }] });
+    await assert.rejects(open(key, t.p, options), /single owner home chat/);
     t.setOrca([botHome({ address: null })]);
     await poll(t.p);
     await assert.rejects(open(key, t.p, options), /provide an address/);
@@ -433,6 +484,84 @@ test("integration: upgrade resolves legacy Bot rows and refuses an unavailable o
     assert.equal(fs.existsSync(log), false);
     assert.equal(fs.existsSync(path.join(t.dir, "set.log")), false);
     assert.equal(foregrounded, false);
+  } finally { t.done(); }
+});
+
+test("integration: main agents in mixed rows retain their own status and worker rows stay excluded", async () => {
+  const t = setup();
+  try {
+    const workerAgent = agent("working", T0, "worker prompt", {
+      agentType: "worker-engine", parentPaneKey: "home-pane", interrupted: true,
+    });
+    const bot = botHome({ agents: [agent("working", T0, "", { paneKey: "home-pane" })], status: "working" });
+    const linked = folderWorker({ status: "working" });
+    const detached = paneWorker({ status: "working" });
+    const mainAgent = agent("working", T0, "", { agentType: "main-engine" });
+    t.setOrca([bot, linked, detached, wt({ status: "working", agents: [mainAgent, workerAgent] })]);
+    await poll(t.p);
+    const mixed = wt({ status: "working", agents: [{ ...mainAgent, state: "done" }, workerAgent] });
+    t.setOrca([botHome(), folderWorker(), paneWorker(), mixed]);
+    await poll(t.p);
+    const widget = t.items();
+    assert.equal(widget.length, 2);
+    assert.equal(widget.find((i) => i.id === KEY).badge.text, "finished");
+    assert.match(widget.find((i) => i.id === KEY).meta, /main-engine/);
+    assert.equal(t.state().sessions[keyOf(linked)], undefined);
+    assert.equal(t.state().sessions[keyOf(detached)], undefined);
+    await clear(keyOf(bot), versionOf(t.state().sessions[keyOf(bot)]), t.p);
+    assert.deepEqual(t.items().map((i) => i.id), [KEY]);
+    const permission = { ...mixed, agents: [mainAgent, { ...mainAgent, state: "blocked" }, workerAgent] };
+    assert.equal(waitingState(permission, {}), "needs approval");
+    assert.equal(waitingState({ ...mixed, status: "permission" }, {}), null);
+  } finally { t.done(); }
+});
+
+test("integration: old snapshots are refreshed before Clear can act on a folder or pane worker", async () => {
+  const t = setup();
+  try {
+    const linked = folderWorker();
+    const detached = paneWorker();
+    // The preceding producer stored rows without folder lineage and could list pane workers.
+    const oldLinked = { ...linked, workspaceLineage: undefined, parent: undefined };
+    const oldDetached = { ...detached, agents: [agent("done", T0)] };
+    t.setOrca([oldLinked, oldDetached]);
+    await poll(t.p);
+    const old = t.state();
+    delete old.snapshotVersion;
+    fs.writeFileSync(t.p.state, JSON.stringify(old));
+    t.setOrca([linked, detached]);
+    for (const w of [linked, detached]) {
+      await assert.rejects(open(keyOf(w), t.p, { runCommand: () => assert.fail("opened a worker") }), /no longer/);
+      await assert.rejects(clear(keyOf(w), "1", t.p), /no longer/);
+    }
+    assert.equal(t.items().length, 0);
+    assert.equal(fs.existsSync(path.join(t.dir, "set.log")), false);
+  } finally { t.done(); }
+});
+
+test("integration: Open rejects missing window and refused focus acknowledgments", async () => {
+  const t = setup();
+  const options = {
+    runCommand: (program, args, timeout) => {
+      assert.notEqual(program, "/usr/bin/open", "should only foreground after confirmed navigation");
+      return run(program, args, timeout);
+    },
+  };
+  try {
+    const bot = botHome({ address: { worktree: "folder:bot-home", environment: "local" } });
+    t.setOrca([bot, waiting()]);
+    t.setResult("chats.json", { chats: [ownerHome] });
+    await poll(t.p);
+    t.setResult("activate.json", { hostWindow: "none" });
+    await assert.rejects(open(KEY, t.p, options), /No Orca window/);
+    t.setResult("activate.json", { hostWindow: "unavailable" });
+    await assert.rejects(open(KEY, t.p, options), /could not reach/);
+    t.setResult("activate.json", { navigated: true });
+    await assert.rejects(open(KEY, t.p, options), /could not reach/);
+    t.setResult("focus.json", { focused: false });
+    await assert.rejects(open(keyOf(bot), t.p, options), /did not focus/);
+    t.setResult("focus.json", {});
+    await assert.rejects(open(keyOf(bot), t.p, options), /did not focus/);
   } finally { t.done(); }
 });
 
@@ -525,37 +654,36 @@ test("integration: rapid Clears finish during a blocked poll and a refusal resto
   }
 });
 
-test("integration: a blocked working observation reserved before Clear stays older than Clear", async () => {
-  const t = setup();
-  let polling;
-  try {
-    t.setOrca([waiting()]);
-    await poll(t.p);
-    const version = t.items()[0].version;
-    t.setOrca([working()]);
-    t.touch("hold-poll");
-    polling = poll(t.p);
-    await t.waitFor("started-poll");
-    await t.command("clear", KEY, version);
-    t.touch("release-poll");
-    await polling;
-    t.setOrca([waiting()]);
-    await poll(t.p);
-    assert.equal(t.state().sessions[KEY].stopWorkingSeq, 2);
-    assert.equal(t.state().sessions[KEY].clear.seq, 3);
-    assert.equal(t.items().length, 0);
-    t.setOrca([working()]);
-    await poll(t.p);
-    t.setOrca([waiting()]);
-    await poll(t.p);
-    assert.equal(t.items().length, 1);
-    await assert.rejects(t.command("clear", KEY, version), /stopped again/);
-  } finally {
-    t.touch("release-poll");
-    await Promise.allSettled([polling]);
-    t.done();
-  }
-});
+for (const confirms of [false, true]) {
+  test(`integration: an overlapping working observation ${confirms ? "is confirmed by" : "cannot substitute for"} a post-Clear poll`, async () => {
+    const t = setup();
+    let polling;
+    try {
+      t.setOrca([waiting()]);
+      await poll(t.p);
+      const version = t.items()[0].version;
+      t.setOrca([working()]);
+      t.setOrca([confirms ? working() : waiting()], "next-ps.json");
+      t.touch("hold-poll");
+      polling = poll(t.p);
+      await t.waitFor("started-poll");
+      await t.command("clear", KEY, version);
+      t.touch("release-poll");
+      await polling;
+      assert.equal(t.state().seq, 4, "poll immediately took one new reading after Clear");
+      t.setOrca([waiting()]);
+      await poll(t.p);
+      assert.equal(t.state().sessions[KEY].stopWorkingSeq, confirms ? 4 : 2);
+      assert.equal(t.state().sessions[KEY].clear.seq, 3);
+      assert.equal(t.items().length, confirms ? 1 : 0);
+      await assert.rejects(t.command("clear", KEY, version), /stopped again/);
+    } finally {
+      t.touch("release-poll");
+      await Promise.allSettled([polling]);
+      t.done();
+    }
+  });
+}
 
 test("integration: a failing widget write leaves Clear unapplied and frees the lock", async () => {
   const t = setup();

@@ -23,8 +23,8 @@
 // same path has a new instance id, so it is a new session: it does not get
 // the old session's clear, and a clear of the old row cannot reach it.
 //
-// What is listed: main sessions (no parentWorktreeId, not archived), minus
-// the hide list, that do not work now and wait on the user:
+// What is listed: unarchived main sessions that wait on the user, minus the
+// hide list. Child workspaces and workspaces with only worker agents are excluded.
 //   needs approval  Orca status "permission"
 //   unread          Orca's unread flag
 //   interrupted     an agent was interrupted
@@ -41,8 +41,9 @@
 // Clear. A cleared session is listed again ONLY when this producer saw it
 // working at a poll that started after the clear (stopWorkingSeq > clear.seq)
 // and then saw it stop. A changed prompt, pane, Orca time or unread flag never
-// lists it again. A turn that starts and ends between two polls is not seen;
-// polls run every 10 seconds (agents-config.json "pollSeconds").
+// lists it again. Polls run every 10 seconds (agents-config.json "pollSeconds").
+// When a poll spans a clear and sees work on that row, a fresh poll checks it
+// immediately. A turn that ends before any post-clear poll sees it can be missed.
 // The row's version is its stopSeq. "clear" refuses when the session stopped
 // again after the user saw the row (the version differs), so a newer turn
 // is never hidden by a click on an older row. "clear" first records the clear
@@ -69,6 +70,7 @@ export const MAX_ROWS = 500;          // FreeDesk shows at most 500 list items
 const STALE_AFTER_S = 120;
 const REWRITE_AFTER_MS = 60_000;      // rewrite an unchanged widget this often (asOf)
 const FORGET_AFTER_POLLS = 30 * 24 * 360;   // about 30 days at one poll per 10 s
+const SNAPSHOT_VERSION = 1;
 
 export function paths(home = os.homedir(), env = process.env) {
   const override = env.FREEDESK_SUPPORT_DIR;
@@ -86,7 +88,27 @@ const log = (m) => console.log(`${new Date().toISOString()} agents: ${m}`);
 
 // ---------- pure logic (tested in freedesk-agents-emit.test.mjs) ----------
 
-export const isMain = (w) => !w.parentWorktreeId && w.isArchived !== true;
+function parentWorkspaceOf(w) {
+  return w.parentWorkspaceKey ?? w.workspaceLineage?.parentWorkspaceKey ?? w.parentWorktreeId
+    ?? w.crossStoreParent?.parent?.workspaceKey ?? w.parent?.selector;
+}
+
+const mainAgents = (w) => (w.agents || []).filter((a) => !a.parentPaneKey);
+
+export function isMain(w) {
+  return w.isArchived !== true && !parentWorkspaceOf(w)
+    && (!w.agents?.length || mainAgents(w).length > 0);
+}
+
+function statusOf(w) {
+  const agents = mainAgents(w);
+  if (agents.length === (w.agents?.length ?? 0)) return w.status;
+  // Orca's worktree summary ranks an approval above working.
+  if (agents.some((a) => ["blocked", "waiting", "permission"].includes(a.state))) return "permission";
+  if (agents.some((a) => a.state === "working")) return "working";
+  return "inactive";
+}
+
 export const projectOf = (w) => w.repo || path.basename(w.path || "") || "session";
 export const nameOf = (w) => w.displayName || (w.branch || "").replace(/^refs\/heads\//, "") || path.basename(w.path || "") || projectOf(w);
 
@@ -114,15 +136,6 @@ function environmentArgs(w) {
   return w.address?.environment ? ["--environment", w.address.environment] : [];
 }
 
-function openArgs(w) {
-  if (!w.botHome) return ["worktree", "activate", ...workspaceArgs(w), "--json"];
-  if (!selectorOf(w)) throw new Error("Orca did not provide an address for this Bot workspace");
-  const ids = new Set(w.agents.filter((a) => !a.parentPaneKey && a.orcaSessionId).map((a) => a.orcaSessionId));
-  if (!w.bot || ids.size !== 1) throw new Error("Orca did not identify a single Bot conversation for this row");
-  const [id] = ids;
-  return ["bot", "chats", "open", id, "--bot", w.bot, "--focus", ...environmentArgs(w), "--json"];
-}
-
 /// True when the hide list names this session: "<name>" for any project, or
 /// "<project>/<name>".
 export function isHidden(w, hide) {
@@ -146,10 +159,10 @@ export function trim(w) {
     repo: w.repo, path: w.path, branch: w.branch, displayName: w.displayName,
     parentWorktreeId: w.parentWorktreeId ?? null, childWorktreeIds: w.childWorktreeIds || [],
     isArchived: w.isArchived === true, isActive: w.isActive === true, unread: w.unread === true,
-    status: w.status, lastActivityAt: w.lastActivityAt ?? null,
-    agents: (w.agents || []).map((a) => ({
+    status: statusOf(w), lastActivityAt: w.lastActivityAt ?? null,
+    agents: mainAgents(w).map((a) => ({
       state: a.state, agentType: a.agentType, interrupted: a.interrupted === true,
-      stateStartedAt: a.stateStartedAt ?? null, orcaSessionId: a.orcaSessionId, parentPaneKey: a.parentPaneKey,
+      stateStartedAt: a.stateStartedAt ?? null, paneKey: a.paneKey,
     })),
   };
 }
@@ -159,7 +172,7 @@ export function trim(w) {
 /// time, else its last activity. Used for display only.
 export function labelTime(w, now) {
   let t = null;
-  for (const a of w.agents || []) if (a.state !== "working" && typeof a.stateStartedAt === "number" && (t === null || a.stateStartedAt > t)) t = a.stateStartedAt;
+  for (const a of mainAgents(w)) if (a.state !== "working" && typeof a.stateStartedAt === "number" && (t === null || a.stateStartedAt > t)) t = a.stateStartedAt;
   t ??= typeof w.lastActivityAt === "number" ? w.lastActivityAt : now;
   return Math.min(t, now);
 }
@@ -191,7 +204,7 @@ export function advance(state, worktrees, seq, now) {
     if (!isMain(w)) continue;
     const key = keyOf(w);
     const p = prev[key];
-    const working = w.status === "working";
+    const working = statusOf(w) === "working";
     let s;
     if (!p) {
       s = { working, workingSeq: working ? seq : null, stopSeq: working ? null : seq,
@@ -225,9 +238,10 @@ export function advance(state, worktrees, seq, now) {
   }
   // Keep worker IDs for the counts when Clear redraws from the last reading.
   const last = worktrees.map((w) => isMain(w) ? trim(w) : {
-    worktreeId: w.worktreeId, parentWorktreeId: w.parentWorktreeId, isArchived: w.isArchived,
+    worktreeId: w.worktreeId, parentWorkspaceKey: parentWorkspaceOf(w), isArchived: w.isArchived,
+    agents: (w.agents || []).filter((a) => a.parentPaneKey).map((a) => ({ parentPaneKey: a.parentPaneKey })),
   });
-  const out = { version: STATE_VERSION, seq: Math.max(state.seq || 0, seq), sessions, last };
+  const out = { version: STATE_VERSION, snapshotVersion: SNAPSHOT_VERSION, seq: Math.max(state.seq || 0, seq), sessions, last };
   if (Object.keys(legacy).length) out.legacyClears = legacy;
   return out;
 }
@@ -241,10 +255,11 @@ export function isCleared(s) {
 
 /// Why the session waits on the user, or null.
 export function waitingState(w, s) {
-  if (w.status === "working") return null;
-  if (w.status === "permission") return "needs approval";
+  const status = statusOf(w);
+  if (status === "working") return null;
+  if (status === "permission") return "needs approval";
   if (w.unread === true) return "unread";
-  if ((w.agents || []).some((a) => a.interrupted === true)) return "interrupted";
+  if (mainAgents(w).some((a) => a.interrupted === true)) return "interrupted";
   if (s?.finished) return "finished";
   return null;
 }
@@ -263,6 +278,30 @@ export function changedAtOf(s, now) {
 
 const iso = (ms) => new Date(ms).toISOString();
 
+function workerCounts(worktrees, main) {
+  const parents = new Map();
+  const paneOwners = new Map();
+  const byParent = new Map();
+  const present = new Set(worktrees.map((w) => w.worktreeId));
+  for (const w of main) {
+    parents.set(w.worktreeId, w);
+    const selector = selectorOf(w);
+    if (selector) parents.set(selector, w);
+    for (const a of mainAgents(w)) if (a.paneKey) paneOwners.set(a.paneKey, w);
+    byParent.set(w, new Set((w.childWorktreeIds || []).filter((id) => present.has(id))));
+  }
+  for (const w of worktrees) {
+    if (byParent.has(w)) continue;
+    const parent = parents.get(parentWorkspaceOf(w));
+    if (parent) {
+      byParent.get(parent).add(w.worktreeId);
+    } else {
+      for (const a of w.agents || []) byParent.get(paneOwners.get(a.parentPaneKey))?.add(w.worktreeId);
+    }
+  }
+  return byParent;
+}
+
 function clock(ms, now) {
   const d = new Date(ms);
   const sameDay = new Date(now).toDateString() === d.toDateString();
@@ -273,13 +312,13 @@ function clock(ms, now) {
 /// The widget document for an Orca reading and the state after it.
 export function buildWidget(worktrees, state, hide, now) {
   const main = worktrees.filter(isMain);
-  const present = new Set(worktrees.map((w) => w.worktreeId));
+  const workersByParent = workerCounts(worktrees, main);
   const rows = [];
   const hidden = [];
   const working = [];
   for (const w of main) {
     if (isHidden(w, hide)) { hidden.push(nameOf(w)); continue; }
-    if (w.status === "working") { working.push(`${projectOf(w)}/${nameOf(w)}`); continue; }
+    if (statusOf(w) === "working") { working.push(`${projectOf(w)}/${nameOf(w)}`); continue; }
     const s = state.sessions?.[keyOf(w)];
     const st = waitingState(w, s);
     if (!st || isCleared(s)) continue;
@@ -290,8 +329,8 @@ export function buildWidget(worktrees, state, hide, now) {
     || (b.s?.stopSeq ?? 0) - (a.s?.stopSeq ?? 0));
   const approvals = rows.filter((r) => r.st === "needs approval").length;
   const items = rows.slice(0, MAX_ROWS).map(({ w, s, st }) => {
-    const engine = (w.agents || []).at(-1)?.agentType || "";
-    const workers = (w.childWorktreeIds || []).filter((c) => present.has(c)).length;
+    const engine = mainAgents(w).at(-1)?.agentType || "";
+    const workers = workersByParent.get(w).size;
     const meta = [projectOf(w), engine, workers ? `${workers} worker${workers === 1 ? "" : "s"}` : "no workers",
       `stopped ${clock(s?.stopWall ?? now, now)}`].filter(Boolean).join(" · ");
     return {
@@ -322,7 +361,7 @@ export function buildWidget(worktrees, state, hide, now) {
     panel: {
       kind: "list",
       header: `${n} waiting · main sessions only`,
-      empty: "All main sessions clear. Workers (worktrees with a parent) are never listed.",
+      empty: "All main sessions clear. Worker sessions are excluded.",
       groups: [{ items }],
       note: note.join(" "),
     },
@@ -514,27 +553,36 @@ export async function poll(p = paths(), { force = true, findOrca = orcaPath } = 
         return doc;
       });
     }
-    const seq = await withLock(p.lock, () => {
-      const state = loadState(p);
-      state.seq = (state.seq || 0) + 1;
-      writeJsonAtomic(p.state, state);
-      return state.seq;
-    });
-    let worktrees;
-    try {
-      worktrees = await readOrca(orca);
-    } catch (e) {
-      await withLock(p.lock, () => publish(p, orcaErrorWidget(e.message, Date.now()), true));
-      throw e;
-    }
-    return withLock(p.lock, () => {
-      const now = Date.now();
-      const state = advance(loadState(p), worktrees, seq, now);
-      writeJsonAtomic(p.state, state);
-      const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
-      publish(p, doc, force);
-      return doc;
-    });
+    const first = await pollOnce(p, orca, force);
+    if (!first.overlap) return first.doc;
+    // Confirm a working observation with a read that began after Clear.
+    // Bound the retry so repeated Clears cannot monopolize the poll lock.
+    return (await pollOnce(p, orca, force)).doc;
+  });
+}
+
+async function pollOnce(p, orca, force) {
+  const seq = await withLock(p.lock, () => {
+    const state = loadState(p);
+    state.seq = (state.seq || 0) + 1;
+    writeJsonAtomic(p.state, state);
+    return state.seq;
+  });
+  let worktrees;
+  try {
+    worktrees = await readOrca(orca);
+  } catch (e) {
+    await withLock(p.lock, () => publish(p, orcaErrorWidget(e.message, Date.now()), true));
+    throw e;
+  }
+  return withLock(p.lock, () => {
+    const now = Date.now();
+    const state = advance(loadState(p), worktrees, seq, now);
+    writeJsonAtomic(p.state, state);
+    const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
+    publish(p, doc, force);
+    const overlap = state.last.some((w) => w.status === "working" && state.sessions[keyOf(w)]?.clear?.seq > seq);
+    return { doc, overlap };
   });
 }
 
@@ -542,17 +590,35 @@ function sessionRow(worktrees, key) {
   return (worktrees || []).find((w) => isMain(w) && keyOf(w) === key);
 }
 
-async function runOrcaAction(runCommand, orca, args, failure) {
-  const r = await runCommand(orca, args, 10_000);
+async function runOrcaAction(runCommand, orca, args, failure, timeout = 10_000) {
+  const r = await runCommand(orca, args, timeout);
   let reply;
   try { reply = JSON.parse(r.stdout); } catch {}
   if (!r.ok || reply?.ok === false) throw new Error(`${failure}: ${failureLine(r)}`);
   return reply?.result;
 }
 
+async function focusBotHome(row, orca, runCommand) {
+  if (!selectorOf(row)) throw new Error("Orca did not provide an address for this Bot workspace");
+  if (!row.bot) throw new Error("Orca did not identify the Bot for this workspace");
+  const botArgs = ["--bot", row.bot, ...environmentArgs(row), "--json"];
+  const listing = await runOrcaAction(runCommand, orca, ["bot", "chats", ...botArgs],
+    "Orca did not list the Bot's chats", 5_000);
+  const homes = Array.isArray(listing?.chats) ? listing.chats.filter((chat) =>
+    chat.home === true && (chat.homeOf ?? "owner") === "owner" && typeof chat.id === "string" && chat.id) : [];
+  if (homes.length !== 1) throw new Error("Orca did not identify a single owner home chat for this Bot");
+  const result = await runOrcaAction(runCommand, orca, ["bot", "chats", "open", homes[0].id, "--focus", ...botArgs],
+    "Orca did not open it");
+  if (result?.focused !== true) throw new Error("Orca did not focus the Bot's home chat");
+}
+
 export async function clear(key, version, p = paths(), { findOrca = orcaPath } = {}) {
   // 0. Orca's tool first: without it nothing is recorded.
   const orca = requireOrca(findOrca);
+  const snapshot = loadState(p);
+  if (snapshot.last?.length && snapshot.snapshotVersion !== SNAPSHOT_VERSION) {
+    await poll(p, { findOrca: () => orca });
+  }
   // 1. Record the clear and rewrite the widget from the last reading.
   const recorded = await withLock(p.lock, () => {
     const previous = loadState(p);
@@ -591,13 +657,23 @@ export async function clear(key, version, p = paths(), { findOrca = orcaPath } =
 
 export async function open(key, p = paths(), { findOrca = orcaPath, runCommand = run } = {}) {
   const orca = requireOrca(findOrca);
-  let row = sessionRow(loadState(p).last, key);
-  // Older snapshots discarded Bot metadata. Resolve the same row before opening it.
-  if (row && row.botHome === undefined) row = sessionRow(await readOrca(orca), key);
+  const state = loadState(p);
+  let row = sessionRow(state.last, key);
+  // Older snapshots discarded lineage and Bot metadata. Recheck the row first.
+  if (row && state.snapshotVersion !== SNAPSHOT_VERSION) row = sessionRow(await readOrca(orca), key);
   if (!row) throw new Error("this session is no longer in Orca's list");
-  const result = await runOrcaAction(runCommand, orca, openArgs(row), "Orca did not open it");
-  if (result?.navigated === false) throw new Error("Orca did not open it");
-  await runCommand("/usr/bin/open", ["-b", ORCA_BUNDLE_ID], 5_000);
+  if (row.botHome) {
+    await focusBotHome(row, orca, runCommand);
+  } else {
+    const args = ["worktree", "activate", ...workspaceArgs(row), "--json"];
+    const result = await runOrcaAction(runCommand, orca, args, "Orca did not open it");
+    if (result?.hostWindow === "none") throw new Error("No Orca window is open on the workspace host");
+    if (result?.hostWindow !== "requested") throw new Error("Orca could not reach the workspace host window");
+  }
+  if (!row.address?.environment || row.address.environment === "local") {
+    const result = await runCommand("/usr/bin/open", ["-b", ORCA_BUNDLE_ID], 5_000);
+    if (!result.ok) throw new Error(`Could not bring Orca to the foreground: ${failureLine(result)}`);
+  }
 }
 
 async function watch(p = paths()) {
