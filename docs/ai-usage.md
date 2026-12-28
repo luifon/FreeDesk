@@ -17,7 +17,7 @@ FreeDesk checks the local files every five seconds while a tile is visible.
 
 ## Set up the local producers
 
-The producer requires Node.js 18 or later. Its two modes use the installed
+The producer requires Node.js 18 or later. Its modes use the installed
 provider clients and write only normalized quota windows and timestamps.
 Set `FREEDESK_SUPPORT_DIR` to the same absolute path for the producers and
 FreeDesk if you use a separate support folder.
@@ -49,6 +49,26 @@ gauge unavailable. A failed query lets the last sample age out.
 [Codex app-server rate limits](https://developers.openai.com/codex/app-server#6-rate-limits-chatgpt)
 
 ### Claude Code
+
+For Orca users, install the local weekly reader with absolute paths.
+
+```sh
+producers/ai-usage/install-codex.sh --orca-claude /path/to/node /path/to/orca
+```
+
+The job reads the active local Claude account's aggregate weekly quota
+from `orca account list --json` every minute. Only the weekly percentage,
+reset time, source and Orca observation time go into the snapshot. An idle
+Claude Code session can replay old usage, so status-line updates cannot
+replace an Orca snapshot. A failed read or unchanged timestamp leaves the
+original age intact. OLD means the sample has aged out or the window reset.
+The displayed percentage is **remaining**, so 35% used gives 65% remaining.
+
+To switch back to status-line mode, unload
+`gui/$(id -u)/dev.freedesk.producer.claude-usage` with launchctl bootout,
+set aside its plist and move the Orca-sourced claude.json aside.
+
+#### Standalone Claude Code without Orca
 
 To forward quota data alongside your existing status line, put the bundled
 wrapper before the existing executable and its arguments in the Claude Code

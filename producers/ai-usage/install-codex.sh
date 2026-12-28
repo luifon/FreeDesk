@@ -6,13 +6,18 @@ if [[ ${1:-} == --print-plist ]]; then
     print_only=1
     shift
 fi
+label=dev.freedesk.producer.codex-usage
+if [[ ${1:-} == --orca-claude ]]; then
+    label=dev.freedesk.producer.claude-usage
+    shift
+fi
 if (( $# != 2 )); then
     printf '%s\n' 'Usage: install-codex.sh [--print-plist] /absolute/node /absolute/codex' >&2
     exit 64
 fi
 node=$1
-codex=$2
-for executable in "$node" "$codex"; do
+cli=$2
+for executable in "$node" "$cli"; do
     if [[ "$executable" != /* || ! -f "$executable" || ! -x "$executable" ]]; then
         printf 'Expected an absolute executable path: %s\n' "$executable" >&2
         exit 1
@@ -24,7 +29,6 @@ if ! "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ?
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-label=dev.freedesk.producer.codex-usage
 share="$HOME/.local/share/freedesk/producers/ai-usage"
 log_dir="$HOME/Library/Logs/FreeDesk"
 agent_dir="$HOME/Library/LaunchAgents"
@@ -39,13 +43,13 @@ render_plist() {
     "$node" -e '
         const fs = require("node:fs");
         const [template, NODE, PRODUCER, CODEX, SCHEDULER_PATH, SUPPORT_DIR, ERROR_LOG] = process.argv.slice(1);
-        const values = { NODE, PRODUCER, CODEX, SCHEDULER_PATH, SUPPORT_DIR, ERROR_LOG };
+        const values = { NODE, PRODUCER, CLI: CODEX, CODEX, SCHEDULER_PATH, SUPPORT_DIR, ERROR_LOG };
         const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
         process.stdout.write(fs.readFileSync(template, "utf8").replace(
             /__([A-Z_]+)__/g, (_, key) => values[key].replace(/[&<>]/g, char => entities[char])
         ));
-    ' "$here/$label.plist.example" "$node" "$share/freedesk-ai-usage.mjs" "$codex" \
-        "${node%/*}:${codex%/*}:/usr/bin:/bin:/usr/sbin:/sbin" "$support" "$log_dir/$label.log"
+    ' "$here/$label.plist.example" "$node" "$share/freedesk-ai-usage.mjs" "$cli" \
+        "${node%/*}:${cli%/*}:/usr/bin:/bin:/usr/sbin:/sbin" "$support" "$log_dir/$label.log"
 }
 
 if (( print_only )); then

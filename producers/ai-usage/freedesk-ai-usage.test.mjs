@@ -275,3 +275,34 @@ test('Claude wrapper preserves the original status line with slow and missing pr
         assert.equal(result.stderr, '');
     }
 });
+
+test('Orca weekly data keeps its own clock, ignores stale reports and wins over status-line replay', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-orca-'));
+    t.after(() => rm(directory, { recursive: true }));
+    const mock = join(directory, 'orca');
+    const env = { ...process.env, FREEDESK_SUPPORT_DIR: directory };
+    const now = Date.now();
+    const weekly = { usedPercent: 35, windowMinutes: 10080, resetsAt: now + 86400000 };
+    const claude = { provider: 'claude', status: 'ok', updatedAt: now - 60000, weekly,
+        fableWeekly: { ...weekly, usedPercent: 41 } };
+    await writeFile(mock, '#!/bin/sh\n[ "$*" = "account list --json" ] || exit 1\nprintf "%s" "$FIXTURE"\n', { mode: 0o700 });
+    const run = (changes = {}) => spawnSync(process.execPath, [producer, 'orca-claude', mock],
+        { env: { ...env, FIXTURE: JSON.stringify({ ok: true, result: { rateLimits: { claude: { ...claude, ...changes } } } }) } });
+    const read = async () => JSON.parse(await readFile(join(directory, 'ai-usage/claude.json')));
+    const replay = used_percentage => spawnSync(process.execPath, [producer, 'claude'], { env,
+        input: JSON.stringify({ rate_limits: { seven_day: { used_percentage, resets_at: weekly.resetsAt / 1000 } } }) });
+    assert.equal(replay(90).status, 0);
+    assert.equal(run().status, 0);
+    const saved = await read();
+    assert.equal(saved.observedAt, claude.updatedAt / 1000);
+    assert.deepEqual(saved.windows, [{ durationMinutes: 10080, usedPercent: 35, resetsAt: weekly.resetsAt / 1000 }]);
+    assert.equal(replay(99).status, 0);
+    assert.equal(run({ updatedAt: now - 120000, weekly: { ...weekly, usedPercent: 5 } }).status, 0);
+    for (const bad of [{ status: 'error' }, { weekly: null }, { updatedAt: now - 1800000 },
+        { weekly: { ...weekly, resetsAt: now } }, { weekly: { ...weekly, usedPercent: 101 } }]) {
+        assert.equal(run(bad).status, 1);
+    }
+    assert.deepEqual(await read(), saved);
+    assert.equal(run({ updatedAt: now }).status, 0);
+    assert.equal((await read()).observedAt, now / 1000);
+});

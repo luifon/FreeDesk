@@ -26,6 +26,18 @@ export function claudeWindows(payload) {
     return weekly ? [weekly] : [];
 }
 
+// Orca timestamps are milliseconds. Polling a cache is not a new observation.
+export function orcaClaudeSnapshot(response, now = Date.now()) {
+    const quota = response?.result?.rateLimits?.claude;
+    const weekly = quota?.weekly;
+    if (response?.ok !== true || quota?.provider !== 'claude' || quota.status !== 'ok' ||
+        weekly?.windowMinutes !== weeklyMinutes || !Number.isSafeInteger(quota.updatedAt) ||
+        quota.updatedAt > now || now - quota.updatedAt >= 1800000 ||
+        !Number.isSafeInteger(weekly.resetsAt) || weekly.resetsAt <= now) return null;
+    const window = windowReading(weeklyMinutes, weekly.usedPercent, weekly.resetsAt / 1000);
+    return window && { version: 1, source: 'orca', observedAt: quota.updatedAt / 1000, windows: [window] };
+}
+
 export function codexWindows(payload) {
     const legacy = payload?.rateLimits;
     const bucket = payload?.rateLimitsByLimitId?.codex ??
@@ -133,6 +145,11 @@ function shouldPublish(provider, current, incoming, activeSession) {
     if (current?.version !== 1 || !Number.isFinite(current.observedAt) ||
         current.observedAt > Date.now() / 1000 + 60) return true;
     if (provider !== 'claude') return incoming.observedAt >= current.observedAt;
+    // A cached status line from an older session must never supersede Orca.
+    // The first switch also corrects inflated values and replay timestamps.
+    if (incoming.source === 'orca') return current.source !== 'orca' ||
+        incoming.observedAt > current.observedAt;
+    if (current.source === 'orca') return false;
     const previous = current.windows?.find?.((window) => window?.durationMinutes === weeklyMinutes);
     if (!previous || !Number.isFinite(previous.usedPercent)) return true;
     const next = incoming.windows[0];
@@ -217,6 +234,17 @@ async function main() {
     if (provider === '--publish' && ['claude', 'codex'].includes(executable) && !extra.length) {
         await writeSnapshot(executable, await readJSON());
         return;
+    }
+    if (provider === 'orca-claude' && executable && isAbsolute(executable) && !extra.length) {
+        const result = spawnSync(executable, ['account', 'list', '--json'],
+            { encoding: 'utf8', timeout: 12000, stdio: ['ignore', 'pipe', 'ignore'] });
+        let snapshot;
+        if (result.status === 0) {
+            try { snapshot = orcaClaudeSnapshot(JSON.parse(result.stdout)); }
+            catch { /* Never log raw account information. */ }
+        }
+        if (!snapshot) throw new Error('No fresh Orca Claude weekly quota');
+        return publishSnapshot('claude', snapshot);
     }
     if (extra.length || !['claude', 'codex'].includes(provider) ||
         (provider === 'claude' && process.argv.length !== 3)) {
