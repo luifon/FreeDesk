@@ -92,9 +92,10 @@ FreeDesk’s login and remove its saved Keychain entry, then connect again to
 switch accounts. To revoke FreeDesk’s access at Spotify, remove the app from
 your [Spotify account’s app permissions](https://www.spotify.com/account/apps/).
 
-If Keychain cleanup fails, FreeDesk stays disconnected across relaunches.
-Choose **Retry cleanup** to remove the saved entry. If FreeDesk couldn’t
-restore a saved login, choose **Retry Keychain** to try reading it again.
+Disconnect turns off automatic login restoration before FreeDesk tries to
+remove the saved entry. If cleanup fails, choose **Retry cleanup**. If
+FreeDesk couldn’t restore a saved login, choose **Retry Keychain** to try
+reading it again.
 
 If FreeDesk asks you to connect again, authorize the Spotify account you use
 on this Mac. If the panel says to check Spotify User Management, confirm

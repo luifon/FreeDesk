@@ -17,6 +17,9 @@ struct SpotifyLibrarySessionTests {
         #expect(fixture.session.status == .liked)
         #expect(fixture.stored == nil)
         #expect(fixture.saveCount == 0)
+        #expect(!fixture.store.optedIn)
+        fixture.session.disconnect()
+        #expect(fixture.store.removalAttempts == 0)
     }
 
     @Test("Two 401s stop retrying and clear remembered login")
@@ -144,6 +147,7 @@ struct SpotifyLibrarySessionTests {
     func restoreAndRemove() async {
         let fixture = Fixture()
         fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.optedIn = true
         fixture.session.restoreOnce()
         fixture.session.update(track: fixture.track)
         fixture.replies = [.token("new"), .init(200, "[false]")]
@@ -173,7 +177,8 @@ struct SpotifyLibrarySessionTests {
         #expect(!restarted.session.canDisconnect)
         #expect(restarted.session.storageNotice == nil)
         #expect(restarted.stored == nil)
-        #expect(!fixture.store.removalPending)
+        #expect(!fixture.store.markerExists)
+        #expect(!fixture.store.removalRequested)
         let afterCleanup = Fixture(store: fixture.store)
         afterCleanup.session.restoreOnce()
         #expect(afterCleanup.session.status == .disconnected)
@@ -184,12 +189,13 @@ struct SpotifyLibrarySessionTests {
     func invalidGrantWithFailedRemoval() async {
         let fixture = Fixture()
         fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.optedIn = true
         fixture.store.failRemoval = true
         fixture.session.restoreOnce()
         fixture.session.update(track: fixture.track)
         fixture.replies = [.init(400, #"{"error":"invalid_grant"}"#)]
         await fixture.session.checkIfDue()?.value
-        #expect(fixture.store.removalPending)
+        #expect(fixture.store.markerExists)
         #expect(fixture.stored != nil)
         let restarted = Fixture(store: fixture.store)
         restarted.session.restoreOnce()
@@ -202,6 +208,7 @@ struct SpotifyLibrarySessionTests {
     func retryRead() {
         let fixture = Fixture()
         fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.optedIn = true
         fixture.store.failRead = true
         fixture.session.restoreOnce()
         #expect(fixture.session.canRetryLoginRead)
@@ -214,6 +221,97 @@ struct SpotifyLibrarySessionTests {
         #expect(fixture.session.storageNotice == nil)
     }
 
+    @Test("Marker write failure disables restore and still attempts Keychain deletion", arguments: [false, true])
+    func markerWriteFailure(failRemoval: Bool) async throws {
+        let fixture = Fixture()
+        try await fixture.connect(remember: true)
+        #expect(fixture.store.optedIn)
+        fixture.store.failMarkerWrite = true
+        fixture.store.failRemoval = failRemoval
+        fixture.session.disconnect()
+        #expect(!fixture.store.optedIn)
+        #expect(!fixture.store.markerExists)
+        #expect(fixture.store.removalAttempts == 1)
+        #expect(fixture.session.canRetryRemoval == failRemoval)
+        #expect((fixture.stored != nil) == failRemoval)
+        #expect(fixture.session.storageNotice == (failRemoval ? "Couldn’t remove Spotify login from Keychain" : nil))
+
+        let restarted = Fixture(store: fixture.store)
+        restarted.session.restoreOnce()
+        restarted.session.update(track: restarted.track)
+        #expect(restarted.session.status == .disconnected)
+        #expect(restarted.session.canRetryRemoval == failRemoval)
+        #expect(fixture.store.loadCount == 0)
+        #expect(restarted.session.checkIfDue() == nil)
+        if failRemoval {
+            fixture.store.failRemoval = false
+            restarted.session.disconnect()
+            #expect(!restarted.session.canRetryRemoval)
+            #expect(fixture.stored == nil)
+        }
+    }
+
+    @Test("A marker cleanup failure reports that the Keychain login is already gone")
+    func markerCleanupFailure() async throws {
+        let fixture = Fixture()
+        try await fixture.connect(remember: true)
+        fixture.store.failMarkerCleanup = true
+        fixture.session.disconnect()
+        #expect(fixture.stored == nil)
+        #expect(fixture.session.canRetryRemoval)
+        #expect(fixture.session.storageNotice == "Spotify login removed. Cleanup record remains.")
+        fixture.store.failMarkerCleanup = false
+        fixture.session.disconnect()
+        #expect(!fixture.session.canRetryRemoval)
+        #expect(fixture.session.storageNotice == nil)
+    }
+
+    @Test("Marker read failure blocks restoration until retry")
+    func markerReadFailure() {
+        let fixture = Fixture()
+        fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.optedIn = true
+        fixture.store.failMarkerRead = true
+        fixture.session.restoreOnce()
+        #expect(fixture.session.status == .disconnected)
+        #expect(fixture.session.canRetryLoginRead)
+        #expect(fixture.store.loadCount == 0)
+        fixture.store.failMarkerRead = false
+        fixture.session.retryLoginRead()
+        #expect(fixture.session.isConnected)
+        #expect(fixture.store.loadCount == 1)
+    }
+
+    @Test("Forget removes a remembered credential even after reading it failed")
+    func forgetAfterReadFailure() {
+        let fixture = Fixture()
+        fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.optedIn = true
+        fixture.store.failRead = true
+        fixture.session.restoreOnce()
+        #expect(fixture.session.canRetryLoginRead)
+        fixture.session.disconnect()
+        #expect(!fixture.store.optedIn)
+        #expect(!fixture.session.canRetryLoginRead)
+        #expect(fixture.store.removalAttempts == 1)
+        #expect(fixture.stored == nil)
+    }
+
+    @Test("A playback read of a new track keeps the unconfirmed notice through the panel update")
+    func changedBeforePanelUpdate() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        await fixture.check()
+        fixture.replies = []
+        let selection = try #require(fixture.session.selection)
+        let next = try #require(SpotifyLibraryTrack(uri: "spotify:track:0000000000000000000002"))
+        await fixture.session.like(selection) { next }?.value
+        #expect(fixture.requests.isEmpty)
+        fixture.session.update(track: next)
+        #expect(fixture.session.status == .checking)
+        #expect(fixture.session.previousSaveNotice == "Previous Like wasn’t confirmed")
+    }
+
     @Test("Failed Keychain save leaves an in-memory login with a visible warning")
     func failedSave() async throws {
         let fixture = Fixture()
@@ -221,6 +319,7 @@ struct SpotifyLibrarySessionTests {
         try await fixture.connect(remember: true)
         #expect(fixture.session.isConnected)
         #expect(!fixture.session.isRemembered)
+        #expect(!fixture.store.optedIn)
         #expect(fixture.session.storageNotice != nil)
         #expect(fixture.stored == nil)
     }
@@ -381,12 +480,27 @@ struct SpotifyLibrarySessionTests {
         var login: SpotifyLibraryRememberedLogin?
         var saveCount = 0
         var loadCount = 0
-        var removalPending = false
+        var optedIn = false
+        var markerExists = false
+        var removalRequested = false
+        var removalAttempts = 0
         var failRemoval = false
         var failRead = false
         var failSave = false
+        var failMarkerRead = false
+        var failMarkerWrite = false
+        var failMarkerCleanup = false
+
+        var removalPending: Bool {
+            get throws {
+                if removalRequested { return true }
+                if failMarkerRead { throw CocoaError(.fileReadNoPermission) }
+                return markerExists
+            }
+        }
 
         func load() throws -> SpotifyLibraryRememberedLogin? {
+            guard optedIn else { return nil }
             loadCount += 1
             if failRead { throw CocoaError(.fileReadNoPermission) }
             return login
@@ -394,14 +508,27 @@ struct SpotifyLibrarySessionTests {
         func save(_ login: SpotifyLibraryRememberedLogin) throws {
             if failSave { throw CocoaError(.fileWriteNoPermission) }
             self.login = login
+            optedIn = true
             saveCount += 1
         }
-        func beginRemoval() throws { removalPending = true }
+        func disableRestore() {
+            optedIn = false
+            removalRequested = true
+        }
+        func beginRemoval() throws {
+            #expect(!optedIn)
+            if failMarkerWrite { throw CocoaError(.fileWriteNoPermission) }
+            markerExists = true
+        }
         func remove() throws {
-            #expect(removalPending)
+            #expect(!optedIn)
+            #expect(removalRequested)
+            removalAttempts += 1
             if failRemoval { throw CocoaError(.fileWriteNoPermission) }
             login = nil
-            removalPending = false
+            if failMarkerCleanup { throw SpotifyLibraryLoginRemovalError.cleanupRecord }
+            markerExists = false
+            removalRequested = false
         }
     }
 }
