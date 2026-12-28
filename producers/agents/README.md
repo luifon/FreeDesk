@@ -14,8 +14,10 @@ and wait for you:
 | finished | The producer saw the session work and then stop, and it was not the session shown in Orca then. |
 
 Worker sessions (worktrees with a parent) are never listed. A click on a row
-opens the session in Orca. **Clear** marks the session read in Orca; it is
-listed again only after it works and stops again.
+opens the session in Orca. A Bot row opens and focuses the exact conversation
+through `orca bot chats open`, including when the Bot lives in a folder.
+Other rows activate their workspace. **Clear** marks the workspace read in
+Orca. The row returns after a later poll observes it working and then stopping.
 
 ## Requirements
 
@@ -29,8 +31,9 @@ and the steps to set it up; the list fills at the first poll after Orca is
 installed. When Orca's tool runs but fails, or answers in a form this
 producer cannot read (another Orca version), the tile shows "Orca error" in
 red and the panel says what failed; the list returns at the next poll that
-works. Clear checks for Orca's tool before it records anything, and undoes
-a recorded clear on every failure.
+works. Clear checks for Orca's tool before recording anything. Several rows can
+be cleared while a poll waits for Orca. If marking one workspace read fails,
+its row is restored from the latest reading.
 
 ## Install
 
@@ -84,7 +87,8 @@ In `~/Library/Application Support/FreeDesk/` (or in `FREEDESK_SUPPORT_DIR`):
 |---|---|
 | `widgets/agents.widget.json` | The widget; written with a temporary file and a rename. |
 | `producers/agents-state.json` | The poll counter, each session's last stop, and the clears. |
-| `producers/agents.lock` | A folder; one run at a time reads and writes the state. |
+| `producers/agents.lock` | Serializes state updates and widget writes. |
+| `producers/agents.lock.poll` | Keeps overlapping polls in order while the state lock is free during Orca queries. |
 | `agents-config.json` | The settings above. |
 
 How a clear and the ordering of polls work is described at the top of
@@ -93,7 +97,7 @@ How a clear and the ordering of polls work is described at the top of
 ## Tests
 
 ```sh
-node --test producers/agents/*.test.mjs
+node --test --test-concurrency=1 producers/agents/*.test.mjs
 bash producers/agents/install.test.sh   # install.sh, in temporary home folders with a fake launchctl
 ```
 

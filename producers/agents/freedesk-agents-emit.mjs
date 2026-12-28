@@ -99,7 +99,28 @@ export function keyOf(w) {
 
 /// The Orca selector for a session.
 export function selectorOf(w) {
+  if (w.address !== undefined) return w.address?.worktree ?? null;
+  if (w.worktreeId?.startsWith("folder:")) return w.worktreeId;
   return w.identity?.key ? `identity:${w.identity.key}` : `id:${w.worktreeId}`;
+}
+
+function workspaceArgs(w) {
+  const selector = selectorOf(w);
+  if (!selector) throw new Error("Orca did not provide an address for this workspace");
+  return ["--worktree", selector, ...environmentArgs(w)];
+}
+
+function environmentArgs(w) {
+  return w.address?.environment ? ["--environment", w.address.environment] : [];
+}
+
+function openArgs(w) {
+  if (!w.botHome) return ["worktree", "activate", ...workspaceArgs(w), "--json"];
+  if (!selectorOf(w)) throw new Error("Orca did not provide an address for this Bot workspace");
+  const ids = new Set(w.agents.filter((a) => !a.parentPaneKey && a.orcaSessionId).map((a) => a.orcaSessionId));
+  if (!w.bot || ids.size !== 1) throw new Error("Orca did not identify a single Bot conversation for this row");
+  const [id] = ids;
+  return ["bot", "chats", "open", id, "--bot", w.bot, "--focus", ...environmentArgs(w), "--json"];
 }
 
 /// True when the hide list names this session: "<name>" for any project, or
@@ -118,11 +139,18 @@ export function trim(w) {
   return {
     worktreeId: w.worktreeId, worktreeInstanceId: w.worktreeInstanceId ?? null,
     identity: w.identity?.key ? { key: w.identity.key } : null,
+    address: w.address === undefined ? undefined : w.address && {
+      worktree: w.address.worktree, environment: w.address.environment,
+    },
+    bot: w.bot, botHome: w.botHome === true,
     repo: w.repo, path: w.path, branch: w.branch, displayName: w.displayName,
     parentWorktreeId: w.parentWorktreeId ?? null, childWorktreeIds: w.childWorktreeIds || [],
     isArchived: w.isArchived === true, isActive: w.isActive === true, unread: w.unread === true,
     status: w.status, lastActivityAt: w.lastActivityAt ?? null,
-    agents: (w.agents || []).map((a) => ({ state: a.state, agentType: a.agentType, interrupted: a.interrupted === true, stateStartedAt: a.stateStartedAt ?? null })),
+    agents: (w.agents || []).map((a) => ({
+      state: a.state, agentType: a.agentType, interrupted: a.interrupted === true,
+      stateStartedAt: a.stateStartedAt ?? null, orcaSessionId: a.orcaSessionId, parentPaneKey: a.parentPaneKey,
+    })),
   };
 }
 
@@ -166,14 +194,14 @@ export function advance(state, worktrees, seq, now) {
     const working = w.status === "working";
     let s;
     if (!p) {
-      s = { selector: selectorOf(w), working, workingSeq: working ? seq : null, stopSeq: working ? null : seq,
+      s = { working, workingSeq: working ? seq : null, stopSeq: working ? null : seq,
             stopWall: working ? null : labelTime(w, now), stopWorkingSeq: null, finished: false, clear: null };
       if (legacy[w.worktreeId] != null) {
         s.clear = { seq, wall: legacy[w.worktreeId], version: String(s.stopSeq) };
         delete legacy[w.worktreeId];
       }
     } else {
-      s = { ...p, selector: selectorOf(w) };
+      s = { ...p };
       if (working) {
         s.working = true;
         s.workingSeq = seq;
@@ -195,7 +223,11 @@ export function advance(state, worktrees, seq, now) {
   for (const [key, s] of Object.entries(prev)) {
     if (!(key in sessions) && seq - (s.seenSeq ?? 0) < FORGET_AFTER_POLLS) sessions[key] = s;
   }
-  const out = { version: STATE_VERSION, seq: Math.max(state.seq || 0, seq), sessions, last: worktrees.filter(isMain).map(trim) };
+  // Keep worker IDs for the counts when Clear redraws from the last reading.
+  const last = worktrees.map((w) => isMain(w) ? trim(w) : {
+    worktreeId: w.worktreeId, parentWorktreeId: w.parentWorktreeId, isArchived: w.isArchived,
+  });
+  const out = { version: STATE_VERSION, seq: Math.max(state.seq || 0, seq), sessions, last };
   if (Object.keys(legacy).length) out.legacyClears = legacy;
   return out;
 }
@@ -303,20 +335,21 @@ export function recordClear(state, key, version, now) {
   const s = state.sessions?.[key];
   if (!s) throw new Error("this session is no longer in Orca's list");
   if (versionOf(s) !== String(version)) throw new Error("the session stopped again after this row was shown; the list now shows the new stop");
+  if (isCleared(s)) throw new Error("this row is already cleared");
   const seq = (state.seq || 0) + 1;
   const clear = { seq, wall: now, version: String(version) };
   return {
-    state: { ...state, seq, sessions: { ...state.sessions, [key]: { ...s, clear, finished: false } } },
+    state: { ...state, seq, sessions: { ...state.sessions, [key]: { ...s, clear } } },
     clear,
   };
 }
 
 /// Removes a clear again (Orca refused to mark the session read), when it is
 /// still the same clear.
-export function undoClear(state, key, clear) {
+export function undoClear(state, key, clear, previousClear = null) {
   const s = state.sessions?.[key];
   if (!s?.clear || s.clear.seq !== clear.seq) return state;
-  return { ...state, sessions: { ...state.sessions, [key]: { ...s, clear: null } } };
+  return { ...state, sessions: { ...state.sessions, [key]: { ...s, clear: previousClear } } };
 }
 
 /// The document without asOf, to tell whether a rewrite is needed.
@@ -334,8 +367,13 @@ export function readJson(file, fallback) {
 export function writeJsonAtomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
 }
 
 export function readConfig(file) {
@@ -450,84 +488,116 @@ function loadState(p) {
   return migrate(readJson(p.state, emptyState()));
 }
 
-let lastWrite = { content: null, at: 0 };
+let lastWrite = { file: null, content: null, at: 0 };
 
 function publish(p, doc, force = false) {
   const content = contentOf(doc);
   const t = performance.now();
-  if (!force && content === lastWrite.content && t - lastWrite.at < REWRITE_AFTER_MS) return false;
+  if (!force && p.widget === lastWrite.file && content === lastWrite.content && t - lastWrite.at < REWRITE_AFTER_MS) {
+    // A Clear in another process may have replaced the widget since our last write.
+    try { if (contentOf(readJson(p.widget, null)) === content) return false; } catch {}
+  }
   writeJsonAtomic(p.widget, doc);
-  lastWrite = { content, at: t };
+  lastWrite = { file: p.widget, content, at: t };
   return true;
 }
 
-/// One poll: under the lock, take the next number, read Orca, advance, write.
+/// Serialize polls so their results are applied in order. The state lock is
+/// released while Orca runs so Clear can finish even during a slow poll.
 export async function poll(p = paths(), { force = true, findOrca = orcaPath } = {}) {
-  return withLock(p.lock, async () => {
+  return withLock(`${p.lock}.poll`, async () => {
     const orca = findOrca();
     if (!orca) {
-      // Orca is not installed: say so in the widget; the state stays as it is.
-      const doc = noOrcaWidget(Date.now());
-      publish(p, doc, force);
-      return doc;
+      return withLock(p.lock, () => {
+        const doc = noOrcaWidget(Date.now());
+        publish(p, doc, force);
+        return doc;
+      });
     }
-    let state = loadState(p);
-    const seq = (state.seq || 0) + 1;
-    state = { ...state, seq };
-    // Save the number before reading Orca: a clear that waits for this lock
-    // gets a later number than this poll.
-    writeJsonAtomic(p.state, state);
+    const seq = await withLock(p.lock, () => {
+      const state = loadState(p);
+      state.seq = (state.seq || 0) + 1;
+      writeJsonAtomic(p.state, state);
+      return state.seq;
+    });
     let worktrees;
     try {
       worktrees = await readOrca(orca);
     } catch (e) {
-      // Shown in the widget, not only logged.
-      publish(p, orcaErrorWidget(e.message, Date.now()), true);
+      await withLock(p.lock, () => publish(p, orcaErrorWidget(e.message, Date.now()), true));
       throw e;
     }
-    const now = Date.now();
-    state = advance(state, worktrees, seq, now);
-    writeJsonAtomic(p.state, state);
-    const doc = buildWidget(worktrees, state, readConfig(p.config).hide, now);
-    publish(p, doc, force);
-    return doc;
+    return withLock(p.lock, () => {
+      const now = Date.now();
+      const state = advance(loadState(p), worktrees, seq, now);
+      writeJsonAtomic(p.state, state);
+      const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
+      publish(p, doc, force);
+      return doc;
+    });
   });
+}
+
+function sessionRow(worktrees, key) {
+  return (worktrees || []).find((w) => isMain(w) && keyOf(w) === key);
+}
+
+async function runOrcaAction(runCommand, orca, args, failure) {
+  const r = await runCommand(orca, args, 10_000);
+  let reply;
+  try { reply = JSON.parse(r.stdout); } catch {}
+  if (!r.ok || reply?.ok === false) throw new Error(`${failure}: ${failureLine(r)}`);
+  return reply?.result;
 }
 
 export async function clear(key, version, p = paths(), { findOrca = orcaPath } = {}) {
   // 0. Orca's tool first: without it nothing is recorded.
   const orca = requireOrca(findOrca);
   // 1. Record the clear and rewrite the widget from the last reading.
-  const recorded = await withLock(p.lock, async () => {
-    const { state, clear } = recordClear(loadState(p), key, version, Date.now());
+  const recorded = await withLock(p.lock, () => {
+    const previous = loadState(p);
+    const row = sessionRow(previous.last, key);
+    if (!row) throw new Error("this session is no longer in Orca's list");
+    const args = ["worktree", "set", ...workspaceArgs(row), "--read", "--json"];
+    const now = Date.now();
+    const { state, clear } = recordClear(previous, key, version, now);
+    const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
     writeJsonAtomic(p.state, state);
-    publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
-    return { clear, selector: state.sessions[key].selector };
+    try {
+      publish(p, doc, true);
+    } catch (e) {
+      writeJsonAtomic(p.state, { ...previous, seq: state.seq });
+      throw e;
+    }
+    return { args, clear, previousClear: previous.sessions[key].clear };
   });
   // 2. Mark it read in Orca; undo the clear on every failure (Orca refuses,
   //    or the run itself throws).
-  let failure;
   try {
-    const r = await run(orca, ["worktree", "set", "--worktree", recorded.selector, "--read", "--json"], 10_000);
-    if (r.ok) { log(`cleared ${key} at observation ${recorded.clear.seq}`); return; }
-    failure = `Orca did not mark it read: ${failureLine(r)}`;
+    await runOrcaAction(run, orca, recorded.args, "Orca did not mark it read");
   } catch (e) {
-    failure = `Orca did not mark it read: ${e.message}`;
+    await withLock(p.lock, () => {
+      const current = loadState(p);
+      const state = undoClear(current, key, recorded.clear, recorded.previousClear);
+      if (state === current) return;
+      writeJsonAtomic(p.state, state);
+      const now = Date.now();
+      publish(p, buildWidget(state.last, state, readConfig(p.config).hide, now), true);
+    });
+    throw e;
   }
-  await withLock(p.lock, async () => {
-    const state = undoClear(loadState(p), key, recorded.clear);
-    writeJsonAtomic(p.state, state);
-    publish(p, buildWidget(state.last || [], state, readConfig(p.config).hide, Date.now()), true);
-  });
-  throw new Error(failure);
+  log(`cleared ${key} at observation ${recorded.clear.seq}`);
 }
 
-export async function open(key, p = paths()) {
-  const s = loadState(p).sessions?.[key];
-  const selector = s?.selector || `identity:${key}`;
-  const r = await run(requireOrca(), ["worktree", "activate", "--worktree", selector, "--json"], 10_000);
-  if (!r.ok) throw new Error(`Orca did not open it: ${failureLine(r)}`);
-  await run("/usr/bin/open", ["-b", ORCA_BUNDLE_ID], 5_000);
+export async function open(key, p = paths(), { findOrca = orcaPath, runCommand = run } = {}) {
+  const orca = requireOrca(findOrca);
+  let row = sessionRow(loadState(p).last, key);
+  // Older snapshots discarded Bot metadata. Resolve the same row before opening it.
+  if (row && row.botHome === undefined) row = sessionRow(await readOrca(orca), key);
+  if (!row) throw new Error("this session is no longer in Orca's list");
+  const result = await runOrcaAction(runCommand, orca, openArgs(row), "Orca did not open it");
+  if (result?.navigated === false) throw new Error("Orca did not open it");
+  await runCommand("/usr/bin/open", ["-b", ORCA_BUNDLE_ID], 5_000);
 }
 
 async function watch(p = paths()) {
