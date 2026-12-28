@@ -15,10 +15,16 @@ public protocol SpotifyLibraryLoginStore {
     var removalPending: Bool { get throws }
     func load() throws -> SpotifyLibraryRememberedLogin?
     func save(_ login: SpotifyLibraryRememberedLogin) throws
-    /// Persist the user's decision before attempting to remove the credential.
+    /// Disable restoration and record pending cleanup independently of the marker file.
+    func disableRestore()
+    /// Write the additional removal marker when the support folder allows it.
     func beginRemoval() throws
     /// Clear the pending record only after the credential is gone.
     func remove() throws
+}
+
+public enum SpotifyLibraryLoginRemovalError: Error {
+    case cleanupRecord
 }
 
 @MainActor
@@ -150,15 +156,14 @@ public final class SpotifyLibrarySession {
         isRemembered = false
         canRetryLoginRead = false
         needsKeychainCleanup = true
-        do {
-            try store.beginRemoval()
-        } catch {
-            storageNotice = "Couldn’t save disconnect for restart"
-            return
-        }
+        store.disableRestore()
+        // The preference already prevents restoration if the marker cannot be written.
+        try? store.beginRemoval()
         do {
             try store.remove()
             needsKeychainCleanup = false
+        } catch SpotifyLibraryLoginRemovalError.cleanupRecord {
+            storageNotice = "Spotify login removed. Cleanup record remains."
         } catch {
             storageNotice = "Couldn’t remove Spotify login from Keychain"
         }
@@ -257,6 +262,7 @@ public final class SpotifyLibrarySession {
         try requireCurrent(target)
         guard target.maySave(current: selection, verified: verified) else {
             trackError = "Couldn’t verify current song"
+            if verified != nil { previousSaveNotice = "Previous Like wasn’t confirmed" }
             throw CancellationError()
         }
         let (_, response) = try await send(SpotifyLibraryRequest.save.request(track: target.track, token: token))

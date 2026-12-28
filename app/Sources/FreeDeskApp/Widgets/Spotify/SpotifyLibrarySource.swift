@@ -291,6 +291,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
 @MainActor
 private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
     private let rememberedKey = "spotifyLibraryRememberedOnThisMac"
+    private let cleanupPending = "cleanupPending"
     // This marker belongs to the per-user login, like the Keychain item.
     private let pendingURL = FreeDeskPaths(home: FileManager.default.homeDirectoryForCurrentUser)
         .supportDirectory.appendingPathComponent("spotify-login-removal-pending")
@@ -304,6 +305,7 @@ private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
 
     var removalPending: Bool {
         get throws {
+            if UserDefaults.standard.string(forKey: rememberedKey) == cleanupPending { return true }
             do {
                 _ = try FileManager.default.attributesOfItem(atPath: pendingURL.path)
                 return true
@@ -314,7 +316,7 @@ private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
     }
 
     func load() throws -> SpotifyLibraryRememberedLogin? {
-        guard UserDefaults.standard.bool(forKey: rememberedKey) else { return nil }
+        guard UserDefaults.standard.object(forKey: rememberedKey) as? Bool == true else { return nil }
         var query = item
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -339,16 +341,26 @@ private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
         UserDefaults.standard.set(true, forKey: rememberedKey)
     }
 
+    func disableRestore() {
+        UserDefaults.standard.set(cleanupPending, forKey: rememberedKey)
+    }
+
     func beginRemoval() throws {
         try FileManager.default.createDirectory(at: pendingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: pendingURL, options: .atomic)
-        UserDefaults.standard.removeObject(forKey: rememberedKey)
     }
 
     func remove() throws {
         let status = SecItemDelete(item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError() }
-        try FileManager.default.removeItem(at: pendingURL)
+        do {
+            try FileManager.default.removeItem(at: pendingURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // There may be no marker if writing it failed.
+        } catch {
+            throw SpotifyLibraryLoginRemovalError.cleanupRecord
+        }
+        UserDefaults.standard.removeObject(forKey: rememberedKey)
     }
 
     private struct StorageError: Error {}
