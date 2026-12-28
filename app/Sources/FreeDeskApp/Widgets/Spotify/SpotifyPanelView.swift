@@ -55,7 +55,7 @@ final class SpotifyPanelSource: WidgetPanelSource {
 /// The panel body, as in the approved mock: the cover (64 points) with the
 /// track name, artist and album at its right; the position bar with the
 /// elapsed time and the length; the buttons shuffle, previous, play /
-/// pause, next, repeat. Shuffle and repeat are amber while they are on.
+/// pause, next, repeat, heart. Shuffle and repeat are amber while they are on.
 /// A click on the position bar moves to that point of the track. When there
 /// is no track to show, a message takes the place of the track.
 ///
@@ -90,30 +90,27 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     static let lyricStep: CGFloat = 24
     static let noteHeight: CGFloat = 26
     static let switchRowHeight: CGFloat = 26
-    private static let libraryRowHeight: CGFloat = 34
     /// The mock's scroll: 0.35 seconds per line change.
     static let scrollDuration: TimeInterval = 0.35
     /// The bottom of the buttons row.
     private static let controlsBottom: CGFloat = 4 + cover + 14 + 30 + buttonSize.height
 
     private enum Control: CaseIterable {
-        case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch, library, libraryAccount
+        case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch
     }
     private var rects: [Control: NSRect] = [:]
-    private var libraryHit: (SpotifyLibrarySource.Action, SpotifyLibrarySelection?)?
-    private var libraryAccountHit: SpotifyLibrarySource.Action?
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
     private let addHeart = SpotifyAddHeart()
     private let savedHeart = NSImageView()
-    private var presentedLibrary: (row: SpotifyLibrarySource.Row, selection: SpotifyLibrarySelection?)?
+    private var heartAction: SpotifyLibrarySource.Action?
     private var heartSelection: SpotifyLibrarySelection?
 
     init(widget: SpotifyWidget) {
         self.widget = widget
         super.init(frame: .zero)
         addHeart.target = self
-        addHeart.action = #selector(addToLikedSongs)
+        addHeart.action = #selector(performHeartAction)
         addHeart.isHidden = true
         addSubview(addHeart)
 
@@ -166,8 +163,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             case .area: part = 8 + Self.lyricsAreaHeight
             case .note: part = Self.noteHeight
             }
-            return part + 6 + Self.switchRowHeight + (showsLibrary ? Self.libraryRowHeight : 0)
-                + (widget.library.accountRow != nil ? Self.libraryRowHeight : 0)
+            return part + 6 + Self.switchRowHeight
         }
     }
 
@@ -204,8 +200,6 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     func close() {
         guard opened else { return }
         opened = false
-        libraryHit = nil
-        libraryAccountHit = nil
         updateLibraryPresentation()
         widget.panelClosed()
         animationTimer?.invalidate()
@@ -215,39 +209,68 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
 
     private var barY: CGFloat { 4 + Self.cover + 14 }
 
+    // Keep the heart in the sixth slot even while Spotify refreshes the track.
+    private func playbackButton(_ index: Int) -> NSRect {
+        let size = Self.buttonSize
+        let stride = size.width + Self.buttonGap
+        let left = floor((bounds.width - (6 * stride - Self.buttonGap)) / 2)
+        return NSRect(x: left + CGFloat(index) * stride, y: barY + 30,
+                      width: size.width, height: size.height)
+    }
+
     override func layout() {
         super.layout()
-        let frame = NSRect(x: bounds.width - Self.buttonSize.width, y: Self.controlsBottom + 11,
-                           width: Self.buttonSize.width, height: Self.buttonSize.height)
-        addHeart.frame = frame
-        savedHeart.frame = frame
+        addHeart.frame = playbackButton(5)
+        savedHeart.frame = addHeart.frame
     }
 
     @MainActor
     private func updateLibraryPresentation() {
-        // Retry-After can expire between AppKit passes. Both the label and
-        // heart use the row captured on a widget update, after its normal poll.
-        presentedLibrary = opened && showsLibrary ? (widget.library.row, widget.library.selection) : nil
-        let row = presentedLibrary?.row
-        let hideAdd = row?.action != .like
-        let selection = !hideAdd && row?.enabled == true ? presentedLibrary?.selection : nil
-        if selection == nil || selection != heartSelection {
+        let row = opened && showsLibrary ? widget.library.row : nil
+        let account = opened ? widget.library.accountRow : nil
+        let action = row?.action
+        let saved = row?.isSaved == true
+        let selection = action == .like ? widget.library.selection : nil
+        if selection != heartSelection || row?.enabled != true {
             addHeart.setHovered(false)
         }
-        if addHeart.isHidden != hideAdd || addHeart.isEnabled != (selection != nil) {
-            addHeart.isHidden = hideAdd
-            addHeart.isEnabled = selection != nil
-            window?.invalidateCursorRects(for: addHeart)
-        }
         heartSelection = selection
-        savedHeart.isHidden = row?.isSaved != true
+        heartAction = action
+        addHeart.isHidden = saved || (row == nil && account == nil)
+        addHeart.isEnabled = action != nil && row?.enabled == true
+        savedHeart.isHidden = !saved
+        let status = row?.text ?? account?.text ?? "Liked Songs"
+        let hint = action.map { status == "Liked Songs" ? $0.title : status + " · " + $0.title } ?? status
+        addHeart.toolTip = hint
+        addHeart.setAccessibilityLabel(hint)
+        let menu = NSMenu()
+        menu.addItem(withTitle: saved ? "In Liked Songs" : status, action: nil, keyEquivalent: "")
+        if let account, let command = account.action {
+            menu.addItem(withTitle: account.text, action: nil, keyEquivalent: "")
+            let item = menu.addItem(withTitle: command.title, action: #selector(accountAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+        }
+        addHeart.menu = menu
+        savedHeart.menu = menu
+        window?.invalidateCursorRects(for: addHeart)
         needsDisplay = true
     }
 
-    @objc private func addToLikedSongs() {
+    @objc private func performHeartAction() {
         MainActor.assumeIsolated {
-            guard let heartSelection else { return }
-            widget.spotifyLibraryAction(.like, selection: heartSelection, window: window, editing: { _ in })
+            guard let action = heartAction, addHeart.isEnabled, !addHeart.isHidden else { return }
+            let selection = action == .like ? heartSelection : widget.library.selection
+            widget.spotifyLibraryAction(action, selection: selection, window: window) { [weak self] editing in
+                self?.onFreeTextEditing?(editing)
+            }
+        }
+    }
+
+    @objc private func accountAction(_ item: NSMenuItem) {
+        MainActor.assumeIsolated {
+            guard let action = item.representedObject as? SpotifyLibrarySource.Action else { return }
+            widget.spotifyLibraryAction(action, selection: nil, window: window, editing: { _ in })
         }
     }
 
@@ -264,8 +287,6 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         let controls = SpotifyDisplay.controls(status)
         let shown = SpotifyDisplay.shownTrack(status)
         rects = [:]
-        libraryHit = nil
-        libraryAccountHit = nil
 
         // Cover and text.
         let coverRect = NSRect(x: 0, y: 4, width: Self.cover, height: Self.cover)
@@ -346,15 +367,11 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             (.next, "forward.end.fill", controls.canControl, false),
             (.repeating, "repeat", controls.canControl, controls.repeatOn),
         ]
-        let s = Self.buttonSize
-        let total = CGFloat(order.count) * s.width + CGFloat(order.count - 1) * Self.buttonGap
-        var x = floor((w - total) / 2)
-        let y = barY + 30
-        for (control, symbol, enabled, on) in order {
-            let r = NSRect(x: x, y: y, width: s.width, height: s.height)
+        for (index, entry) in order.enumerated() {
+            let (control, symbol, enabled, on) = entry
+            let r = playbackButton(index)
             drawButton(r, symbol: symbol, enabled: enabled, on: on, hover: hover == control && enabled)
             if enabled { rects[control] = r }
-            x += s.width + Self.buttonGap
         }
         drawBelowControls(width: w)
     }
@@ -365,14 +382,6 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     @MainActor
     private func drawBelowControls(width w: CGFloat) {
         var y = Self.controlsBottom + 6
-        if let presentedLibrary {
-            drawLibraryRow(presentedLibrary.row, control: .library, at: y, width: w)
-            y += Self.libraryRowHeight
-        }
-        if let account = widget.library.accountRow {
-            drawLibraryRow(account, control: .libraryAccount, at: y, width: w)
-            y += Self.libraryRowHeight
-        }
         switch lyricsPart {
         case .none:
             break
@@ -387,30 +396,6 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             y += Self.noteHeight
         }
         drawSwitchRow(NSRect(x: 0, y: y, width: w, height: Self.switchRowHeight))
-    }
-
-    @MainActor
-    private func drawLibraryRow(_ row: SpotifyLibrarySource.Row, control: Control, at y: CGFloat, width: CGFloat) {
-        separator(at: y, width: width)
-        var textWidth = width
-        if row.action == .like || row.isSaved {
-            textWidth -= Self.buttonSize.width + 10
-        } else if let action = row.action {
-            let buttonWidth = ceil(PanelDrawing.width(action.title, Self.timeFont)) + 24
-            let button = NSRect(x: width - buttonWidth, y: y + 5, width: buttonWidth, height: Self.buttonSize.height)
-            drawTextButton(button, label: action.title, hover: hover == control && row.enabled, enabled: row.enabled)
-            if row.enabled {
-                rects[control] = button
-                if control == .library { libraryHit = (action, presentedLibrary?.selection) }
-                if control == .libraryAccount { libraryAccountHit = action }
-            }
-            textWidth = button.minX - 10
-        }
-        let lines = PanelDrawing.wrapped(row.text, width: textWidth, font: Self.messageFont, maxLines: 2)
-        let firstY = y + (lines.count == 1 ? 10 : 3)
-        for (index, line) in lines.enumerated() {
-            PanelDrawing.text(line, NSPoint(x: 0, y: firstY + CGFloat(index) * 14), Self.messageFont, Theme.muted)
-        }
     }
 
     private func separator(at y: CGFloat, width w: CGFloat) {
@@ -618,16 +603,6 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             case .repeating: widget.toggleRepeat()
             case .openSettings: NSWorkspace.shared.open(Permission.automationSpotify.settingsURL)
             case .lyricsSwitch: widget.toggleShowLyrics()
-            case .library:
-                if event.clickCount == 1, let (action, selection) = libraryHit {
-                    widget.spotifyLibraryAction(action, selection: selection, window: window) { [weak self] editing in
-                        self?.onFreeTextEditing?(editing)
-                    }
-                }
-            case .libraryAccount:
-                if event.clickCount == 1, let action = libraryAccountHit {
-                    widget.spotifyLibraryAction(action, selection: nil, window: window, editing: { _ in })
-                }
             case .bar:
                 if let r = rects[.bar], r.width > 0 { widget.seek(fraction: Double((p.x - r.minX) / r.width)) }
             }

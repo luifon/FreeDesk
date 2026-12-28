@@ -66,13 +66,13 @@ for the Automation prompt.
 
 ## Liked Songs
 
-Click the **outline heart** to add the song shown in the panel. FreeDesk
+Click the **outline heart** beside Repeat to add the current song. FreeDesk
 checks the track in Spotify again before sending the add request. A
 **filled green heart** means Spotify confirmed the song is saved and is
 a status indicator. The panel checks when it opens, when the track changes,
 and about once a minute while it stays open.
-**Check status** retries a failed check or verifies the result of an
-unconfirmed save. You can add Spotify catalog songs while playing or paused.
+Hover over the heart to check its status. After a failed check or an
+unconfirmed save, click it to retry the check. You can add Spotify catalog songs while playing or paused.
 
 To connect, reuse a compatible Spotify app registration or create a Personal
 app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
@@ -80,7 +80,7 @@ The registration needs Web API access for `user-library-read` and
 `user-library-modify` and must list `dev.freedesk.spotify://callback` as a
 Redirect URI. The app owner needs Spotify Premium. If you use an account
 other than the app owner’s, add it in the app’s User Management. In the
-FreeDesk Spotify panel, click **Connect Spotify**, paste the app’s public
+FreeDesk Spotify panel, click the heart beside Repeat, paste the app’s public
 Client ID, and approve library access for the same account you use in the
 Spotify desktop app. That browser account determines which Liked Songs
 library FreeDesk checks and updates. [Spotify access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
@@ -88,7 +88,7 @@ library FreeDesk checks and updates. [Spotify access tiers](https://developer.sp
 FreeDesk remembers the public Client ID. By default, the Spotify login lasts
 until FreeDesk quits. Select **Remember this Spotify login on this Mac**
 during setup to keep the refresh token in the Mac’s local Keychain. FreeDesk
-keeps the access token in memory in either mode. Use **Disconnect** to clear
+keeps the access token in memory in either mode. Right-click the heart and choose **Disconnect** to clear
 FreeDesk’s login and remove its saved Keychain entry, then connect again to
 switch accounts. To revoke FreeDesk’s access at Spotify, remove the app from
 your [Spotify account’s app permissions](https://www.spotify.com/account/apps/).
@@ -217,6 +217,6 @@ changes. A file that cannot be read counts as no last track.
 picks the state (default `playing`); the buttons change the synthetic
 state. Clicking the outline heart saves the synthetic song in memory.
 The filled heart shows that the song is saved.
- `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
+`FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
 switch on with invented lines (`timed`) or the given state; no request is sent,
 and the switch changes only the running app, not `config.json`.
