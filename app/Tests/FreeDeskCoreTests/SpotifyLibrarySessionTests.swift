@@ -72,6 +72,7 @@ struct SpotifyLibrarySessionTests {
             return fixture.track
         }?.value
         #expect(fixture.requests.isEmpty)
+        #expect(fixture.session.previousSaveNotice == "Previous Like wasn’t confirmed")
     }
 
     @Test("Periodic reads preserve confirmed status, then honor Retry-After")
@@ -156,11 +157,155 @@ struct SpotifyLibrarySessionTests {
         #expect(fixture.session.canDisconnect)
         #expect(fixture.session.storageNotice != nil)
         #expect(fixture.stored != nil)
+
+        let restarted = Fixture(store: fixture.store)
+        restarted.session.restoreOnce()
+        restarted.session.update(track: restarted.track)
+        #expect(restarted.session.status == .disconnected)
+        #expect(restarted.session.canRetryRemoval)
+        #expect(restarted.session.storageNotice != nil)
+        #expect(restarted.session.checkIfDue() == nil)
+        #expect(restarted.requests.isEmpty)
+        #expect(fixture.store.loadCount == 1)
+
         fixture.store.failRemoval = false
-        fixture.session.disconnect()
-        #expect(!fixture.session.canDisconnect)
+        restarted.session.disconnect()
+        #expect(!restarted.session.canDisconnect)
+        #expect(restarted.session.storageNotice == nil)
+        #expect(restarted.stored == nil)
+        #expect(!fixture.store.removalPending)
+        let afterCleanup = Fixture(store: fixture.store)
+        afterCleanup.session.restoreOnce()
+        #expect(afterCleanup.session.status == .disconnected)
+        #expect(!afterCleanup.session.canRetryRemoval)
+    }
+
+    @Test("Invalid grant also records cleanup before a failed removal")
+    func invalidGrantWithFailedRemoval() async {
+        let fixture = Fixture()
+        fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.failRemoval = true
+        fixture.session.restoreOnce()
+        fixture.session.update(track: fixture.track)
+        fixture.replies = [.init(400, #"{"error":"invalid_grant"}"#)]
+        await fixture.session.checkIfDue()?.value
+        #expect(fixture.store.removalPending)
+        #expect(fixture.stored != nil)
+        let restarted = Fixture(store: fixture.store)
+        restarted.session.restoreOnce()
+        #expect(restarted.session.canRetryRemoval)
+        #expect(!restarted.session.isConnected)
+        #expect(fixture.store.loadCount == 1)
+    }
+
+    @Test("Keychain read can be retried without removing the remembered login")
+    func retryRead() {
+        let fixture = Fixture()
+        fixture.store.login = .init(clientID: "test-client", refreshToken: "remembered")
+        fixture.store.failRead = true
+        fixture.session.restoreOnce()
+        #expect(fixture.session.canRetryLoginRead)
+        #expect(!fixture.session.canRetryRemoval)
+        #expect(fixture.stored != nil)
+        fixture.store.failRead = false
+        fixture.session.retryLoginRead()
+        #expect(!fixture.session.canRetryLoginRead)
+        #expect(fixture.session.isConnected)
         #expect(fixture.session.storageNotice == nil)
+    }
+
+    @Test("Failed Keychain save leaves an in-memory login with a visible warning")
+    func failedSave() async throws {
+        let fixture = Fixture()
+        fixture.store.failSave = true
+        try await fixture.connect(remember: true)
+        #expect(fixture.session.isConnected)
+        #expect(!fixture.session.isRemembered)
+        #expect(fixture.session.storageNotice != nil)
         #expect(fixture.stored == nil)
+    }
+
+    @Test("A rejected PUT refreshes and retries that URI once, then checks it")
+    func rejectedPutThenSuccess() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        await fixture.check()
+        fixture.replies = [.init(401), .token("new"), .init(200), .init(200, "[true]")]
+        await fixture.like()
+        #expect(fixture.methods == ["PUT", "POST", "PUT", "GET"])
+        #expect(fixture.requests.first?.url == fixture.requests.dropFirst(2).first?.url)
+        #expect(fixture.session.status == .liked)
+    }
+
+    @Test("PUT failures never show a saved song or replay the add", arguments: [429, 503])
+    func putFailure(_ status: Int) async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        await fixture.check()
+        fixture.replies = [.init(status, retryAfter: "45")]
+        await fixture.like()
+        let expected: SpotifyLibrarySession.Status = status == 429 ? .rateLimited : .failed("Couldn’t confirm the save")
+        #expect(fixture.session.status == expected)
+        #expect(fixture.methods == ["PUT"])
+        if status == 429 {
+            fixture.clock.addTimeInterval(44)
+            #expect(fixture.session.checkIfDue() == nil)
+            fixture.clock.addTimeInterval(1)
+        }
+        fixture.replies = [.init(200, "[true]")]
+        await fixture.session.checkIfDue(retry: true)?.value
+        #expect(fixture.methods == ["GET"])
+        #expect(fixture.session.status == .liked)
+    }
+
+    @Test("Refresh failures keep the remembered login available for retry", arguments: [429, 503])
+    func refreshFailure(_ status: Int) async throws {
+        let fixture = Fixture()
+        try await fixture.connect(remember: true)
+        fixture.replies = [.init(401), .init(status, retryAfter: "15")]
+        await fixture.session.checkIfDue()?.value
+        #expect(fixture.methods == ["GET", "POST"])
+        #expect(fixture.stored?.refreshToken == "refresh")
+        #expect(fixture.session.isConnected)
+        if status == 429 {
+            #expect(fixture.session.status == .rateLimited)
+            #expect(fixture.session.checkIfDue(retry: true) == nil)
+            fixture.clock.addTimeInterval(15)
+        } else {
+            #expect(fixture.session.status == .failed("Couldn’t check Liked Songs"))
+        }
+        fixture.replies = [.token("new"), .init(200, "[false]")]
+        await fixture.session.checkIfDue(retry: true)?.value
+        #expect(fixture.methods == ["POST", "GET"])
+        #expect(fixture.session.status == .available)
+    }
+
+    @Test("Canceled authorization exchange never connects or saves a login")
+    func canceledExchange() async {
+        let fixture = Fixture()
+        fixture.beforeReply = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let exchange = Task { try await fixture.connect(remember: true) }
+        await #expect(throws: CancellationError.self) { try await exchange.value }
+        #expect(fixture.methods == ["POST"])
+        #expect(fixture.session.status == .disconnected)
+        #expect(fixture.saveCount == 0)
+    }
+
+    @Test("An add interrupted by a track change leaves a notice for the old song")
+    func changedDuringPut() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        await fixture.check()
+        let next = try #require(SpotifyLibraryTrack(uri: "spotify:track:0000000000000000000002"))
+        fixture.replies = [.init(200)]
+        fixture.beforeReply = { [unowned fixture] _ in fixture.session.update(track: next) }
+        await fixture.like()
+        #expect(fixture.methods == ["PUT"])
+        #expect(fixture.session.selection?.track == next)
+        #expect(fixture.session.previousSaveNotice == "Previous Like wasn’t confirmed")
+        #expect(fixture.session.status == .checking)
+        fixture.session.dismissPreviousSaveNotice()
+        #expect(fixture.session.previousSaveNotice == nil)
     }
 
     private struct Reply {
@@ -189,7 +334,7 @@ struct SpotifyLibrarySessionTests {
         var requests: [URLRequest] = []
         var replies: [Reply] = [] { didSet { requests = [] } }
         var beforeReply: ((URLRequest) -> Void)?
-        let store = MemoryStore()
+        let store: MemoryStore
         var stored: SpotifyLibraryRememberedLogin? { store.login }
         var saveCount: Int { store.saveCount }
         lazy var session = SpotifyLibrarySession(transport: { [unowned self] request in
@@ -206,6 +351,8 @@ struct SpotifyLibrarySessionTests {
         }, store: store, now: { [unowned self] in clock })
 
         var methods: [String] { requests.compactMap(\.httpMethod) }
+
+        init(store: MemoryStore? = nil) { self.store = store ?? MemoryStore() }
 
         func connect(remember: Bool = false) async throws {
             replies = [.token("initial", refresh: "refresh")]
@@ -233,16 +380,28 @@ struct SpotifyLibrarySessionTests {
     private final class MemoryStore: SpotifyLibraryLoginStore {
         var login: SpotifyLibraryRememberedLogin?
         var saveCount = 0
+        var loadCount = 0
+        var removalPending = false
         var failRemoval = false
+        var failRead = false
+        var failSave = false
 
-        func load() throws -> SpotifyLibraryRememberedLogin? { login }
+        func load() throws -> SpotifyLibraryRememberedLogin? {
+            loadCount += 1
+            if failRead { throw CocoaError(.fileReadNoPermission) }
+            return login
+        }
         func save(_ login: SpotifyLibraryRememberedLogin) throws {
+            if failSave { throw CocoaError(.fileWriteNoPermission) }
             self.login = login
             saveCount += 1
         }
+        func beginRemoval() throws { removalPending = true }
         func remove() throws {
+            #expect(removalPending)
             if failRemoval { throw CocoaError(.fileWriteNoPermission) }
             login = nil
+            removalPending = false
         }
     }
 }

@@ -6,13 +6,16 @@ import Security
 @MainActor
 final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationContextProviding {
     enum Action: Equatable {
-        case connect, cancel, disconnect, check, like
+        case connect, cancel, disconnect, retryRemoval, retryRead, dismissNotice, check, like
 
         var title: String {
             switch self {
             case .connect: return "Connect Spotify"
             case .cancel: return "Cancel"
             case .disconnect: return "Disconnect"
+            case .retryRemoval: return "Retry cleanup"
+            case .retryRead: return "Retry Keychain"
+            case .dismissNotice: return "Dismiss"
             case .check: return "Check status"
             case .like: return "Like"
             }
@@ -41,6 +44,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
 
     var selection: SpotifyLibrarySelection? { model.selection }
     var isConnecting: Bool { attempt != nil }
+    var hasLibraryNotice: Bool { model.canRetryLoginRead || model.previousSaveNotice != nil }
     var onChange: (() -> Void)? {
         didSet { model.onChange = onChange }
     }
@@ -78,6 +82,12 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
 
     var accountRow: Row? {
         guard model.canDisconnect else { return nil }
+        if model.canRetryRemoval {
+            return Row(text: model.storageNotice ?? "Keychain cleanup pending", action: .retryRemoval)
+        }
+        if model.canRetryLoginRead {
+            return Row(text: "Forget saved Spotify login", action: .disconnect)
+        }
         let label = model.isRemembered ? "Spotify login remembered" : "Spotify connected for this run"
         return Row(text: model.storageNotice ?? label, action: .disconnect)
     }
@@ -85,6 +95,15 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
     var row: Row {
         if attempt != nil {
             return Row(text: "Connecting to Spotify…", action: .cancel)
+        }
+        if let notice = model.previousSaveNotice {
+            return Row(text: notice, action: .dismissNotice)
+        }
+        if model.canRetryLoginRead {
+            return Row(text: model.storageNotice ?? "Couldn’t restore saved Spotify login", action: .retryRead)
+        }
+        if model.canRetryRemoval {
+            return Row(text: "Spotify disconnected", action: nil)
         }
         guard let selection else {
             return Row(text: trackUnknown ? "Waiting for Spotify track…" : "Liked Songs unavailable for this item", action: nil)
@@ -109,15 +128,24 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
 
     func perform(_ action: Action, for drawnSelection: SpotifyLibrarySelection?, window: NSWindow?,
                  editing: @escaping (Bool) -> Void, verifyTrack: @escaping SpotifyLibrarySession.VerifyTrack) {
-        if action == .disconnect, accountRow != nil {
+        if (action == .disconnect || action == .retryRemoval), accountRow?.action == action {
             connectionError = nil
             model.disconnect()
             return
         }
         guard row.action == action, row.enabled else { return }
-        if action == .cancel {
+        switch action {
+        case .cancel:
             cancelConnection()
             return
+        case .retryRead:
+            model.retryLoginRead()
+            checkIfDue()
+            return
+        case .dismissNotice:
+            model.dismissPreviousSaveNotice()
+            return
+        default: break
         }
         guard let drawnSelection, drawnSelection == selection else { return }
         switch action {
@@ -132,7 +160,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
             } else {
                 model.like(drawnSelection, verifyTrack: verifyTrack)
             }
-        case .cancel, .disconnect: break
+        case .cancel, .disconnect, .retryRemoval, .retryRead, .dismissNotice: break
         }
     }
 
@@ -263,12 +291,26 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
 @MainActor
 private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
     private let rememberedKey = "spotifyLibraryRememberedOnThisMac"
+    // This marker belongs to the per-user login, like the Keychain item.
+    private let pendingURL = FreeDeskPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+        .supportDirectory.appendingPathComponent("spotify-login-removal-pending")
     private var item: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "dev.freedesk.spotify.liked-songs",
             kSecAttrAccount as String: "spotify-library-login",
         ]
+    }
+
+    var removalPending: Bool {
+        get throws {
+            do {
+                _ = try FileManager.default.attributesOfItem(atPath: pendingURL.path)
+                return true
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return false
+            }
+        }
     }
 
     func load() throws -> SpotifyLibraryRememberedLogin? {
@@ -287,6 +329,7 @@ private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
     }
 
     func save(_ login: SpotifyLibraryRememberedLogin) throws {
+        guard try !removalPending else { throw StorageError() }
         let attributes = [kSecValueData as String: try JSONEncoder().encode(login)]
         let updated = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
         let status = updated == errSecItemNotFound
@@ -296,10 +339,16 @@ private struct SpotifyLibraryKeychain: SpotifyLibraryLoginStore {
         UserDefaults.standard.set(true, forKey: rememberedKey)
     }
 
+    func beginRemoval() throws {
+        try FileManager.default.createDirectory(at: pendingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: pendingURL, options: .atomic)
+        UserDefaults.standard.removeObject(forKey: rememberedKey)
+    }
+
     func remove() throws {
         let status = SecItemDelete(item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError() }
-        UserDefaults.standard.removeObject(forKey: rememberedKey)
+        try FileManager.default.removeItem(at: pendingURL)
     }
 
     private struct StorageError: Error {}

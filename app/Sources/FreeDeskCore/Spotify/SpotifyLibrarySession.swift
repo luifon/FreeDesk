@@ -12,8 +12,12 @@ public struct SpotifyLibraryRememberedLogin: Codable, Equatable, Sendable {
 
 @MainActor
 public protocol SpotifyLibraryLoginStore {
+    var removalPending: Bool { get throws }
     func load() throws -> SpotifyLibraryRememberedLogin?
     func save(_ login: SpotifyLibraryRememberedLogin) throws
+    /// Persist the user's decision before attempting to remove the credential.
+    func beginRemoval() throws
+    /// Clear the pending record only after the credential is gone.
     func remove() throws
 }
 
@@ -59,10 +63,13 @@ public final class SpotifyLibrarySession {
     public private(set) var selection: SpotifyLibrarySelection?
     public private(set) var connectionNotice: String?
     public private(set) var storageNotice: String?
+    public private(set) var previousSaveNotice: String?
     public private(set) var isRemembered = false
+    public private(set) var canRetryLoginRead = false
+    public var canRetryRemoval: Bool { needsKeychainCleanup }
     public var isConnected: Bool { account != nil }
     public var isChecking: Bool { work != nil }
-    public var canDisconnect: Bool { isConnected || needsKeychainCleanup }
+    public var canDisconnect: Bool { isConnected || needsKeychainCleanup || canRetryLoginRead }
     public var isRateLimited: Bool { now() < retryAt }
     public var onChange: (() -> Void)?
 
@@ -75,15 +82,31 @@ public final class SpotifyLibrarySession {
     public func restoreOnce() {
         guard !restoreAttempted else { return }
         restoreAttempted = true
+        restoreLogin()
+    }
+
+    public func retryLoginRead() {
+        guard canRetryLoginRead else { return }
+        restoreLogin()
+    }
+
+    private func restoreLogin() {
+        canRetryLoginRead = false
+        storageNotice = nil
+        defer { onChange?() }
         do {
+            if try store.removalPending {
+                needsKeychainCleanup = true
+                storageNotice = "Spotify disconnected. Keychain cleanup pending."
+                return
+            }
             guard let login = try store.load() else { return }
             account = Account(clientID: login.clientID, refreshToken: login.refreshToken)
             isRemembered = true
         } catch {
-            needsKeychainCleanup = true
-            storageNotice = "Couldn’t read Spotify login from Keychain"
+            canRetryLoginRead = true
+            storageNotice = "Couldn’t restore saved Spotify login"
         }
-        onChange?()
     }
 
     public func connect(request: URLRequest, clientID: String, remember: Bool) async throws {
@@ -106,6 +129,12 @@ public final class SpotifyLibrarySession {
     public func disconnect() {
         clearAccount()
         connectionNotice = nil
+        previousSaveNotice = nil
+        onChange?()
+    }
+
+    public func dismissPreviousSaveNotice() {
+        previousSaveNotice = nil
         onChange?()
     }
 
@@ -117,15 +146,21 @@ public final class SpotifyLibrarySession {
         accountError = nil
         resetTrackStatus()
         storageNotice = nil
-        if isRemembered || needsKeychainCleanup {
-            do {
-                try store.remove()
-                needsKeychainCleanup = false
-            } catch {
-                needsKeychainCleanup = true
-                storageNotice = "Couldn’t remove Spotify login from Keychain"
-            }
-            isRemembered = false
+        guard isRemembered || needsKeychainCleanup || canRetryLoginRead else { return }
+        isRemembered = false
+        canRetryLoginRead = false
+        needsKeychainCleanup = true
+        do {
+            try store.beginRemoval()
+        } catch {
+            storageNotice = "Couldn’t save disconnect for restart"
+            return
+        }
+        do {
+            try store.remove()
+            needsKeychainCleanup = false
+        } catch {
+            storageNotice = "Couldn’t remove Spotify login from Keychain"
         }
     }
 
@@ -166,6 +201,7 @@ public final class SpotifyLibrarySession {
     @discardableResult
     public func like(_ target: SpotifyLibrarySelection, verifyTrack: @escaping VerifyTrack) -> Task<Void, Never>? {
         guard target == selection, status == .available, work == nil else { return nil }
+        previousSaveNotice = nil
         return run(for: target, verifyTrack: verifyTrack)
     }
 
@@ -238,6 +274,7 @@ public final class SpotifyLibrarySession {
     }
 
     private func handle(_ error: Error, for target: SpotifyLibrarySelection, wasSaving: Bool) {
+        if wasSaving, target != selection { previousSaveNotice = "Previous Like wasn’t confirmed" }
         switch error {
         case is CancellationError:
             break

@@ -101,6 +101,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     }
     private var rects: [Control: NSRect] = [:]
     private var libraryHit: (SpotifyLibrarySource.Action, SpotifyLibrarySelection?)?
+    private var libraryAccountHit: SpotifyLibrarySource.Action?
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
 
@@ -149,7 +150,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
 
     @MainActor
     private var showsLibrary: Bool {
-        if widget.library.isConnecting { return true }
+        if widget.library.isConnecting || widget.library.hasLibraryNotice { return true }
         guard case .running(let snapshot) = widget.status else { return false }
         return snapshot.playback != .stopped && snapshot.track != nil
     }
@@ -180,6 +181,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         guard opened else { return }
         opened = false
         libraryHit = nil
+        libraryAccountHit = nil
         widget.panelClosed()
         animationTimer?.invalidate()
         animationTimer = nil
@@ -202,6 +204,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         let shown = SpotifyDisplay.shownTrack(status)
         rects = [:]
         libraryHit = nil
+        libraryAccountHit = nil
 
         // Cover and text.
         let coverRect = NSRect(x: 0, y: 4, width: Self.cover, height: Self.cover)
@@ -336,6 +339,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             if row.enabled {
                 rects[control] = button
                 if control == .library { libraryHit = (action, widget.library.selection) }
+                if control == .libraryAccount { libraryAccountHit = action }
             }
             textWidth = button.minX - 10
         }
@@ -557,8 +561,8 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                     }
                 }
             case .libraryAccount:
-                if event.clickCount == 1 {
-                    widget.spotifyLibraryAction(.disconnect, selection: nil, window: window, editing: { _ in })
+                if event.clickCount == 1, let action = libraryAccountHit {
+                    widget.spotifyLibraryAction(action, selection: nil, window: window, editing: { _ in })
                 }
             case .bar:
                 if let r = rects[.bar], r.width > 0 { widget.seek(fraction: Double((p.x - r.minX) / r.width)) }

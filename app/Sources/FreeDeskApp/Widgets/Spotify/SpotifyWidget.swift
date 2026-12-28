@@ -248,7 +248,12 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
     func panelOpened() {
         openPanels += 1
         guard openPanels == 1 else { return }
-        library.panelOpened()
+        // Restore after the view has been installed. A restored login changes panel height.
+        Task { @MainActor [weak self] in
+            guard let self, self.openPanels > 0 else { return }
+            self.library.panelOpened()
+            self.library.checkIfDue()
+        }
         if permission == .denied { permission = .unknown }
         refresh()
         poll.start(at: Date())
