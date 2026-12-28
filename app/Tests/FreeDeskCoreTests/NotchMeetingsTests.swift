@@ -296,16 +296,16 @@ struct NotchAcknowledgementTests {
         let none = MeetingAcknowledgements()
         let red = card("m", .now)
         let redBar = NotchBarState(kind: .meeting, left: "Example", right: "in 3m", urgency: .now, meetingId: "m")
-        let recording = NotchBarState(kind: .recording, left: "● REC pt", right: "00:01")
+        let message = NotchBarState(kind: .message, left: NotchBarState.noMeetings, right: "")
         #expect(NotchFlash.needsTimer(bar: redBar, cards: [red], acknowledged: none, expanded: false, meetingsPageShown: false))
-        #expect(!NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: false, meetingsPageShown: true))
-        #expect(!NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: false))
-        #expect(NotchFlash.needsTimer(bar: recording, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: true))
+        #expect(!NotchFlash.needsTimer(bar: message, cards: [red], acknowledged: none, expanded: false, meetingsPageShown: true))
+        #expect(!NotchFlash.needsTimer(bar: message, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: false))
+        #expect(NotchFlash.needsTimer(bar: message, cards: [red], acknowledged: none, expanded: true, meetingsPageShown: true))
         var ack = MeetingAcknowledgements()
         ack.acknowledge(red)
         #expect(!NotchFlash.needsTimer(bar: redBar, cards: [red], acknowledged: ack, expanded: true, meetingsPageShown: true))
         // A fifth red card is not drawn, so it does not need the timer.
         let hidden = (1...4).map { card("c\($0)", .calm) } + [card("late", .now)]
-        #expect(!NotchFlash.needsTimer(bar: recording, cards: hidden, acknowledged: none, expanded: true, meetingsPageShown: true))
+        #expect(!NotchFlash.needsTimer(bar: message, cards: hidden, acknowledged: none, expanded: true, meetingsPageShown: true))
     }
 }

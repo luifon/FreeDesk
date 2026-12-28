@@ -18,7 +18,7 @@ The accent never means a state. `DockStyle.hover`, `CalendarStyle.amber` and
 | Token | Value | Meaning |
 |---|---|---|
 | `Theme.warn` | `#e6b72e` | A warning: a value past its first threshold (`level: warn`), data older than its `staleAfter`, a permission or setup problem, the microphone muted on some devices only, a meeting in 15 minutes or less (the notch and calendar urgency amber). |
-| `Theme.down` | `#d24b3b` | A problem, or the last urgency step: a value past its second threshold (`level: bad`), an error, a failed action, a meeting in 5 minutes or less or live, a recording in progress. |
+| `Theme.down` | `#d24b3b` | A problem, or the last urgency step: a value past its second threshold (`level: bad`), an error, a failed action, a meeting in 5 minutes or less or live, microphones muted by FreeDesk. |
 | `Theme.blue` | `#4d9fff` | A value in its normal range (`level: ok`). |
 | `Theme.faint` | `#707070` | Labels, and a value that is stopped or not available. |
 

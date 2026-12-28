@@ -37,6 +37,4 @@ enum MeetingColors {
         let t = MeetingPalette.text(calendar: calendar, urgency: u, on: surface)
         return (ns(t.title), ns(t.calendar), ns(t.calendarName), t.calendarNameLabel != nil, ns(t.people))
     }
-
-    /// The recording text: the mock's `#ff5b4f`.
 }

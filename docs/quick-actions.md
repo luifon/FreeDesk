@@ -42,6 +42,8 @@ Programs, shell lines and shortcuts run through FreeDesk's command runner
 FreeDesk never runs a command that comes from a widget file; quick actions
 come only from `config.json`.
 
+A configured command may request macOS Microphone permission if it records audio.
+
 ## Built-in actions
 
 Settings › Quick actions shows each built-in action by its name (Start the focus timer, Mute microphones,

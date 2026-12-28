@@ -68,7 +68,7 @@ cp .build/release/FreeDeskDockGuard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
 install -m 0755 ../tools/freedesk-off "$STAGE/Contents/Resources/freedesk-off"
 install -m 0755 ../tools/freedesk-on "$STAGE/Contents/Resources/freedesk-on"
 
-# Bundle usage strings for Calendars and Apple Events (Spotify control).
+# Bundle usage strings for Calendars, custom audio commands, and Spotify control.
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -96,6 +96,8 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
   <string>FreeDesk shows your next meetings in the notch and the Dock.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>FreeDesk shows your next meetings in the notch and the Dock.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>A quick action you configure may use your microphone to record audio.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>FreeDesk controls Spotify playback from its Dock widget.</string>
 </dict>

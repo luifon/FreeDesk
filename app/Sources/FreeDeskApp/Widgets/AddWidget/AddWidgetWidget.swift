@@ -73,8 +73,8 @@ final class AddWidgetWidget: BuiltInWidgetProvider, HostAwareWidget {
     }
 
     /// The permissions without a macOS prompt that are not granted:
-    /// Accessibility and Screen Recording. (Calendars, Microphone and
-    /// Automation are asked at first use.)
+    /// Accessibility and Screen Recording. Calendars and Spotify Automation
+    /// permissions are requested at first use.
     static func missingPermissions() -> [Permission] {
         [Permission.accessibility, .screenRecording].filter { $0.check() == .denied }
     }

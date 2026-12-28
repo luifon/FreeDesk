@@ -260,6 +260,50 @@ struct DocumentStoreTests {
         h.sync { $0.stop() }
     }
 
+    @Test("Retiring dictation backs up the exact v3 config and rewrites it once")
+    func startRetiresDictation() throws {
+        let dir = try TemporaryFolder()
+        let file = dir.url.appendingPathComponent("config.json")
+        let original = try exampleText()
+        var (legacy, _) = try JSONParser.parse(original)
+        legacy["schemaVersion"] = .int(3)
+        legacy["dictation"] = .object(JSONObject([("pt", .string("invalid shortcut"))]))
+        guard case .array(var actions)? = legacy["quickActions"] else {
+            Issue.record("missing example quick actions")
+            return
+        }
+        actions.insert(.object(JSONObject([("label", .string("Portuguese")), ("builtIn", .string("dictate-pt"))])), at: 0)
+        actions.append(.object(JSONObject([("label", .string("English")), ("builtIn", .string("dictate-en"))])))
+        legacy["quickActions"] = .array(actions)
+        let v3 = JSONPrinter.print(legacy)
+        try atomicWrite(v3, to: file)
+
+        let h = StoreHarness(directory: dir.url)
+        defer { h.sync { $0.stop() } }
+        try h.sync { try $0.start() }
+        #expect(h.last?.migratedFrom == 3)
+        #expect(h.last?.fileIssues.isEmpty == true)
+        let expected = try #require(load(original).document)
+        #expect(h.last?.active == expected)
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+        let backup = dir.url.appendingPathComponent("config.json.v3.bak")
+        #expect(try String(contentsOf: backup, encoding: .utf8) == v3)
+        h.sync { $0.stop() }
+
+        let restarted = StoreHarness(directory: dir.url)
+        defer { restarted.sync { $0.stop() } }
+        // An already-current file should not take the migration write path.
+        restarted.store.fileOperations.write = { _, _ in
+            Issue.record("current config should not be rewritten on start")
+        }
+        try restarted.sync { try $0.start() }
+        #expect(restarted.last?.migratedFrom == nil)
+        #expect(restarted.last?.fileIssues.isEmpty == true)
+        #expect(restarted.last?.active == expected)
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+        #expect(try String(contentsOf: backup, encoding: .utf8) == v3)
+    }
+
     @Test("Removing the file keeps the last valid value and reports it")
     func removed() async throws {
         let dir = try TemporaryFolder()

@@ -146,7 +146,6 @@ on amber is shown as a dark yellow-brown.
 | calendar name label (amber and red) | `#111111`, text in the calendar color (at least 4.5:1, else moved toward `#eeeeee`) |
 | calm card | `#151517` |
 | calm bar | `#000000` |
-| recording text | `#ff5b4f` |
 
 ## Mock data
 

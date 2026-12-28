@@ -26,6 +26,13 @@ struct WidgetCatalogTests {
         for b in BuiltInWidget.allCases { #expect(WidgetCatalog.entry(b.rawValue) != nil, "\(b)") }
     }
 
+    @Test("Controls gallery preview shows microphone and sound output without a permission requirement")
+    func controlsPreview() throws {
+        let entry = try #require(WidgetCatalog.entry(BuiltInWidget.controls.rawValue))
+        #expect(entry.sample == .text(label: "MIC · OUTPUT", value: "On · Speakers"))
+        #expect(entry.needs == nil)
+    }
+
     @Test("Adding a widget adds its entries only when they are missing; removing keeps them")
     func addAndRemove() {
         var c = FreeDeskConfig(workspaces: [Workspace(id: "w", name: "W", shortcut: "")])

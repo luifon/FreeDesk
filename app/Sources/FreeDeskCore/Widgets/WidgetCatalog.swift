@@ -90,7 +90,7 @@ public enum WidgetCatalog {
         WidgetCatalogEntry(id: BuiltInWidget.controls.rawValue, name: "Controls",
                            summary: "Mute microphones and choose the sound output device.",
                            needs: nil, needsSetup: false,
-                           sample: .text(label: "MIC", value: "pt · en"), customWidget: nil, actions: []),
+                           sample: .text(label: "MIC · OUTPUT", value: "On · Speakers"), customWidget: nil, actions: []),
         WidgetCatalogEntry(id: BuiltInWidget.workspace.rawValue, name: "Workspaces",
                            summary: "The active workspace; a click switches to another one.",
                            needs: nil, needsSetup: false,

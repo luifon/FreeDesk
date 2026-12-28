@@ -74,7 +74,7 @@ public enum QuickActionResolver {
 /// The result of one click on a quick-action button.
 public enum QuickActionOutcome: Equatable, Sendable {
     /// The action finished; the text is a short result ("done", the first
-    /// line of a program's output, "recording pt").
+    /// line of a program's output, "microphone muted").
     case done(String)
     case failed(String)
 

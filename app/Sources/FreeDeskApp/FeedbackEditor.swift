@@ -120,8 +120,8 @@ final class FeedbackEditor: NSObject, NSTextFieldDelegate {
 
     // MARK: NSTextFieldDelegate
 
-    /// Return and Escape arrive here as commands, so IME composition and
-    /// inserted text is never treated as a keypress.
+    /// Return and Escape arrive here as commands. IME composition and
+    /// inserted text do not trigger these command handlers.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
