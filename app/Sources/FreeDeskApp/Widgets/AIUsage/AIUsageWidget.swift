@@ -107,7 +107,7 @@ private final class AIUsageTileFace: TileFace {
     }
 
     private func drawGauge(_ reading: AIUsageReading, provider: AIUsageProvider, at center: NSPoint) {
-        let radius: CGFloat = 14
+        let radius: CGFloat = 15
         let circle = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
                                                 width: radius * 2, height: radius * 2))
         circle.lineWidth = 2
@@ -115,20 +115,33 @@ private final class AIUsageTileFace: TileFace {
         circle.stroke()
 
         let color = reading.color(for: provider)
+        let critical = reading.warning == .critical
         if case .available(let remaining, _) = reading, remaining > 0 {
             color.setStroke()
+            let lineWidth: CGFloat = critical ? 3 : 2
             if remaining == 100 {
                 circle.stroke()
             } else {
                 let arc = NSBezierPath()
-                arc.lineWidth = 2
+                arc.lineWidth = lineWidth
                 arc.appendArc(withCenter: center, radius: radius, startAngle: 90,
                               endAngle: 90 - CGFloat(remaining * 3.6), clockwise: true)
                 arc.stroke()
             }
         }
-        drawCentered(reading.percentText ?? (reading == .stale ? "OLD" : "–"),
-                     font: Theme.mono(10), color: color, at: center)
+        if case .stale = reading {
+            if let last = reading.percentText {
+                drawCentered(last, font: Theme.mono(9), color: color,
+                             at: NSPoint(x: center.x, y: center.y + 4))
+                drawCentered("OLD", font: Theme.monoFace(7, .bold), color: color,
+                             at: NSPoint(x: center.x, y: center.y - 5))
+            } else {
+                drawCentered("OLD", font: Theme.monoFace(9, .bold), color: color, at: center)
+            }
+        } else {
+            drawCentered(reading.percentText ?? "–", font: Theme.monoFace(10, critical ? .bold : .medium),
+                         color: color, at: center)
+        }
     }
 
     private func drawCentered(_ text: String, font: NSFont, color: NSColor, at center: NSPoint) {
@@ -143,7 +156,7 @@ private final class AIUsagePanelSource: WidgetPanelSource {
     let view: NSView & WidgetPanelContent
     let title = "Weekly AI usage"
     let headerRight: String? = nil
-    let fixedSize: NSSize? = NSSize(width: 320, height: 144)
+    let fixedSize: NSSize? = NSSize(width: 340, height: 174)
     let drawsOwnHeader = false
     let autoDismissAfter: TimeInterval? = 5
     var onViewReplaced: (() -> Void)?
@@ -168,11 +181,11 @@ private final class AIUsagePanelView: NSView, WidgetPanelContent {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
-    nonisolated func preferredHeight(width: CGFloat) -> CGFloat { 96 }
+    nonisolated func preferredHeight(width: CGFloat) -> CGFloat { 126 }
 
     override func draw(_ dirtyRect: NSRect) {
         for (index, provider) in AIUsageProvider.allCases.enumerated() {
-            let top = bounds.maxY - CGFloat(index) * 47
+            let top = bounds.maxY - CGFloat(index) * 62
             let reading = widget.reading(for: provider)
             draw(provider.name, at: NSPoint(x: 4, y: top - 20), size: 13, color: Theme.ink)
             draw(reading.summary, at: NSPoint(x: 154, y: top - 20), size: 12, color: reading.color(for: provider))
@@ -182,7 +195,16 @@ private final class AIUsagePanelView: NSView, WidgetPanelContent {
             case .available(_, let reset):
                 detail = reset.map { "Resets \($0.formatted(date: .abbreviated, time: .shortened))" }
                     ?? "Reset time unavailable"
-            case .stale: detail = "Waiting for a current reading"
+            case .stale(let lastRemaining, let age, let reset):
+                let ageText = WidgetFreshness.ageText(age)
+                draw(ageText == "now" ? "Last sample just now" : "Last sample \(ageText) ago",
+                     at: NSPoint(x: 4, y: top - 54), size: 11, color: Theme.muted)
+                if let reset {
+                    let label = lastRemaining == nil ? "Reset was" : "Resets"
+                    detail = "\(label) \(reset.formatted(date: .abbreviated, time: .shortened))"
+                } else {
+                    detail = "Reset time unavailable"
+                }
             case .unavailable: detail = "Waiting for a weekly quota reading"
             }
             draw(detail, at: NSPoint(x: 4, y: top - 39), size: 11, color: Theme.muted)
@@ -198,18 +220,19 @@ private extension AIUsageReading {
     var summary: String {
         switch self {
         case .unavailable: "Unavailable"
-        case .stale: "Stale"
+        case .stale: percentText.map { "OLD · was \($0)" } ?? "OLD · Window reset"
         case .available: "\(percentText ?? "–") remaining"
         }
     }
 
     @MainActor
     func color(for provider: AIUsageProvider) -> NSColor {
+        if case .stale = self { return Theme.warn }
         switch warning {
-        case .critical: Theme.down
-        case .low: Theme.warn
-        case .normal: provider == .claude ? Theme.claude : Theme.ink
-        case nil: Theme.muted
+        case .critical: return NSColor(hex: 0xff627a)
+        case .low: return Theme.warn
+        case .normal: return provider == .claude ? Theme.claude : Theme.ink
+        case nil: return Theme.muted
         }
     }
 }

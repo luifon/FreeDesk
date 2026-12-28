@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,9 @@ import { test } from 'node:test';
 import { claudeWindows, codexWindows } from './freedesk-ai-usage.mjs';
 
 const producer = fileURLToPath(new URL('./freedesk-ai-usage.mjs', import.meta.url));
+const wrapper = fileURLToPath(new URL('./claude-status-line.sh', import.meta.url));
+const installer = fileURLToPath(new URL('./install-codex.sh', import.meta.url));
+const restrictedPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 test('Claude uses the aggregate weekly window and validates percentages', () => {
     assert.deepEqual(claudeWindows({}), []);
@@ -36,7 +40,7 @@ test('Codex prefers its named bucket, accepts the legacy response and preserves 
 });
 
 test('producer CLI writes redacted snapshots using Claude stdin and the Codex stdio handshake', async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-usage-'));
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-&-usage-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const snapshots = join(directory, 'ai-usage');
     const mock = join(directory, 'mock-codex');
@@ -62,8 +66,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 `, { mode: 0o700 });
 
+    const job = spawnSync(installer, ['--print-plist', process.execPath, mock], {
+        env: { ...process.env, PATH: restrictedPath, FREEDESK_SUPPORT_DIR: directory }, encoding: 'utf8',
+    });
+    assert.equal(job.status, 0, job.stderr);
+    const parsed = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'],
+        { input: job.stdout, encoding: 'utf8' });
+    assert.equal(parsed.status, 0, parsed.stderr);
+    const plist = JSON.parse(parsed.stdout);
+    assert.equal(plist.StartInterval, 300);
+    assert.equal(plist.RunAtLoad, true);
+    assert.deepEqual(plist.ProgramArguments.slice(2), ['codex', mock]);
+    assert.equal(plist.EnvironmentVariables.FREEDESK_SUPPORT_DIR, directory);
+
     const run = (args, input) => spawnSync(process.execPath, [producer, ...args], {
-        env: { ...process.env, FREEDESK_SUPPORT_DIR: directory },
+        env: { ...process.env, ...plist.EnvironmentVariables },
         encoding: 'utf8',
         input,
         timeout: 15_000,
@@ -75,7 +92,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     assert.equal(claude.status, 0, claude.stderr);
     const codex = run(['codex', mock]);
     assert.equal(codex.status, 0, codex.stderr);
-    assert.deepEqual((await readdir(snapshots)).sort(), ['claude.json', 'codex.json']);
+    assert.deepEqual((await readdir(snapshots)).sort(), ['.claude.lock', '.codex.lock', 'claude.json', 'codex.json']);
 
     const claudePath = join(snapshots, 'claude.json');
     const claudeRaw = await readFile(claudePath, 'utf8');
@@ -93,4 +110,70 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const bad = run(['codex', join(directory, 'missing-codex')]);
     assert.equal(bad.status, 1);
     assert.deepEqual(JSON.parse(await readFile(join(snapshots, 'codex.json'), 'utf8')), codexSnapshot);
+});
+
+test('concurrent Claude writes retain the highest usage and never refresh rejected snapshots', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-order-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const env = { ...process.env, FREEDESK_SUPPORT_DIR: directory };
+    const root = join(directory, 'ai-usage');
+    const file = join(root, 'claude.json');
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+
+    function submit(used, resetsAt) {
+        const child = spawn(process.execPath, [producer, 'claude'], { env, stdio: ['pipe', 'ignore', 'inherit'] });
+        const done = once(child, 'close');
+        child.stdin.end(JSON.stringify({ rate_limits: {
+            seven_day: { used_percentage: used, resets_at: resetsAt },
+        } }));
+        return done.then(([status]) => assert.equal(status, 0));
+    }
+
+    await submit(59, reset);
+    const before = await readFile(file, 'utf8');
+    // Hold the same lock across concurrent submissions. The helpers can only
+    // publish once this fixture lets go.
+    const guard = spawn('/usr/bin/lockf', ['-k', join(root, '.claude.lock'), '/bin/sh',
+        '-c', 'printf ready; /bin/cat >/dev/null'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const closed = once(guard, 'close');
+    t.after(() => guard.stdin.end());
+    await once(guard.stdout, 'data');
+    const pending = [60, 92, 61, 62, 80].map((used) => submit(used, reset));
+    assert.equal(await readFile(file, 'utf8'), before);
+    guard.stdin.end();
+    assert.deepEqual(await closed, [0, null]);
+    await Promise.all(pending);
+    const peak = await readFile(file, 'utf8');
+    assert.equal(JSON.parse(peak).windows[0].usedPercent, 92);
+    await submit(92, reset);
+    await submit(60, reset);
+    await submit(100, reset - 1);
+    await submit(100, null);
+    assert.equal(await readFile(file, 'utf8'), peak);
+
+    await submit(2, reset + 86400);
+    const renewed = await readFile(file, 'utf8');
+    assert.equal(JSON.parse(renewed).windows[0].usedPercent, 2);
+    await submit(100, reset);
+    assert.equal(await readFile(file, 'utf8'), renewed);
+});
+
+test('Claude wrapper preserves the original status line with slow and missing producers', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-wrapper-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const slow = join(directory, 'slow.mjs');
+    await writeFile(slow, 'await new Promise(resolve => setTimeout(resolve, 3000));\n');
+    const value = `{"padding":"${'x'.repeat(200_000)}"}\n\n`;
+    for (const [node, script] of [
+        [join(directory, 'missing-node'), slow],
+        [process.execPath, join(directory, 'missing-script')],
+        [process.execPath, slow],
+    ]) {
+        const result = spawnSync(wrapper, [node, script, '/bin/sh', '-c', '/bin/cat; exit 7'], {
+            input: value, encoding: 'utf8', timeout: 1500,
+        });
+        assert.equal(result.status, 7, result.error?.message);
+        assert.equal(result.stdout, value);
+        assert.equal(result.stderr, '');
+    }
 });

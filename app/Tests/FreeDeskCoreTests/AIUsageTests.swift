@@ -32,11 +32,19 @@ struct AIUsageTests {
     func unavailableReadings() throws {
         let weekly = #"{"durationMinutes":10080,"usedPercent":20}"#
         #expect(try sample(windows: weekly).reading(at: now) == .available(remaining: 80, resetsAt: nil))
-        #expect(try sample(windows: weekly, observedAt: 1_998_200).reading(at: now) == .stale)
+        let old = try sample(windows: weekly, observedAt: 1_998_200).reading(at: now)
+        #expect(old == .stale(lastRemaining: 80, age: 1800, resetsAt: nil))
+        #expect(old.percentText == "80%")
+        #expect(old.warning == nil)
+        let pending = #"{"durationMinutes":10080,"usedPercent":20,"resetsAt":2003600}"#
+        #expect(try sample(windows: pending, observedAt: 1_998_000).reading(at: now) ==
+                .stale(lastRemaining: 80, age: 2000, resetsAt: now.addingTimeInterval(3600)))
         #expect(try sample(windows: weekly, observedAt: 2_000_061).reading(at: now) == .unavailable)
         #expect(try sample(windows: weekly, version: 2).reading(at: now) == .unavailable)
         let expired = #"{"durationMinutes":10080,"usedPercent":20,"resetsAt":2000000}"#
-        #expect(try sample(windows: expired).reading(at: now) == .stale)
+        let elapsed = try sample(windows: expired).reading(at: now)
+        #expect(elapsed == .stale(lastRemaining: nil, age: 0, resetsAt: now))
+        #expect(elapsed.percentText == nil)
         let short = #"{"durationMinutes":300,"usedPercent":20}"#
         #expect(try sample(windows: short).reading(at: now) == .unavailable)
         let invalid = #"{"durationMinutes":10080,"usedPercent":-1}"#

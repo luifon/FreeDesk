@@ -10,9 +10,10 @@ wait five seconds to dismiss the details.
 
 Each gauge is independent. A dash means a weekly quota reading is unavailable.
 **OLD** means the sample is at least 30 minutes old or its reset time passed.
-The next valid sample restores the gauge. A reading can show a percentage
-while the provider omits the reset time. FreeDesk checks the local files
-every five seconds while a tile is visible.
+The tile labels the last percentage **OLD** until the reset time, then hides
+that percentage. The details show the sample age and any known reset time.
+A reading can show a percentage while the provider omits the reset time.
+FreeDesk checks the local files every five seconds while a tile is visible.
 
 ## Set up the local producers
 
@@ -23,14 +24,21 @@ FreeDesk if you use a separate support folder.
 
 ### Codex
 
-Run this with a Codex CLI installation that is already signed in with a
-ChatGPT account. For periodic updates, run it every five minutes from your
-user scheduler. When the scheduler has a restricted PATH, pass absolute
-paths for Node, the producer script and the Codex executable.
+Use a Codex CLI installation that is already signed in with a ChatGPT
+account. Install the optional per-user LaunchAgent from the FreeDesk
+checkout using absolute executable paths.
 
 ```sh
-node /path/to/FreeDesk/producers/ai-usage/freedesk-ai-usage.mjs codex /path/to/codex
+producers/ai-usage/install-codex.sh /path/to/node /path/to/codex
 ```
+
+It starts a read at load and every five minutes, with an error log at
+`~/Library/Logs/FreeDesk/dev.freedesk.producer.codex-usage.log`. The generated
+job includes the Node directory in its PATH because a Codex launcher that
+uses `#!/usr/bin/env node` still needs Node on PATH when invoked by absolute
+path. Include that directory in the job's PATH if you use another scheduler.
+Use `install-codex.sh --print-plist /path/to/node /path/to/codex` to inspect
+the generated plist without installing it.
 
 The producer starts a short-lived local Codex app server and sends the
 documented `account/rateLimits/read` request over stdio. It takes the seven-day
@@ -41,20 +49,30 @@ gauge unavailable. A failed query lets the last sample age out.
 
 ### Claude Code
 
-Send the JSON received by your existing Claude Code status-line command to
-the producer as well. For example, configure the status line to call a Bash
-wrapper that also runs your original command. Use absolute paths.
+To forward quota data alongside your existing status line, put the bundled
+wrapper before the existing executable and its arguments in the Claude Code
+status-line command. Use absolute paths.
 
-```bash
-#!/bin/bash
-/usr/bin/tee >(/path/to/node /path/to/FreeDesk/producers/ai-usage/freedesk-ai-usage.mjs claude) |
+```sh
+/path/to/FreeDesk/producers/ai-usage/claude-status-line.sh \
+    /path/to/node /path/to/FreeDesk/producers/ai-usage/freedesk-ai-usage.mjs \
     /path/to/current-status-line-command
 ```
 
-The status line supplies the `rate_limits.seven_day` fields when a supported
-Claude Code session receives quota data. Updates depend on those sessions
-running and receiving rate-limit data. If the fields are absent, the previous
-sample keeps its original age. [Claude Code status-line data](https://code.claude.com/docs/en/statusline#available-data)
+The original command receives the whole JSON input even when forwarding
+fails. Claude Code supplies the `rate_limits.seven_day` fields after it
+receives quota data. The status line has no quota fetch timestamp, so missing
+or repeated values leave the last sample's age in place. It can become stale
+while usage remains at the same percentage. A drop in usage is accepted
+when a later reset identifies a new window. If the prior sample had no reset
+date, a lower value needs a date beyond the prior sample's seven-day horizon.
+[Claude Code status-line data](https://code.claude.com/docs/en/statusline#available-data)
+
+To stop updates, restore the original Claude status-line command and unload
+the Codex job with
+`launchctl bootout "gui/$(id -u)/dev.freedesk.producer.codex-usage"`.
+Remove its plist from `~/Library/LaunchAgents/` to keep it unloaded at login.
+Remove the widget from the workspace to hide the tile.
 
 ## Snapshot files
 
@@ -62,4 +80,5 @@ The producer atomically replaces `claude.json` or `codex.json` in
 `~/Library/Application Support/FreeDesk/ai-usage/`. The version 1 envelope has
 `version`, `observedAt` (Unix seconds), and `windows`. Each window has
 `durationMinutes`, `usedPercent` (0–100), and `resetsAt` (Unix seconds or
-`null`). The Dock currently selects the 10,080-minute window.
+`null`). The Dock currently selects the 10,080-minute window. Each
+provider's hidden lock file stays in the directory between writes.

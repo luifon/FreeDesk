@@ -16,7 +16,10 @@ public enum AIUsageProvider: String, CaseIterable, Sendable {
 public enum AIUsageReading: Equatable, Sendable {
     public enum Warning: Equatable, Sendable { case normal, low, critical }
 
-    case unavailable, stale
+    case unavailable
+    // An elapsed reset invalidates the previous percentage, but its time
+    // and the age of the last reading still explain the stale state.
+    case stale(lastRemaining: Double?, age: TimeInterval, resetsAt: Date?)
     case available(remaining: Double, resetsAt: Date?)
 
     public var warning: Warning? {
@@ -29,7 +32,13 @@ public enum AIUsageReading: Equatable, Sendable {
     /// Round up so a percentage above a warning threshold reads above it.
     /// Reserve 100% for a completely unused window.
     public var percentText: String? {
-        guard case .available(let remaining, _) = self else { return nil }
+        let remaining: Double?
+        switch self {
+        case .unavailable: remaining = nil
+        case .stale(let lastRemaining, _, _): remaining = lastRemaining
+        case .available(let value, _): remaining = value
+        }
+        guard let remaining else { return nil }
         let percent = remaining == 100 ? 100 : min(99, Int(ceil(remaining)))
         return "\(percent)%"
     }
@@ -60,7 +69,13 @@ public struct AIUsageSnapshot: Decodable, Sendable {
         let reset = window.resetsAt.flatMap { epoch in
             epoch.isFinite && epoch > 0 ? Date(timeIntervalSince1970: epoch) : nil
         }
-        if age >= Self.maxAge || reset.map({ $0 <= now }) == true { return .stale }
-        return .available(remaining: 100 - window.usedPercent, resetsAt: reset)
+        let remaining = 100 - window.usedPercent
+        if let reset, reset <= now {
+            return .stale(lastRemaining: nil, age: max(0, age), resetsAt: reset)
+        }
+        if age >= Self.maxAge {
+            return .stale(lastRemaining: remaining, age: age, resetsAt: reset)
+        }
+        return .available(remaining: remaining, resetsAt: reset)
     }
 }
