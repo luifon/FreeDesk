@@ -38,7 +38,8 @@ job includes the Node directory in its PATH because a Codex launcher that
 uses `#!/usr/bin/env node` still needs Node on PATH when invoked by absolute
 path. Include that directory in the job's PATH if you use another scheduler.
 Use `install-codex.sh --print-plist /path/to/node /path/to/codex` to inspect
-the generated plist without installing it.
+the generated plist without installing it. A failed bootstrap rolls back
+the new plist so you can resolve the launchctl error and retry.
 
 The producer starts a short-lived local Codex app server and sends the
 documented `account/rateLimits/read` request over stdio. It takes the seven-day
@@ -61,11 +62,20 @@ status-line command. Use absolute paths.
 
 The original command receives the whole JSON input even when forwarding
 fails. Claude Code supplies the `rate_limits.seven_day` fields after it
-receives quota data. The status line has no quota fetch timestamp, so missing
-or repeated values leave the last sample's age in place. It can become stale
-while usage remains at the same percentage. A drop in usage is accepted
-when a later reset identifies a new window. If the prior sample had no reset
-date, a lower value needs a date beyond the prior sample's seven-day horizon.
+receives quota data. The status line has no quota fetch timestamp. An
+unchanged percentage can refresh when that session's cumulative API time
+increases. This indicates API activity. The first counter seen for a
+session, an idle replay, or a missing weekly reading leaves the quota age
+alone. A private local file tracks at most 128 session hashes and API
+counters, expiring records after seven days.
+
+Reset dates within five minutes of the stored date are treated as the
+same window. A later reset beyond that range allows a drop in usage. If
+the prior sample had no reset date, a lower value needs a date beyond the
+prior sample's seven-day horizon. If Claude confirms a reset while its
+reported date stays the same, pause forwarding from older sessions and
+move `claude.json` aside. The next reading from the current session
+repopulates the gauge.
 [Claude Code status-line data](https://code.claude.com/docs/en/statusline#available-data)
 
 To stop updates, restore the original Claude status-line command and unload

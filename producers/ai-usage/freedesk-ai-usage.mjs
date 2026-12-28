@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, isAbsolute, resolve } from 'node:path';
@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const weeklyMinutes = 10080;
+const resetTolerance = 300;
+const sessionRetention = weeklyMinutes * 60;
 
 function windowReading(durationMinutes, usedPercent, resetsAt) {
     if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0 ||
@@ -39,21 +41,37 @@ export function codexWindows(payload) {
 function readCodexLimits(executable) {
     return new Promise((resolveLimits, reject) => {
         const child = spawn(executable, ['app-server', '--listen', 'stdio://'],
-            { stdio: ['pipe', 'pipe', 'ignore'] });
+            { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
         const lines = createInterface({ input: child.stdout });
-        const timeout = setTimeout(() => finish(new Error('Codex quota read timed out')), 12_000);
+        const timeout = setTimeout(() => finish(new Error('Codex quota read timed out'), null, true), 12_000);
         let finished = false;
 
-        function finish(error, result) {
+        function signalGroup(signal) {
+            if (!child.pid) return false;
+            try { return process.kill(-child.pid, signal); }
+            catch { return false; }
+        }
+
+        function finish(error, result, timedOut = false) {
             if (finished) return;
             finished = true;
             clearTimeout(timeout);
             lines.close();
-            child.stdout.resume();
-            child.stdin.end();
-            const killTimeout = setTimeout(() => child.kill('SIGKILL'), 1000);
-            killTimeout.unref();
-            child.once('close', () => clearTimeout(killTimeout));
+            // A descendant can keep stdout open after the launcher exits.
+            child.stdout.destroy();
+            child.unref();
+            if (timedOut) {
+                signalGroup('SIGKILL');
+                child.stdin.destroy();
+            } else {
+                child.stdin.end();
+                if (signalGroup(0)) {
+                    const killTimeout = setTimeout(() => signalGroup('SIGKILL'), 1000);
+                    child.once('close', () => {
+                        if (!signalGroup(0)) clearTimeout(killTimeout);
+                    });
+                }
+            }
             if (error) reject(error);
             else resolveLimits(result);
         }
@@ -111,48 +129,81 @@ async function publishSnapshot(provider, snapshot) {
     if (publish.status !== 0) throw new Error('Could not publish FreeDesk quota snapshot');
 }
 
-function shouldPublish(provider, current, incoming) {
+function shouldPublish(provider, current, incoming, activeSession) {
     if (current?.version !== 1 || !Number.isFinite(current.observedAt) ||
         current.observedAt > Date.now() / 1000 + 60) return true;
     if (provider !== 'claude') return incoming.observedAt >= current.observedAt;
     const previous = current.windows?.find?.((window) => window?.durationMinutes === weeklyMinutes);
     if (!previous || !Number.isFinite(previous.usedPercent)) return true;
     const next = incoming.windows[0];
-    // A later reset identifies a new window, including a reset that occurred
-    // early. With equal or unknown resets, usage must not roll backwards.
+    // A later reset beyond the tolerance identifies a new window. Keep the
+    // first date for the same window so small shifts cannot accumulate.
     if (previous.resetsAt > 0) {
-        if (!(next.resetsAt >= previous.resetsAt)) return false;
-        if (next.resetsAt > previous.resetsAt) return true;
+        if (next.resetsAt == null || next.resetsAt < previous.resetsAt - resetTolerance) return false;
+        if (next.resetsAt > previous.resetsAt + resetTolerance) return true;
+        next.resetsAt = previous.resetsAt;
     }
     if (next.resetsAt && !previous.resetsAt) {
         // A newly supplied date can confirm the current window or establish
         // a new one beyond the maximum reset horizon of the undated sample.
         return next.usedPercent >= previous.usedPercent ||
-            next.resetsAt > current.observedAt + weeklyMinutes * 60;
+            next.resetsAt > current.observedAt + sessionRetention;
     }
-    // Repeated Claude status-line refreshes do not prove a fresh sample.
-    return next.usedPercent > previous.usedPercent;
+    if (next.usedPercent > previous.usedPercent) return true;
+    return next.usedPercent === previous.usedPercent && activeSession &&
+        incoming.observedAt > current.observedAt &&
+        (next.resetsAt == null || next.resetsAt > incoming.observedAt);
 }
 
-// The private --publish entry point is invoked by lockf after acquiring the
-// provider lock. Its stdin contains only the already normalized snapshot.
-async function writeSnapshot(provider, snapshot) {
-    const directory = usageDirectory();
-    const file = join(directory, `${provider}.json`);
-    let current;
-    try { current = JSON.parse(await readFile(file, 'utf8')); }
+async function readLocalJSON(file) {
+    try { return JSON.parse(await readFile(file, 'utf8')); }
     catch (error) {
         if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+        return null;
     }
-    if (!shouldPublish(provider, current, snapshot)) return;
-    const temp = join(directory, `.${provider}-${randomUUID()}.tmp`);
+}
+
+async function replaceJSON(file, value) {
+    const temp = `${file}-${randomUUID()}.tmp`;
     try {
-        await writeFile(temp, JSON.stringify(snapshot) + '\n',
+        await writeFile(temp, JSON.stringify(value) + '\n',
             { flag: 'wx', mode: 0o600 });
         await rename(temp, file);
     } finally {
         await unlink(temp).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     }
+}
+
+function claudeProgress(payload) {
+    const id = payload?.session_id;
+    const duration = payload?.cost?.total_api_duration_ms;
+    if (typeof id !== 'string' || !id || !Number.isSafeInteger(duration) || duration < 0) return null;
+    return { key: createHash('sha256').update(id).digest('hex'), duration };
+}
+
+async function recordClaudeProgress(directory, progress, observedAt) {
+    if (!progress) return false;
+    const file = join(directory, '.claude-activity.json');
+    const stored = await readLocalJSON(file);
+    const sessions = Array.isArray(stored) ? stored.filter((entry) =>
+        entry?.observedAt >= observedAt - sessionRetention && entry.observedAt <= observedAt + 60) : [];
+    const previous = sessions.find(({ key }) => key === progress.key);
+    if (previous && (progress.duration <= previous.duration || observedAt < previous.observedAt)) return false;
+    const next = [{ ...progress, observedAt }, ...sessions.filter(({ key }) => key !== progress.key)];
+    await replaceJSON(file, next.slice(0, 128));
+    return previous != null;
+}
+
+// Runs under lockf. Consume activity even if the window is missing or
+// rejected so replaying the same API counter cannot refresh a later sample.
+async function writeSnapshot(provider, { progress, ...snapshot }) {
+    const directory = usageDirectory();
+    const activeSession = provider === 'claude' &&
+        await recordClaudeProgress(directory, progress, snapshot.observedAt);
+    if (!snapshot.windows.length) return;
+    const file = join(directory, `${provider}.json`);
+    const current = await readLocalJSON(file);
+    if (shouldPublish(provider, current, snapshot, activeSession)) await replaceJSON(file, snapshot);
 }
 
 async function readJSON() {
@@ -173,19 +224,22 @@ async function main() {
     }
     const observedAt = Date.now() / 1000;
     let windows;
+    let progress;
     if (provider === 'claude') {
         try {
-            windows = claudeWindows(await readJSON());
+            const payload = await readJSON();
+            windows = claudeWindows(payload);
+            progress = claudeProgress(payload);
         } catch {
             throw new Error('Could not read Claude Code status-line JSON');
         }
         // The status line can run before a provider has returned quotas.
-        if (!windows.length) return;
+        if (!windows.length && !progress) return;
     } else {
         windows = codexWindows(await readCodexLimits(executable));
         if (!windows.length) throw new Error('Codex returned no usable quota windows');
     }
-    await publishSnapshot(provider, { version: 1, observedAt, windows });
+    await publishSnapshot(provider, { version: 1, observedAt, windows, progress });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

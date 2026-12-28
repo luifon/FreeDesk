@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,15 +147,113 @@ test('concurrent Claude writes retain the highest usage and never refresh reject
     assert.equal(JSON.parse(peak).windows[0].usedPercent, 92);
     await submit(92, reset);
     await submit(60, reset);
-    await submit(100, reset - 1);
+    await submit(60, reset + 1);
+    await submit(100, reset - 301);
     await submit(100, null);
     assert.equal(await readFile(file, 'utf8'), peak);
 
+    await submit(93, reset - 1);
+    const higher = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(higher.windows[0].usedPercent, 93);
+    assert.equal(higher.windows[0].resetsAt, reset);
     await submit(2, reset + 86400);
     const renewed = await readFile(file, 'utf8');
     assert.equal(JSON.parse(renewed).windows[0].usedPercent, 2);
     await submit(100, reset);
     assert.equal(await readFile(file, 'utf8'), renewed);
+});
+
+test('Claude equal usage refreshes on new API activity and idle or rejected replay keeps its age', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-activity-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const root = join(directory, 'ai-usage');
+    const file = join(root, 'claude.json');
+    const activity = join(root, '.claude-activity.json');
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+
+    function submit(session, duration, used) {
+        const result = spawnSync(process.execPath, [producer, 'claude'], {
+            env: { ...process.env, FREEDESK_SUPPORT_DIR: directory }, encoding: 'utf8',
+            input: JSON.stringify({
+                session_id: session, cost: { total_api_duration_ms: duration },
+                rate_limits: used == null ? undefined : { seven_day: { used_percentage: used, resets_at: reset } },
+            }),
+        });
+        assert.equal(result.status, 0, result.stderr);
+    }
+
+    submit('first-session', 1000, 92);
+    const old = JSON.parse(await readFile(file, 'utf8'));
+    old.observedAt -= 2000;
+    await writeFile(file, JSON.stringify(old));
+    submit('first-session', 1000, 92);
+    submit('second-session', 2000, 92);
+    submit('first-session', 1100, 60);
+    submit('first-session', 1100, 92);
+    submit('first-session', 1200, null);
+    submit('first-session', 1200, 92);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), old);
+
+    submit('first-session', 1300, 92);
+    const fresh = JSON.parse(await readFile(file, 'utf8'));
+    assert.ok(fresh.observedAt > old.observedAt + 1800);
+    assert.deepEqual(fresh.windows, old.windows);
+    submit('first-session', 1200, 92);
+    submit('second-session', 2000, 92);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), fresh);
+    const raw = await readFile(activity, 'utf8');
+    assert.ok(!raw.includes('first-session') && !raw.includes('second-session'));
+    assert.ok(JSON.parse(raw).every(({ key }) => /^[0-9a-f]{64}$/.test(key)));
+    assert.equal((await stat(activity)).mode & 0o777, 0o600);
+});
+
+test('Codex times out even when an exited launcher leaves a child holding stdout', { timeout: 17_000 }, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-codex-timeout-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const mock = join(directory, 'mock-codex');
+    await writeFile(mock, '#!/bin/sh\n/bin/sleep 20 &\nexit 0\n', { mode: 0o700 });
+    const run = spawnSync(process.execPath, [producer, 'codex', mock], {
+        env: { ...process.env, FREEDESK_SUPPORT_DIR: directory }, encoding: 'utf8', timeout: 15_000,
+    });
+    assert.equal(run.status, 1, run.error?.message);
+    assert.match(run.stderr, /quota read timed out/);
+    assert.deepEqual(await readdir(directory), ['mock-codex']);
+});
+
+test('failed LaunchAgent bootstrap removes only the new plist and permits a retry', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'freedesk-ai-installer-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const label = 'dev.freedesk.producer.codex-usage';
+    const stub = join(directory, 'launchctl-fixture');
+    const installerCopy = join(directory, 'installer-fixture.sh');
+    // Redirect the installer to the fixture paths and a stub launchctl.
+    // The actual installer and launchctl are never invoked for installation.
+    const script = (await readFile(installer, 'utf8'))
+        .replaceAll('/bin/launchctl', '"$FREEDESK_TEST_LAUNCHCTL"')
+        .replaceAll('$HOME/', '$FREEDESK_TEST_INSTALL_ROOT/');
+    await writeFile(installerCopy, script, { mode: 0o700 });
+    await writeFile(stub, '#!/bin/sh\n[ "$1" = bootstrap ] && [ -f "$3" ] || exit 1\nexit "$FREEDESK_TEST_BOOTSTRAP_STATUS"\n',
+        { mode: 0o700 });
+    await copyFile(producer, join(directory, 'freedesk-ai-usage.mjs'));
+    await copyFile(new URL(`./${label}.plist.example`, import.meta.url), join(directory, `${label}.plist.example`));
+
+    const run = (status) => spawnSync(installerCopy, [process.execPath, '/usr/bin/true'], {
+        env: {
+            ...process.env, FREEDESK_TEST_LAUNCHCTL: stub, FREEDESK_TEST_INSTALL_ROOT: directory,
+            FREEDESK_TEST_BOOTSTRAP_STATUS: status, FREEDESK_SUPPORT_DIR: directory,
+        }, encoding: 'utf8',
+    });
+    const agentDir = join(directory, 'Library', 'LaunchAgents');
+    const failed = run('1');
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /bootstrap failed/);
+    assert.deepEqual(await readdir(agentDir), []);
+    const retried = run('0');
+    assert.equal(retried.status, 0, retried.stderr);
+    const plist = join(agentDir, `${label}.plist`);
+    const installed = await readFile(plist, 'utf8');
+    assert.match(run('1').stderr, /job already exists/);
+    assert.equal(await readFile(plist, 'utf8'), installed);
 });
 
 test('Claude wrapper preserves the original status line with slow and missing producers', async (t) => {

@@ -68,5 +68,10 @@ render_plist > "$temp"
 install -m 0644 "$here/freedesk-ai-usage.mjs" "$share/freedesk-ai-usage.mjs"
 # A concurrent installer must not replace our plist between checks.
 ln "$temp" "$plist"
-/bin/launchctl bootstrap "$domain" "$plist"
+if ! /bin/launchctl bootstrap "$domain" "$plist"; then
+    # Only roll back the file this invocation linked into place.
+    if [[ "$plist" -ef "$temp" ]]; then rm -f "$plist"; fi
+    printf 'LaunchAgent bootstrap failed. Resolve the launchctl error and retry.\n' >&2
+    exit 1
+fi
 printf 'Installed %s. Log: %s/%s.log\n' "$label" "$log_dir" "$label"
