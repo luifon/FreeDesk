@@ -49,7 +49,7 @@ icons.
 - Hover shows Spotify's window previews and a right click its app menu,
   as for app icons.
 
-## Panel (340 × 210 points, plus the lyrics rows)
+## Panel (340 × 210 points minimum)
 
 The cover (loaded from Spotify's `artwork url`), the track name, artist
 and album; the position bar with the elapsed time and the length; the
@@ -63,6 +63,47 @@ Spotify answers, and sends `play`; when Spotify has nothing queued after
 the start, it plays the last track by its `spotify:` URI. FreeDesk stops
 waiting after 20 seconds, also when a read is still waiting for Spotify or
 for the Automation prompt.
+
+## Liked Songs
+
+Click **Like** to add the song shown in the panel. FreeDesk checks the
+track in Spotify again before sending the add request. **In Liked Songs**
+means Spotify confirmed the song is saved. The panel checks when it opens,
+when the track changes, and about once a minute while it stays open.
+**Check status** retries a failed check or verifies the result of an
+unconfirmed save. Like is available for Spotify catalog songs while playing
+or paused. An already saved song has no action.
+
+To connect, create a Personal app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+and register `dev.freedesk.spotify://callback` as a Redirect URI. The app
+owner needs Spotify Premium. If you use an account other than the app
+owner’s, add it in the app’s User Management. In the FreeDesk Spotify
+panel, click **Connect Spotify**, paste the app’s public Client ID, and
+approve library access for the same account you use in the Spotify desktop
+app. That browser account determines which Liked Songs library FreeDesk
+checks and updates. Once connected, click **Like** on the song you want
+to save. [Spotify access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
+
+FreeDesk remembers the public Client ID. By default, the Spotify login lasts
+until FreeDesk quits. Select **Remember this Spotify login on this Mac**
+during setup to keep the refresh token in the Mac’s local Keychain. FreeDesk
+keeps the access token in memory in either mode. Use **Disconnect** to clear
+FreeDesk’s login and remove its saved Keychain entry, then connect again to
+switch accounts. To revoke FreeDesk’s access at Spotify, remove the app from
+your [Spotify account’s app permissions](https://www.spotify.com/account/apps/).
+
+If Keychain cleanup fails, FreeDesk stays disconnected across relaunches.
+Choose **Retry cleanup** to remove the saved entry. If FreeDesk couldn’t
+restore a saved login, choose **Retry Keychain** to try reading it again.
+
+If FreeDesk asks you to connect again, authorize the Spotify account you use
+on this Mac. If the panel says to check Spotify User Management, confirm
+that account is listed in the app’s Developer Dashboard before retrying.
+[Spotify User Management](https://developer.spotify.com/personal/documentation/web-api/concepts/user-management)
+
+The feature uses the [Spotify PKCE authorization flow](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow),
+[Check User’s Saved Items](https://developer.spotify.com/personal/documentation/web-api/reference/check-library-contains)
+and [Save Items to Library](https://developer.spotify.com/personal/documentation/web-api/reference/save-library-items).
 
 ## Reads
 
@@ -172,6 +213,6 @@ changes. A file that cannot be read counts as no last track.
 `FREEDESK_MOCK=1` sends no Apple events and shows synthetic tracks.
 `FREEDESK_MOCK_SPOTIFY=<playing|paused|stopped|closed|starting|waiting|denied|noanswer|notinstalled>`
 picks the state (default `playing`); the buttons change the synthetic
-state. `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
+state. **Like** saves synthetic songs in memory. `FREEDESK_MOCK_LYRICS=<timed|none|failed|loading>` turns the tile
 switch on with invented lines (`timed`) or the given state; no request is sent,
 and the switch changes only the running app, not `config.json`.
