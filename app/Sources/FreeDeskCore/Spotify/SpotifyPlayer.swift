@@ -102,6 +102,12 @@ public enum SpotifyScript {
     /// The read used while the Automation permission is not known yet.
     public static let readWaitingForPermission = makeRead(timeout: promptTimeoutSeconds)
 
+    /// Fresh track identification immediately before adding to Liked Songs.
+    public static let currentSongURI = wrap("""
+        if player state is stopped then return ""
+        return spotify url of current track as text
+        """)
+
     private static func makeRead(timeout: Int) -> String {
         wrap("""
             set sep to character id 30

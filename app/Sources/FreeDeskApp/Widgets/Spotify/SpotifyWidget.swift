@@ -104,6 +104,11 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
     private let tileSubject = PassthroughSubject<Void, Never>()
     /// Publishes when the state changes; the open panel redraws.
     let stateChanged = PassthroughSubject<Void, Never>()
+    private(set) lazy var library: SpotifyLibrarySource = {
+        let source = SpotifyLibrarySource()
+        source.onChange = { [weak self] in self?.stateChanged.send() }
+        return source
+    }()
 
     private lazy var face = SpotifyTileFace(widget: self)
     var tileFace: TileFace { face }
@@ -140,6 +145,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
             store = s
             if mock {
                 self.mock = SpotifyMock(state: ProcessInfo.processInfo.environment["FREEDESK_MOCK_SPOTIFY"] ?? "playing")
+                library.enableMock()
             } else {
                 last = s.load()
             }
@@ -246,6 +252,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         refresh()
         poll.start(at: Date())
         updateLyrics()
+        updateLibrary()
         let t = Timer(timeInterval: SpotifyPanelPoll.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -253,6 +260,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
                     self.poll.readStarted()
                     self.read()
                 }
+                self.library.checkIfDue()
                 self.stateChanged.send()
             }
         }
@@ -267,6 +275,7 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         panelTimer?.invalidate()
         panelTimer = nil
         updateLyrics()
+        updateLibrary()
     }
 
     // MARK: State
@@ -379,8 +388,27 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         }
         updateTileTimer()
         updateLyrics()
+        updateLibrary()
         if let url = SpotifyDisplay.shownTrack(status)?.track.artworkURL { artwork.load(url) }
         stateChanged.send()
+    }
+
+    private func updateLibrary() {
+        library.update(track: openPanels > 0 ? SpotifyLibraryTrack(status) : nil)
+    }
+
+    func spotifyLibraryAction(_ action: SpotifyLibrarySource.Action, selection: SpotifyLibrarySelection,
+                              window: NSWindow?, editing: @escaping (Bool) -> Void) {
+        guard openPanels > 0 else { return }
+        library.perform(action, for: selection, window: window, editing: editing) { [weak self] in
+            guard let self, self.isRunning, self.permission == .granted else { return nil }
+            return await withCheckedContinuation { continuation in
+                self.runner.run(SpotifyScript.currentSongURI) { result in
+                    let track = (try? result.get()).flatMap(SpotifyLibraryTrack.init(uri:))
+                    continuation.resume(returning: track)
+                }
+            }
+        }
     }
 
     /// Keeps the last track; writes `spotify.json` when the track or the
@@ -413,8 +441,15 @@ final class SpotifyWidget: BuiltInWidgetProvider, UsageAwareWidget, HostAwareWid
         }
     }
 
-    func next() { mockOr({ $0.skip(1) }) { command(SpotifyScript.next) } }
-    func previous() { mockOr({ $0.skip(-1) }) { command(SpotifyScript.previous) } }
+    func next() {
+        library.update(track: nil)
+        mockOr({ $0.skip(1) }) { command(SpotifyScript.next) }
+    }
+
+    func previous() {
+        library.update(track: nil)
+        mockOr({ $0.skip(-1) }) { command(SpotifyScript.previous) }
+    }
 
     func toggleShuffle() {
         guard case .running(let s) = status else { return }
@@ -889,9 +924,12 @@ final class SpotifyMock {
     private var index = 0
 
     static let tracks = [
-        SpotifyTrack(name: "Example Track", artist: "Example Artist", album: "Example Album", duration: 215),
-        SpotifyTrack(name: "Second Example", artist: "Another Artist", album: "Another Album", duration: 187),
-        SpotifyTrack(name: "A Much Longer Example Track Name", artist: "Example Artist", album: "Example Album", duration: 342),
+        SpotifyTrack(name: "Example Track", artist: "Example Artist", album: "Example Album",
+                     duration: 215, uri: "spotify:track:0000000000000000000000"),
+        SpotifyTrack(name: "Second Example", artist: "Another Artist", album: "Another Album",
+                     duration: 187, uri: "spotify:track:0000000000000000000001"),
+        SpotifyTrack(name: "A Much Longer Example Track Name", artist: "Example Artist", album: "Example Album",
+                     duration: 342, uri: "spotify:track:0000000000000000000002"),
     ]
 
     init(state: String) {

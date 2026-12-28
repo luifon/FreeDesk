@@ -33,6 +33,7 @@ final class SpotifyPanelSource: WidgetPanelSource {
         widgetId = widget.id
         panelView = SpotifyPanelView(widget: widget)
         view = panelView
+        panelView.onFreeTextEditing = { [weak self] editing in self?.onFreeTextEditing?(editing) }
         lastHeight = fixedSize?.height ?? 0
         // Lyrics found or not change the height;
         // the panel window sizes itself again when the content is installed
@@ -48,7 +49,7 @@ final class SpotifyPanelSource: WidgetPanelSource {
     }
 
     func refresh() { view.needsDisplay = true }
-    func endReasonMode() {}
+    func endReasonMode() { panelView.close() }
 }
 
 /// The panel body, as in the approved mock: the cover (64 points) with the
@@ -68,6 +69,8 @@ final class SpotifyPanelSource: WidgetPanelSource {
 final class SpotifyPanelView: NSView, WidgetPanelContent {
     private unowned let widget: SpotifyWidget
     private var subscription: AnyCancellable?
+    var onFreeTextEditing: ((Bool) -> Void)?
+    private var opened = false
 
     static let nameFont = Theme.mono(12, .semibold)
     static let artistFont = Theme.mono(10.5)
@@ -87,13 +90,17 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     static let lyricStep: CGFloat = 24
     static let noteHeight: CGFloat = 26
     static let switchRowHeight: CGFloat = 26
+    private static let libraryRowHeight: CGFloat = 34
     /// The mock's scroll: 0.35 seconds per line change.
     static let scrollDuration: TimeInterval = 0.35
     /// The bottom of the buttons row.
     private static let controlsBottom: CGFloat = 4 + cover + 14 + 30 + buttonSize.height
 
-    private enum Control: CaseIterable { case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch }
+    private enum Control: CaseIterable {
+        case shuffle, previous, playPause, next, repeating, bar, openSettings, lyricsSwitch, library
+    }
     private var rects: [Control: NSRect] = [:]
+    private var libraryHit: (SpotifyLibrarySource.Action, SpotifyLibrarySelection)?
     private var hover: Control?
     private var trackingArea: NSTrackingArea?
 
@@ -135,8 +142,14 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             case .area: part = 8 + Self.lyricsAreaHeight
             case .note: part = Self.noteHeight
             }
-            return part + 6 + Self.switchRowHeight
+            return part + 6 + Self.switchRowHeight + (showsLibrary ? Self.libraryRowHeight : 0)
         }
+    }
+
+    @MainActor
+    private var showsLibrary: Bool {
+        guard case .running(let snapshot) = widget.status else { return false }
+        return snapshot.playback != .stopped && snapshot.track != nil
     }
 
     /// The scroll position of the lyrics area, in lines, and its animation.
@@ -150,14 +163,25 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         super.viewDidMoveToWindow()
         MainActor.assumeIsolated {
             if window != nil {
-                widget.panelOpened()
+                if !opened {
+                    opened = true
+                    widget.panelOpened()
+                }
             } else {
-                widget.panelClosed()
-                animationTimer?.invalidate()
-                animationTimer = nil
-                scrollLyrics = nil
+                close()
             }
         }
+    }
+
+    @MainActor
+    func close() {
+        guard opened else { return }
+        opened = false
+        libraryHit = nil
+        widget.panelClosed()
+        animationTimer?.invalidate()
+        animationTimer = nil
+        scrollLyrics = nil
     }
 
     private var barY: CGFloat { 4 + Self.cover + 14 }
@@ -175,6 +199,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         let controls = SpotifyDisplay.controls(status)
         let shown = SpotifyDisplay.shownTrack(status)
         rects = [:]
+        libraryHit = nil
 
         // Cover and text.
         let coverRect = NSRect(x: 0, y: 4, width: Self.cover, height: Self.cover)
@@ -274,6 +299,10 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     @MainActor
     private func drawBelowControls(width w: CGFloat) {
         var y = Self.controlsBottom + 6
+        if showsLibrary {
+            drawLibraryRow(at: y, width: w)
+            y += Self.libraryRowHeight
+        }
         switch lyricsPart {
         case .none:
             break
@@ -288,6 +317,23 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             y += Self.noteHeight
         }
         drawSwitchRow(NSRect(x: 0, y: y, width: w, height: Self.switchRowHeight))
+    }
+
+    @MainActor
+    private func drawLibraryRow(at y: CGFloat, width: CGFloat) {
+        separator(at: y, width: width)
+        let row = widget.library.row
+        var textWidth = width
+        if let action = row.action, let selection = widget.library.selection {
+            let buttonWidth = ceil(PanelDrawing.width(action.title, Self.timeFont)) + 24
+            let button = NSRect(x: width - buttonWidth, y: y + 5, width: buttonWidth, height: Self.buttonSize.height)
+            drawTextButton(button, label: action.title, hover: hover == .library)
+            rects[.library] = button
+            libraryHit = (action, selection)
+            textWidth = button.minX - 10
+        }
+        PanelDrawing.text(PanelDrawing.truncate(row.text, textWidth, Self.messageFont),
+                          NSPoint(x: 0, y: y + 10), Self.messageFont, Theme.muted)
     }
 
     private func separator(at y: CGFloat, width w: CGFloat) {
@@ -494,6 +540,12 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             case .repeating: widget.toggleRepeat()
             case .openSettings: NSWorkspace.shared.open(Permission.automationSpotify.settingsURL)
             case .lyricsSwitch: widget.toggleShowLyrics()
+            case .library:
+                if event.clickCount == 1, let (action, selection) = libraryHit {
+                    widget.spotifyLibraryAction(action, selection: selection, window: window) { [weak self] editing in
+                        self?.onFreeTextEditing?(editing)
+                    }
+                }
             case .bar:
                 if let r = rects[.bar], r.width > 0 { widget.seek(fraction: Double((p.x - r.minX) / r.width)) }
             }
