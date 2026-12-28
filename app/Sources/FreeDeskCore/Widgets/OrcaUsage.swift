@@ -52,7 +52,8 @@ public struct AIUsageProvider: Identifiable, Sendable {
         }
         init(from decoder: Decoder) throws {
             guard let c = try? decoder.container(keyedBy: Key.self),
-                  (try? c.decode(String.self, forKey: .status)) == "ok",
+                  let status = try? c.decode(String.self, forKey: .status),
+                  status == "ok" || status == "error",
                   let id = try? c.decode(String.self, forKey: .provider),
                   AIUsageProvider.validID(id),
                   let updated = try? c.decode(Double.self, forKey: .updatedAt), updated > 0 else { return }

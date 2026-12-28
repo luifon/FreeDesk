@@ -107,8 +107,9 @@ private final class AIUsageTileFace: TileFace {
             let slot = bounds.width / CGFloat(visible.count)
             let center = NSPoint(x: bounds.minX + slot * (CGFloat(index) + 0.5), y: bounds.midY + 6)
             drawGauge(provider.reading(at: Date()), provider: provider, at: center)
-            let label = provider.name.count > 12 ? String(provider.name.prefix(11)) + "…" : provider.name
-            drawCentered(label, font: Theme.mono(8), color: Theme.muted,
+            let width = (provider.name as NSString).size(withAttributes: [.font: Theme.mono(8)]).width
+            let size = 8 * min(1, (slot - 4) / max(1, width))
+            drawCentered(provider.name, font: Theme.mono(size), color: Theme.muted,
                          at: NSPoint(x: center.x, y: bounds.minY + 6))
         }
     }
@@ -230,8 +231,8 @@ private final class UsageRows: NSView {
         for (index, provider) in widget.state.providers.enumerated() {
             let top = CGFloat(index) * 62
             let reading = provider.reading(at: Date())
-            let name = provider.name.count > 18 ? String(provider.name.prefix(17)) + "…" : provider.name
-            draw(name, at: NSPoint(x: 4, y: top + 3), size: 13, color: Theme.ink)
+            let width = (provider.name as NSString).size(withAttributes: [.font: Theme.mono(13)]).width
+            draw(provider.name, at: NSPoint(x: 4, y: top + 3), size: 13 * min(1, 145 / max(1, width)), color: Theme.ink)
             draw(reading.summary, at: NSPoint(x: 154, y: top + 3), size: 12, color: reading.color(for: provider))
 
             let detail: String

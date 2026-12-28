@@ -24,11 +24,17 @@ final class OrcaUsageFeed {
         Task {
             let next = await Task.detached(priority: .utility) { Self.read() }.value
             loading = false
-            state.send(next)
+            // A failed call has no new observation. A successful empty
+            // response, on the other hand, must clear removed providers.
+            if let next {
+                state.send(next)
+            } else if state.value.providers.isEmpty {
+                state.send(State(message: "Open Orca for usage"))
+            }
         }
     }
 
-    nonisolated static func read() -> State {
+    nonisolated static func read() -> State? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let paths = ["/Applications/Orca.app/Contents/Resources/bin/orca",
                      home + "/Applications/Orca.app/Contents/Resources/bin/orca",
@@ -40,13 +46,13 @@ final class OrcaUsageFeed {
         let environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                            "TMPDIR": NSTemporaryDirectory(), "USER": NSUserName()]
         let result = CommandRunner.runSync(program: program, arguments: ["account", "list", "--json"],
-                                           environment: environment, timeout: 12,
+                                           environment: environment, timeout: 20,
                                            options: .init(captureLimit: 1024 * 1024, overflow: .fail))
         guard case .success(let json) = result,
               let providers = AIUsageProvider.discover(Data(json.utf8), at: Date()) else {
-            return State(message: "Open Orca to refresh usage")
+            return nil
         }
-        return State(providers: providers, message: "No percentage quotas in Orca")
+        return State(providers: providers, message: "No quotas in Orca")
     }
 
     nonisolated private static func legacyFiles() -> State {
@@ -65,6 +71,6 @@ final class OrcaUsageFeed {
                   snapshot.reading(at: Date()) != .unavailable else { return nil }
             return AIUsageProvider(id: id, snapshot: snapshot)
         }
-        return State(providers: providers, message: "Install Orca to see usage")
+        return State(providers: providers, message: "Install Orca for usage")
     }
 }

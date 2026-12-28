@@ -21,7 +21,9 @@ and reset times. Click again to close it.
 The gauge shows the percentage **remaining**, with amber at 30% and red
 at 10%. OLD means Orca's observation is at least 30 minutes old or its
 reset time has passed. A passed reset hides the old percentage. Checking
-again does not change the age of an observation.
+again does not change the age of an observation. If Orca cannot refresh,
+FreeDesk keeps the last reading in memory with its original time. A successful
+response without quotas clears the gauges.
 
 If no quotas appear, check that Orca is open and shows percentage limits
 for an active account. FreeDesk looks in the system and user Applications

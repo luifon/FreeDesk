@@ -28,6 +28,18 @@ struct OrcaUsageTests {
         #expect(provider.reading(at: now.addingTimeInterval(3601)).percentText == nil)
     }
 
+    @Test func rateLimitPreservesTheLastObservation() throws {
+        let providers = try read("""
+        "other":{"provider":"other","status":"error","updatedAt":1799998210000,"weekly":{"usedPercent":21}},
+        "empty":{"provider":"empty","status":"error","updatedAt":1800000000000,"weekly":null}
+        """)
+        #expect(providers.map(\.id) == ["other"])
+        let provider = try #require(providers.first)
+        #expect(provider.reading(at: now) == .available(remaining: 79, resetsAt: nil))
+        #expect(provider.reading(at: now.addingTimeInterval(10)) ==
+            .stale(lastRemaining: 79, age: 1800, resetsAt: nil))
+    }
+
     @Test func mixedPeriodsAndMalformedSiblings() throws {
         let result = try read("""
         "cursor":{"provider":"cursor","status":"ok","updatedAt":1800000000000,"monthly":{"usedPercent":90}},
