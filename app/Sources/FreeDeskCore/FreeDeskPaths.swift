@@ -70,6 +70,9 @@ public struct FreeDeskPaths: Sendable, Equatable {
 
     // MARK: Widgets
 
+    /// Quota snapshots written by the optional AI usage producers.
+    public var aiUsageDirectory: URL { supportDirectory.appendingPathComponent("ai-usage", isDirectory: true) }
+
     /// The folder of the widget files (`<id>.widget.json`) and their outbox
     /// files (`<id>.actions.jsonl`).
     public var widgetsDirectory: URL { supportDirectory.appendingPathComponent("widgets", isDirectory: true) }

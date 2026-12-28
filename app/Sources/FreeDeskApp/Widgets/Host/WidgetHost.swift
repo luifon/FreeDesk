@@ -301,6 +301,12 @@ final class WidgetHost {
         p.onClose = { [weak self] in self?.panelClosedFromOutside() }
         panel = p
         p.show()
+        if let delay = source.autoDismissAfter {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak p] in
+                guard let self, let p, self.panel === p else { return }
+                self.closePanel()
+            }
+        }
     }
 
     private func panelClosedFromOutside() {

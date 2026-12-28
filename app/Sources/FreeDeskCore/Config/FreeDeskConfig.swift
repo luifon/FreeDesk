@@ -258,6 +258,7 @@ public enum BuiltInWidget: String, CaseIterable, Sendable {
     case calendar, system, clocks, focus, controls, screenshots
     case quickNote = "quick-note"
     case actions, workspace, spotify
+    case aiUsage = "ai-usage"
 }
 
 public struct WidgetSettings: Equatable, Sendable {
