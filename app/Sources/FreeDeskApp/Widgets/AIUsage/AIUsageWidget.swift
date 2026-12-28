@@ -10,8 +10,14 @@ final class AIUsageWidget: BuiltInWidgetProvider, UsageAwareWidget {
     private var inUse = false
     private var mock = false
     private var timer: Timer?
-    private let directory = FreeDeskPaths.standard.aiUsageDirectory
-    private var readings: [AIUsageProvider: AIUsageReading] = [:]
+    private var subscription: AnyCancellable?
+    fileprivate var state = OrcaUsageFeed.State()
+    fileprivate var page = 0
+
+    fileprivate var visible: ArraySlice<AIUsageProvider> {
+        state.providers.dropFirst(page * 2).prefix(2)
+    }
+
     fileprivate let changed = PassthroughSubject<Void, Never>()
     private lazy var face = AIUsageTileFace(widget: self)
 
@@ -32,48 +38,39 @@ final class AIUsageWidget: BuiltInWidgetProvider, UsageAwareWidget {
 
     func makePanel() -> WidgetPanelSource { AIUsagePanelSource(widget: self) }
 
-    fileprivate func reading(for provider: AIUsageProvider) -> AIUsageReading {
-        readings[provider] ?? .unavailable
-    }
-
     private func updateTimer() {
         timer?.invalidate()
         timer = nil
-        refresh()
-        guard inUse, !mock else { return }
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+        subscription = nil
+        page = 0
+        guard inUse else { return }
+        if mock {
+            state = .init(providers: [("claude", 74.0), ("codex", 28.0)].map { id, used in
+                AIUsageProvider(id: id, snapshot: .init(observedAt: Date().timeIntervalSince1970,
+                    usedPercent: used, resetsAt: Date().timeIntervalSince1970 + 86400))
+            })
+            changed.send()
+            return
+        }
+        let feed = OrcaUsageFeed.shared
+        subscription = feed.state.sink { [weak self] next in
+            guard let self else { return }
+            if state.providers.map(\.id) != next.providers.map(\.id) { page = 0 }
+            state = next
+            changed.send()
+        }
+        feed.refresh()
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let pages = max(1, (state.providers.count + 1) / 2)
+                page = (page + 1) % pages
+                OrcaUsageFeed.shared.refresh()
+                changed.send()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-    }
-
-    private func refresh() {
-        let now = Date()
-        var next: [AIUsageProvider: AIUsageReading] = [:]
-        if inUse {
-            for provider in AIUsageProvider.allCases {
-                if mock {
-                    next[provider] = .available(remaining: provider == .claude ? 26 : 72,
-                                                resetsAt: now.addingTimeInterval(86400))
-                } else {
-                    let url = directory.appendingPathComponent(provider.fileName)
-                    next[provider] = loadReading(url, at: now)
-                }
-            }
-        }
-        guard readings != next else { return }
-        readings = next
-        changed.send()
-    }
-
-    private func loadReading(_ url: URL, at now: Date) -> AIUsageReading {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return .unavailable }
-        defer { try? handle.close() }
-        let limit = 16_384
-        guard let data = try? handle.read(upToCount: limit), data.count < limit,
-              let snapshot = try? JSONDecoder().decode(AIUsageSnapshot.self, from: data) else { return .unavailable }
-        return snapshot.reading(at: now)
     }
 }
 
@@ -84,10 +81,11 @@ private final class AIUsageTileFace: TileFace {
 
     var tileWidth: CGFloat { AIUsageWidget.tileWidth }
     var toolTip: String? {
-        let summaries = AIUsageProvider.allCases.map { provider in
-            "\(provider.name): \(widget.reading(for: provider).summary)"
+        if widget.state.providers.isEmpty { return widget.state.message }
+        let summaries = widget.state.providers.map { provider in
+            "\(provider.name) · \(provider.period.rawValue) · \(provider.reading(at: Date()).summary)"
         }
-        return (["Weekly usage remaining"] + summaries).joined(separator: "\n")
+        return (["AI usage remaining"] + summaries).joined(separator: "\n")
     }
 
     func drawTile(in bounds: NSRect, hovering: Bool, open: Bool) {
@@ -97,11 +95,20 @@ private final class AIUsageTileFace: TileFace {
         (hovering || open ? Theme.amber : Theme.border).setStroke()
         shell.stroke()
 
-        for (index, provider) in AIUsageProvider.allCases.enumerated() {
-            let center = NSPoint(x: bounds.minX + bounds.width * (index == 0 ? 0.26 : 0.74),
-                                 y: bounds.midY + 6)
-            drawGauge(widget.reading(for: provider), provider: provider, at: center)
-            drawCentered(provider.name, font: Theme.mono(8), color: Theme.muted,
+        let visible = widget.visible
+        if visible.isEmpty {
+            drawCentered("AI usage", font: Theme.mono(11), color: Theme.ink,
+                         at: NSPoint(x: bounds.midX, y: bounds.midY + 8))
+            drawCentered(widget.state.message, font: Theme.mono(8), color: Theme.muted,
+                         at: NSPoint(x: bounds.midX, y: bounds.midY - 9))
+            return
+        }
+        for (index, provider) in visible.enumerated() {
+            let slot = bounds.width / CGFloat(visible.count)
+            let center = NSPoint(x: bounds.minX + slot * (CGFloat(index) + 0.5), y: bounds.midY + 6)
+            drawGauge(provider.reading(at: Date()), provider: provider, at: center)
+            let label = provider.name.count > 12 ? String(provider.name.prefix(11)) + "…" : provider.name
+            drawCentered(label, font: Theme.mono(8), color: Theme.muted,
                          at: NSPoint(x: center.x, y: bounds.minY + 6))
         }
     }
@@ -154,41 +161,78 @@ private final class AIUsageTileFace: TileFace {
 private final class AIUsagePanelSource: WidgetPanelSource {
     let widgetId = BuiltInWidget.aiUsage.rawValue
     let view: NSView & WidgetPanelContent
-    let title = "Weekly AI usage"
+    let title = "AI usage remaining"
     let headerRight: String? = nil
-    let fixedSize: NSSize? = NSSize(width: 340, height: 174)
+    let fixedSize: NSSize?
     let drawsOwnHeader = false
-    let autoDismissAfter: TimeInterval? = 5
+    let autoDismissAfter: TimeInterval?
     var onViewReplaced: (() -> Void)?
     var onOpenedURL: (() -> Void)?
     var onFreeTextEditing: ((Bool) -> Void)?
     var surfaceFrame: () -> NSRect = { .zero }
 
-    init(widget: AIUsageWidget) { view = AIUsagePanelView(widget: widget) }
+    init(widget: AIUsageWidget) {
+        let count = widget.state.providers.count
+        fixedSize = NSSize(width: 372, height: 50 + CGFloat(min(5, max(2, count))) * 62)
+        autoDismissAfter = count > 2 ? nil : 5
+        view = AIUsagePanelView(widget: widget)
+    }
     func refresh() { view.needsDisplay = true }
     func endReasonMode() {}
 }
 
 @MainActor
-private final class AIUsagePanelView: NSView, WidgetPanelContent {
-    private unowned let widget: AIUsageWidget
+private final class AIUsagePanelView: NSScrollView, WidgetPanelContent {
     private var subscription: AnyCancellable?
 
     init(widget: AIUsageWidget) {
-        self.widget = widget
         super.init(frame: .zero)
-        subscription = widget.changed.sink { [weak self] in self?.needsDisplay = true }
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        let rows = UsageRows(widget: widget)
+        documentView = rows
+        subscription = widget.changed.sink { [weak self] in self?.updateRows() }
+        updateRows()
+    }
+
+    override func layout() {
+        super.layout()
+        updateRows()
+    }
+
+    private func updateRows() {
+        guard let rows = documentView as? UsageRows else { return }
+        let size = NSSize(width: contentSize.width, height: CGFloat(max(1, rows.widget.state.providers.count)) * 62)
+        if rows.frame.size != size { rows.setFrameSize(size) }
+        rows.needsDisplay = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
     nonisolated func preferredHeight(width: CGFloat) -> CGFloat { 126 }
+}
+
+@MainActor
+private final class UsageRows: NSView {
+    let widget: AIUsageWidget
+    override var isFlipped: Bool { true }
+
+    init(widget: AIUsageWidget) {
+        self.widget = widget
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
 
     override func draw(_ dirtyRect: NSRect) {
-        for (index, provider) in AIUsageProvider.allCases.enumerated() {
-            let top = bounds.maxY - CGFloat(index) * 62
-            let reading = widget.reading(for: provider)
-            draw(provider.name, at: NSPoint(x: 4, y: top - 20), size: 13, color: Theme.ink)
-            draw(reading.summary, at: NSPoint(x: 154, y: top - 20), size: 12, color: reading.color(for: provider))
+        if widget.state.providers.isEmpty {
+            draw(widget.state.message, at: NSPoint(x: 4, y: 6), size: 12, color: Theme.muted)
+        }
+        for (index, provider) in widget.state.providers.enumerated() {
+            let top = CGFloat(index) * 62
+            let reading = provider.reading(at: Date())
+            let name = provider.name.count > 18 ? String(provider.name.prefix(17)) + "…" : provider.name
+            draw(name, at: NSPoint(x: 4, y: top + 3), size: 13, color: Theme.ink)
+            draw(reading.summary, at: NSPoint(x: 154, y: top + 3), size: 12, color: reading.color(for: provider))
 
             let detail: String
             switch reading {
@@ -198,16 +242,16 @@ private final class AIUsagePanelView: NSView, WidgetPanelContent {
             case .stale(let lastRemaining, let age, let reset):
                 let ageText = WidgetFreshness.ageText(age)
                 draw(ageText == "now" ? "Last sample just now" : "Last sample \(ageText) ago",
-                     at: NSPoint(x: 4, y: top - 54), size: 11, color: Theme.muted)
+                     at: NSPoint(x: 4, y: top + 40), size: 11, color: Theme.muted)
                 if let reset {
                     let label = lastRemaining == nil ? "Reset was" : "Resets"
                     detail = "\(label) \(reset.formatted(date: .abbreviated, time: .shortened))"
                 } else {
                     detail = "Reset time unavailable"
                 }
-            case .unavailable: detail = "Waiting for a weekly quota reading"
+            case .unavailable: detail = "Waiting for a quota reading"
             }
-            draw(detail, at: NSPoint(x: 4, y: top - 39), size: 11, color: Theme.muted)
+            draw(provider.period.rawValue.capitalized + " · " + detail, at: NSPoint(x: 4, y: top + 22), size: 11, color: Theme.muted)
         }
     }
 
@@ -231,7 +275,7 @@ private extension AIUsageReading {
         switch warning {
         case .critical: return NSColor(hex: 0xff627a)
         case .low: return Theme.warn
-        case .normal: return provider == .claude ? Theme.claude : Theme.ink
+        case .normal: return provider.id == "claude" ? Theme.claude : Theme.ink
         case nil: return Theme.muted
         }
     }

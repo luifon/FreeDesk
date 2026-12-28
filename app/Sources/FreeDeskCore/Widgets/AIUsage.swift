@@ -1,17 +1,5 @@
 import Foundation
 
-public enum AIUsageProvider: String, CaseIterable, Sendable {
-    case claude, codex
-
-    public var name: String {
-        switch self {
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        }
-    }
-
-    public var fileName: String { "\(rawValue).json" }
-}
 
 public enum AIUsageReading: Equatable, Sendable {
     public enum Warning: Equatable, Sendable { case normal, low, critical }
@@ -59,6 +47,12 @@ public struct AIUsageSnapshot: Decodable, Sendable {
     private let version: Int
     private let observedAt: TimeInterval
     private let windows: [Window]
+
+    public init(observedAt: TimeInterval, usedPercent: Double, resetsAt: TimeInterval?, durationMinutes: Int = weeklyMinutes) {
+        version = 1
+        self.observedAt = observedAt
+        windows = [Window(durationMinutes: durationMinutes, usedPercent: usedPercent, resetsAt: resetsAt)]
+    }
 
     public func reading(at now: Date, durationMinutes: Int = Self.weeklyMinutes) -> AIUsageReading {
         guard version == 1, observedAt.isFinite, observedAt > 0,

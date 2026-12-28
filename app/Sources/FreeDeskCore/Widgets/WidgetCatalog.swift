@@ -45,8 +45,8 @@ public enum WidgetCatalog {
 
     public static let entries: [WidgetCatalogEntry] = [
         WidgetCatalogEntry(id: BuiltInWidget.aiUsage.rawValue, name: "AI usage",
-                           summary: "Weekly percentage remaining for Claude Code and Codex. Click for reset times.",
-                           needs: "Local quota producers (see docs/ai-usage.md)", needsSetup: true,
+                           summary: "Remaining quotas for providers in Orca. Click for limits and reset times.",
+                           needs: "Orca with account usage available", needsSetup: true,
                            sample: .aiUsage, customWidget: nil, actions: []),
         WidgetCatalogEntry(id: BuiltInWidget.calendar.rawValue, name: "Calendar",
                            summary: "The next meeting on the tile; a month and the day's meetings in the panel. Reads every calendar of the Calendar app.",

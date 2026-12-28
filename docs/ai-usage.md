@@ -1,21 +1,43 @@
 # AI usage
 
-Add **AI usage** to a workspace in Settings › Widget gallery, or add
-`{ "widget": "ai-usage" }` to its `items` in `config.json`.
+Open **+ Widget** on the Dock and add **AI usage**. FreeDesk reads the
+accounts already set up in the local Orca app. You only need Orca running
+with a provider that reports a percentage. Existing AI usage tiles switch
+automatically. No Node installation, background job, or provider key is
+needed for this mode.
 
-The Dock tile shows the weekly percentage remaining for Claude Code in orange
-and Codex in monochrome. The gauge changes to amber at 30% remaining and red
-at 10%. Click the tile to see both reset times in local time. Click again or
-wait five seconds to dismiss the details.
+FreeDesk checks `orca account list --json` about once a minute while the
+tile or its gallery sample is in use. The Dock, gallery and picker share
+the result. The app keeps only quota data and provider IDs in memory.
+It does not write the account response to a file.
 
-Each gauge is independent. A dash means a weekly quota reading is unavailable.
-**OLD** means the sample is at least 30 minutes old or its reset time passed.
-The tile labels the last percentage **OLD** until the reset time, then hides
-that percentage. The details show the sample age and any known reset time.
-A reading can show a percentage while the provider omits the reset time.
-FreeDesk checks the local files every five seconds while a tile is visible.
+Each provider with a usable percentage gets one gauge. FreeDesk prefers
+the weekly limit, then monthly, then session. Cash balances, inactive
+accounts and providers without a percentage stay out of the list. A
+single gauge is centered. With more than two providers, the tile cycles
+through pairs every five seconds. Click for the complete list, periods
+and reset times. Click again to close it.
 
-## Set up the local producers
+The gauge shows the percentage **remaining**, with amber at 30% and red
+at 10%. OLD means Orca's observation is at least 30 minutes old or its
+reset time has passed. A passed reset hides the old percentage. Checking
+again does not change the age of an observation.
+
+If no quotas appear, check that Orca is open and shows percentage limits
+for an active account. FreeDesk looks in the system and user Applications
+folders and common Orca CLI locations. A failed Orca read never substitutes
+old producer files.
+
+## Standalone use without the Orca CLI
+
+When no Orca executable is installed, FreeDesk can still read local
+weekly quota files. These optional legacy helpers are only for that case.
+Existing jobs from 0.3.1 can be unloaded if Orca now supplies the data.
+For each job you previously installed, use
+`launchctl bootout "gui/$(id -u)/dev.freedesk.producer.NAME-usage"`
+with `NAME` set to `claude` or `codex`, then move its matching plist out
+of `~/Library/LaunchAgents`. Restore the original status-line command
+if you previously installed the Claude wrapper.
 
 The producer requires Node.js 18 or later. Its modes use the installed
 provider clients and write only normalized quota windows and timestamps.
@@ -49,26 +71,6 @@ gauge unavailable. A failed query lets the last sample age out.
 [Codex app-server rate limits](https://developers.openai.com/codex/app-server#6-rate-limits-chatgpt)
 
 ### Claude Code
-
-For Orca users, install the local weekly reader with absolute paths.
-
-```sh
-producers/ai-usage/install-codex.sh --orca-claude /path/to/node /path/to/orca
-```
-
-The job reads the active local Claude account's aggregate weekly quota
-from `orca account list --json` every minute. Only the weekly percentage,
-reset time, source and Orca observation time go into the snapshot. An idle
-Claude Code session can replay old usage, so status-line updates cannot
-replace an Orca snapshot. A failed read or unchanged timestamp leaves the
-original age intact. OLD means the sample has aged out or the window reset.
-The displayed percentage is **remaining**, so 35% used gives 65% remaining.
-
-To switch back to status-line mode, unload
-`gui/$(id -u)/dev.freedesk.producer.claude-usage` with launchctl bootout,
-set aside its plist and move the Orca-sourced claude.json aside.
-
-#### Standalone Claude Code without Orca
 
 To forward quota data alongside your existing status line, put the bundled
 wrapper before the existing executable and its arguments in the Claude Code

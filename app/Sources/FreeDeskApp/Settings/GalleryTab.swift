@@ -161,7 +161,7 @@ struct WidgetTilePreview: View {
             case .aiUsage:
                 UsageTilePreview()
                     .frame(width: AIUsageWidget.tileWidth, height: 62)
-                    .accessibilityLabel("Weekly percentages for Claude Code and Codex")
+                    .accessibilityLabel("Provider quotas from Orca")
             case .text(let label, let value):
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label).font(SettingsStyle.mono(9.5)).tracking(0.8).foregroundStyle(SettingsStyle.muted)
@@ -180,7 +180,7 @@ struct WidgetTilePreview: View {
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x151517)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x333333), lineWidth: 1))
-        .help(sample == .aiUsage ? "Weekly percentages remaining" : "A sample of the tile, with invented values")
+        .help(sample == .aiUsage ? "Provider quotas remaining" : "A sample of the tile, with invented values")
     }
 }
 
