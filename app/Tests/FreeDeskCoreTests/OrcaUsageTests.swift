@@ -28,6 +28,31 @@ struct OrcaUsageTests {
         #expect(provider.reading(at: now.addingTimeInterval(3601)).percentText == nil)
     }
 
+    @Test func simultaneousWindowsKeepIndependentResets() throws {
+        let entries = try read("""
+        "other":{"provider":"other","status":"ok","updatedAt":1800000000000,
+        "weekly":{"usedPercent":15,"resetsAt":1800500000000},
+        "session":{"usedPercent":90,"windowMinutes":300,"resetsAt":1800000300000}}
+        """)
+        let provider = try #require(entries.first)
+        #expect(provider.reading(at: now).percentText == "85%")
+        #expect(provider.limits.map(\.label) == ["Weekly", "5h"])
+        let short = try #require(provider.limits.last)
+        #expect(short.reading(at: now) == .available(remaining: 10, resetsAt: now.addingTimeInterval(300)))
+        #expect(short.reading(at: now.addingTimeInterval(301)).percentText == nil)
+        #expect(provider.reading(at: now.addingTimeInterval(301)).percentText == "85%")
+    }
+
+    @Test func absentAndDifferentSessions() throws {
+        let entries = try read("""
+        "a":{"provider":"a","status":"ok","updatedAt":1800000000000,"weekly":{"usedPercent":7},"session":null},
+        "b":{"provider":"b","status":"ok","updatedAt":1800000000000,"session":{"usedPercent":18,"windowMinutes":120}},
+        "c":{"provider":"c","status":"ok","updatedAt":1800000000000,"session":{"usedPercent":28}},
+        "d":{"provider":"d","status":"ok","updatedAt":1800000000000,"weekly":{"usedPercent":9},"session":{"usedPercent":125}}
+        """)
+        #expect(entries.map { $0.limits.map(\.label) } == [["Weekly"], ["2h"], ["Session"], ["Weekly"]])
+    }
+
     @Test func rateLimitPreservesTheLastObservation() throws {
         let providers = try read("""
         "other":{"provider":"other","status":"error","updatedAt":1799998210000,"weekly":{"usedPercent":21}},

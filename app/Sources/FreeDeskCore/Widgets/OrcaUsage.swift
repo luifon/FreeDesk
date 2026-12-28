@@ -1,16 +1,30 @@
 import Foundation
 
-/// One aggregate percentage per provider. Account names and other account
+/// The first valid period drives the gauge. The panel shows every period. Account names and other account
 /// metadata never enter the widget model or get written to disk.
 public struct AIUsageProvider: Identifiable, Sendable {
     public enum Period: String, CaseIterable, Sendable {
         case weekly, monthly, session
     }
 
+    public struct Limit: Sendable {
+        public let period: Period
+        public let durationMinutes: Int
+        fileprivate let snapshot: AIUsageSnapshot
+
+        public var label: String {
+            guard period == .session, durationMinutes > 0 else { return period.rawValue.capitalized }
+            return durationMinutes.isMultiple(of: 60) ? "\(durationMinutes / 60)h" : "\(durationMinutes)m"
+        }
+
+        public func reading(at date: Date) -> AIUsageReading {
+            snapshot.reading(at: date, durationMinutes: durationMinutes)
+        }
+    }
+
     public let id: String
-    public let period: Period
-    private let durationMinutes: Int
-    private let snapshot: AIUsageSnapshot
+    public let limits: [Limit]
+    public var period: Period { limits[0].period }
 
     public var name: String {
         switch id {
@@ -23,13 +37,21 @@ public struct AIUsageProvider: Identifiable, Sendable {
         }
     }
 
-    public func reading(at date: Date) -> AIUsageReading { snapshot.reading(at: date, durationMinutes: durationMinutes) }
+    public func reading(at date: Date) -> AIUsageReading { limits[0].reading(at: date) }
 
     public init(id: String, period: Period = .weekly, snapshot: AIUsageSnapshot, durationMinutes: Int = AIUsageSnapshot.weeklyMinutes) {
-        self.durationMinutes = durationMinutes
         self.id = id
-        self.period = period
-        self.snapshot = snapshot
+        var values = [Limit(period: period, durationMinutes: durationMinutes, snapshot: snapshot)]
+        if period == .weekly, snapshot.hasWindow(minutes: 300) {
+            values.append(Limit(period: .session, durationMinutes: 300, snapshot: snapshot))
+        }
+        limits = values
+    }
+
+    private init?(id: String, limits: [Limit]) {
+        guard !limits.isEmpty else { return nil }
+        self.id = id
+        self.limits = limits
     }
 
     private struct Response: Decodable {
@@ -57,6 +79,7 @@ public struct AIUsageProvider: Identifiable, Sendable {
                   let id = try? c.decode(String.self, forKey: .provider),
                   AIUsageProvider.validID(id),
                   let updated = try? c.decode(Double.self, forKey: .updatedAt), updated > 0 else { return }
+            var limits: [Limit] = []
             for period in Period.allCases {
                 guard let key = Key(rawValue: period.rawValue),
                       let window = try? c.decode(Window.self, forKey: key),
@@ -66,9 +89,9 @@ public struct AIUsageProvider: Identifiable, Sendable {
                 let duration = window.windowMinutes ?? (period == .weekly ? AIUsageSnapshot.weeklyMinutes : 0)
                 let snapshot = AIUsageSnapshot(observedAt: updated / 1000, usedPercent: window.usedPercent,
                                                resetsAt: window.resetsAt.map { $0 / 1000 }, durationMinutes: duration)
-                value = AIUsageProvider(id: id, period: period, snapshot: snapshot, durationMinutes: duration)
-                break
+                limits.append(Limit(period: period, durationMinutes: duration, snapshot: snapshot))
             }
+            value = AIUsageProvider(id: id, limits: limits)
         }
     }
 

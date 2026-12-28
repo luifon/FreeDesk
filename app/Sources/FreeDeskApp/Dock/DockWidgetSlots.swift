@@ -75,7 +75,7 @@ enum DockWidgetSlots {
         case "calendar": return 150
         case "needs-me", "agents": return 96
         case "system": return SystemStatusWidget.tileWidth
-        case "ai-usage": return AIUsageWidget.tileWidth
+        case "ai-usage": return AIUsageWidget.emptyWidth
         case "clocks": return 104
         case "focus": return 62
         case "controls": return 52

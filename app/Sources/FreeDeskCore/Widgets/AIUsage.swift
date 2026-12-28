@@ -54,6 +54,10 @@ public struct AIUsageSnapshot: Decodable, Sendable {
         windows = [Window(durationMinutes: durationMinutes, usedPercent: usedPercent, resetsAt: resetsAt)]
     }
 
+    func hasWindow(minutes: Int) -> Bool {
+        windows.contains { $0.durationMinutes == minutes && (0...100).contains($0.usedPercent) }
+    }
+
     public func reading(at now: Date, durationMinutes: Int = Self.weeklyMinutes) -> AIUsageReading {
         guard version == 1, observedAt.isFinite, observedAt > 0,
               let window = windows.first(where: { $0.durationMinutes == durationMinutes }),

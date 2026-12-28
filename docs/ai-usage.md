@@ -14,9 +14,14 @@ It does not write the account response to a file.
 Each provider with a usable percentage gets one gauge. FreeDesk prefers
 the weekly limit, then monthly, then session. Cash balances, inactive
 accounts and providers without a percentage stay out of the list. A
-single gauge is centered. With more than two providers, the tile cycles
-through pairs every five seconds. Click for the complete list, periods
-and reset times. Click again to close it.
+single provider uses one 68-point slot. Three providers use three slots
+side by side. The Dock scrolls horizontally when the row is full.
+
+Click the tile for all reported windows per provider, with each percentage
+remaining and its own reset time. A 300-minute session appears as **5h**.
+Other session lengths use their actual duration. When a weekly provider
+has no session reading, **5h · Not reported** means no five-hour value
+was supplied. Click again to close the panel.
 
 The gauge shows the percentage **remaining**, with amber at 30% and red
 at 10%. OLD means Orca's observation is at least 30 minutes old or its

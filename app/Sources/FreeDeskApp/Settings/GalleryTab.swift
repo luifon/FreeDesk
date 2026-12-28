@@ -159,9 +159,13 @@ struct WidgetTilePreview: View {
         Group {
             switch sample {
             case .aiUsage:
-                UsageTilePreview()
-                    .frame(width: AIUsageWidget.tileWidth, height: 62)
-                    .accessibilityLabel("Provider quotas from Orca")
+                ScrollView(.horizontal) {
+                    UsageTilePreview()
+                        .fixedSize()
+                        .accessibilityLabel("Provider quotas from Orca")
+                }
+                .frame(maxWidth: 204, minHeight: 62, maxHeight: 62)
+                .defaultScrollAnchor(.center)
             case .text(let label, let value):
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label).font(SettingsStyle.mono(9.5)).tracking(0.8).foregroundStyle(SettingsStyle.muted)
@@ -188,6 +192,9 @@ private struct UsageTilePreview: NSViewRepresentable {
     final class Face: NSView {
         let widget = AIUsageWidget()
         var updates: AnyCancellable?
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: widget.tileFace.tileWidth, height: 62)
+        }
 
         override func draw(_ dirtyRect: NSRect) {
             widget.tileFace.drawTile(in: bounds, hovering: false, open: false)
@@ -198,6 +205,7 @@ private struct UsageTilePreview: NSViewRepresentable {
         let face = Face()
         face.widget.configure(.defaults, mock: RunMode.usesSyntheticData)
         face.updates = face.widget.tileChanged.sink { [weak face] in
+            face?.invalidateIntrinsicContentSize()
             face?.needsDisplay = true
         }
         face.widget.setInUse(true)
