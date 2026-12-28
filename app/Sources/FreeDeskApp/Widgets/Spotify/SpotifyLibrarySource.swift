@@ -39,7 +39,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
     private var attempt: UUID?
     private var connectionEditing: ((Bool) -> Void)?
     private var connectionError: String?
-    private var connectRetryAt = Date.distantPast
+    private var connectRetryAt: Date?
     private var trackUnknown = false
     private var mockSaved: Set<String>?
 
@@ -78,6 +78,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
     }
 
     func checkIfDue() {
+        if let connectRetryAt, Date() >= connectRetryAt { self.connectRetryAt = nil }
         if mockSaved == nil { model.checkIfDue() }
     }
 
@@ -114,7 +115,7 @@ final class SpotifyLibrarySource: NSObject, ASWebAuthenticationPresentationConte
                 ? Row(text: "Liked Songs", action: nil, isSaved: true)
                 : Row(text: "Liked Songs", action: .like)
         }
-        if Date() < connectRetryAt { return Row(text: "Spotify rate limit · wait to retry", action: nil) }
+        if connectRetryAt != nil { return Row(text: "Spotify rate limit · wait to retry", action: nil) }
         switch model.status {
         case .disconnected:
             return Row(text: connectionError ?? model.connectionNotice ?? "Liked Songs", action: model.canDisconnect ? nil : .connect)

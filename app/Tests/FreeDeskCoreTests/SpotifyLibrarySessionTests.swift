@@ -131,6 +131,28 @@ struct SpotifyLibrarySessionTests {
         #expect(fixture.session.status == .liked)
     }
 
+    @Test("Expired Retry-After keeps add blocked until polling confirms the track")
+    func rateLimitExpiryBeforePoll() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        await fixture.check()
+        fixture.clock.addTimeInterval(60)
+        fixture.replies = [.init(429, retryAfter: "45"), .init(200, "[false]")]
+        await fixture.session.checkIfDue()?.value
+        fixture.clock.addTimeInterval(45)
+        let selection = try #require(fixture.session.selection)
+        #expect(fixture.session.status == .rateLimited)
+        #expect(fixture.session.like(selection) { fixture.track } == nil)
+        #expect(fixture.methods == ["GET"])
+
+        let poll = fixture.session.checkIfDue()
+        #expect(fixture.session.isChecking)
+        #expect(fixture.session.like(selection) { fixture.track } == nil)
+        await poll?.value
+        #expect(fixture.session.status == .available)
+        #expect(fixture.methods == ["GET", "GET"])
+    }
+
     @Test("Invalid client and library 403 retain stored login; invalid grant clears it")
     func authorizationFailures() async throws {
         let fixture = Fixture()

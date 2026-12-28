@@ -60,7 +60,7 @@ public final class SpotifyLibrarySession {
     private var restoreAttempted = false
     private var saved: Bool?
     private var checkedUntil = Date.distantPast
-    private var retryAt = Date.distantPast
+    private var retryAt: Date?
     private var saving: SpotifyLibrarySelection?
     private var trackError: String?
     private var accountError: String?
@@ -76,7 +76,7 @@ public final class SpotifyLibrarySession {
     public var isConnected: Bool { account != nil }
     public var isChecking: Bool { work != nil }
     public var canDisconnect: Bool { isConnected || needsKeychainCleanup || canRetryLoginRead }
-    public var isRateLimited: Bool { now() < retryAt }
+    public var isRateLimited: Bool { retryAt != nil }
     public var onChange: (() -> Void)?
 
     public init(transport: @escaping Transport, store: any SpotifyLibraryLoginStore, now: @escaping () -> Date = Date.init) {
@@ -193,7 +193,15 @@ public final class SpotifyLibrarySession {
 
     @discardableResult
     public func checkIfDue(retry: Bool = false) -> Task<Void, Never>? {
-        guard let selection, isConnected, work == nil, !isRateLimited else { return nil }
+        if let retryAt, now() < retryAt { return nil }
+        // Only the normal check path may leave the cooldown. An add must not
+        // use old readback in the interval between expiry and the next poll.
+        let cooldownEnded = retryAt != nil
+        retryAt = nil
+        defer {
+            if cooldownEnded, work == nil { onChange?() }
+        }
+        guard let selection, isConnected, work == nil else { return nil }
         if retry {
             trackError = nil
             accountError = nil

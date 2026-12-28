@@ -398,6 +398,7 @@ final class WidgetPanelWindow: NSPanel {
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
+        if binder is SpotifyPanelSource { allowsToolTipsWhenApplicationIsInactive = true }
         // The panel takes keyboard focus when it opens (Esc, text fields).
         becomesKeyOnlyIfNeeded = false
         contentView = chrome

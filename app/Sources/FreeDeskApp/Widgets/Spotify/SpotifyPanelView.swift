@@ -106,6 +106,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     private var trackingArea: NSTrackingArea?
     private let addHeart = SpotifyAddHeart()
     private let savedHeart = NSImageView()
+    private var presentedLibrary: (row: SpotifyLibrarySource.Row, selection: SpotifyLibrarySelection?)?
     private var heartSelection: SpotifyLibrarySelection?
 
     init(widget: SpotifyWidget) {
@@ -129,8 +130,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         addSubview(savedHeart)
 
         subscription = widget.stateChanged.sink { [weak self] in
-            self?.needsDisplay = true
-            self?.needsLayout = true
+            MainActor.assumeIsolated { self?.updateLibraryPresentation() }
         }
     }
 
@@ -192,6 +192,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
                 if !opened {
                     opened = true
                     widget.panelOpened()
+                    updateLibraryPresentation()
                 }
             } else {
                 close()
@@ -205,7 +206,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
         opened = false
         libraryHit = nil
         libraryAccountHit = nil
-        heartSelection = nil
+        updateLibraryPresentation()
         widget.panelClosed()
         animationTimer?.invalidate()
         animationTimer = nil
@@ -216,23 +217,36 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
 
     override func layout() {
         super.layout()
-        MainActor.assumeIsolated {
-            let row = showsLibrary ? widget.library.row : nil
-            let canAdd = row?.action == .like
-            let frame = NSRect(x: bounds.width - Self.buttonSize.width, y: Self.controlsBottom + 11,
-                               width: Self.buttonSize.width, height: Self.buttonSize.height)
-            addHeart.frame = frame
-            addHeart.isHidden = !canAdd
-            addHeart.isEnabled = canAdd && row?.enabled == true
-            heartSelection = canAdd ? widget.library.selection : nil
-            savedHeart.frame = frame
-            savedHeart.isHidden = row?.isSaved != true
+        let frame = NSRect(x: bounds.width - Self.buttonSize.width, y: Self.controlsBottom + 11,
+                           width: Self.buttonSize.width, height: Self.buttonSize.height)
+        addHeart.frame = frame
+        savedHeart.frame = frame
+    }
+
+    @MainActor
+    private func updateLibraryPresentation() {
+        // Retry-After can expire between AppKit passes. Both the label and
+        // heart use the row captured on a widget update, after its normal poll.
+        presentedLibrary = opened && showsLibrary ? (widget.library.row, widget.library.selection) : nil
+        let row = presentedLibrary?.row
+        let hideAdd = row?.action != .like
+        let selection = !hideAdd && row?.enabled == true ? presentedLibrary?.selection : nil
+        if selection == nil || selection != heartSelection {
+            addHeart.setHovered(false)
+        }
+        if addHeart.isHidden != hideAdd || addHeart.isEnabled != (selection != nil) {
+            addHeart.isHidden = hideAdd
+            addHeart.isEnabled = selection != nil
             window?.invalidateCursorRects(for: addHeart)
         }
+        heartSelection = selection
+        savedHeart.isHidden = row?.isSaved != true
+        needsDisplay = true
     }
 
     @objc private func addToLikedSongs() {
         MainActor.assumeIsolated {
+            guard let heartSelection else { return }
             widget.spotifyLibraryAction(.like, selection: heartSelection, window: window, editing: { _ in })
         }
     }
@@ -351,8 +365,8 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
     @MainActor
     private func drawBelowControls(width w: CGFloat) {
         var y = Self.controlsBottom + 6
-        if showsLibrary {
-            drawLibraryRow(widget.library.row, control: .library, at: y, width: w)
+        if let presentedLibrary {
+            drawLibraryRow(presentedLibrary.row, control: .library, at: y, width: w)
             y += Self.libraryRowHeight
         }
         if let account = widget.library.accountRow {
@@ -387,7 +401,7 @@ final class SpotifyPanelView: NSView, WidgetPanelContent {
             drawTextButton(button, label: action.title, hover: hover == control && row.enabled, enabled: row.enabled)
             if row.enabled {
                 rects[control] = button
-                if control == .library { libraryHit = (action, widget.library.selection) }
+                if control == .library { libraryHit = (action, presentedLibrary?.selection) }
                 if control == .libraryAccount { libraryAccountHit = action }
             }
             textWidth = button.minX - 10
@@ -651,17 +665,19 @@ private final class SpotifyAddHeart: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverTracking { removeTrackingArea(hoverTracking) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                       owner: self, userInfo: nil)
         addTrackingArea(tracking)
         hoverTracking = tracking
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        layer?.borderColor = (isEnabled ? Theme.amber : Theme.border2).cgColor
+    func setHovered(_ hovered: Bool) {
+        layer?.borderColor = (hovered && !isHidden && isEnabled ? Theme.amber : Theme.border2).cgColor
     }
 
-    override func mouseExited(with event: NSEvent) { layer?.borderColor = Theme.border2.cgColor }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseMoved(with event: NSEvent) { setHovered(bounds.contains(convert(event.locationInWindow, from: nil))) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
 
     override func resetCursorRects() {
         if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
