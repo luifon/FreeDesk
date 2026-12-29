@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   advance, buildWidget, isCleared, isHidden, isMain, waitingState, recordClear, undoClear, migrate, emptyState,
-  keyOf, selectorOf, versionOf, changedAtOf, MAX_ROWS, poll, clear, open, orcaPath, paths, isExecutable, run,
+  keyOf, selectorOf, versionOf, changedAtOf, MAX_ROWS, poll, clear, open, orcaPath, paths, isExecutable, run, pollError,
 } from "./freedesk-agents-emit.mjs";
 
 const T0 = Date.parse("2026-12-04T10:00:00Z");
@@ -705,20 +705,82 @@ test("integration: a failing widget write leaves Clear unapplied and frees the l
   } finally { t.done(); }
 });
 
-test("integration: a watch poll repairs an error widget written by a separate emitter", async () => {
+
+test("integration: a missed poll keeps the snapshot, a second marks it stale until recovery", async () => {
   const t = setup();
   try {
     t.setOrca([waiting()]);
-    await poll(t.p, { force: false });
+    const good = await poll(t.p, { force: false });
+    const legacy = t.state();
+    delete legacy.lastGoodAt;
+    fs.writeFileSync(t.p.state, JSON.stringify(legacy));
     fs.writeFileSync(path.join(t.dir, "ps.json"), "bad JSON");
     await assert.rejects(t.command("emit"), /answer is not JSON/);
-    assert.equal(t.doc().tile.value, "Orca error");
+    assert.deepEqual(t.doc(), good);
+    await assert.rejects(poll(t.p), /answer is not JSON/);
+    assert.equal(t.doc().asOf, good.asOf);
+    assert.equal(t.doc().staleAfter, 1);
+    assert.match(t.doc().panel.header, /reconnecting/);
+    assert.deepEqual(t.items(), good.panel.groups[0].items);
+    const version = t.items()[0].version;
+    t.touch("refuse");
+    await assert.rejects(clear(KEY, version, t.p), /refused/);
+    assert.equal(t.items().length, 1);
+    assert.equal(t.doc().asOf, good.asOf);
+    fs.unlinkSync(path.join(t.dir, "refuse"));
+    await clear(KEY, version, t.p);
+    await poll(t.p, { findOrca: () => null });
+    assert.equal(t.items().length, 0);
+    assert.equal(t.doc().asOf, good.asOf);
     t.setOrca([waiting()]);
     await poll(t.p, { force: false });
-    assert.equal(t.doc().tile.value, "1 waiting");
+    assert.equal(t.items().length, 0);
+    assert.equal(t.doc().staleAfter, good.staleAfter);
+    assert.doesNotMatch(t.doc().panel.header, /reconnecting/);
+    assert.ok(Date.parse(t.doc().asOf) > Date.parse(good.asOf));
   } finally { t.done(); }
 });
 
+test("integration: preserve even an empty list across malformed responses and error envelopes", async () => {
+  const t = setup();
+  try {
+    t.setOrca([]);
+    const good = await poll(t.p);
+    t.setOrca([null]);
+    await assert.rejects(poll(t.p), /invalid worktree/);
+    assert.deepEqual(t.doc(), good);
+    fs.writeFileSync(path.join(t.dir, "ps.json"), JSON.stringify({
+      ok: false, error: { code: "runtime_unavailable", message: "private text" }, result: { worktrees: [] }
+    }));
+    await assert.rejects(t.command("emit"), e => {
+      assert.match(e.stdout, /runtime_unavailable/);
+      assert.doesNotMatch(e.stdout + e.stderr, /private text/);
+      return true;
+    });
+    assert.equal(t.doc().asOf, good.asOf);
+    assert.equal(t.doc().staleAfter, 1);
+    t.setOrca([waiting()]);
+    await poll(t.p, { force: false });
+    assert.equal(t.items().length, 1);
+  } finally { t.done(); }
+});
+
+test("poll diagnostics distinguish timeout, signal, exit and launch failure without command output", async () => {
+  const timed = await run("/bin/sleep", ["5"], 50);
+  const timeout = pollError(timed, 51).details;
+  assert.equal(timeout.reason, "timeout");
+  assert.equal(timeout.signal, "SIGTERM");
+  assert.equal(timeout.elapsedMs, 51);
+  const refused = await run("/bin/sh", ["-c", "echo private ECONNREFUSED >&2; exit 9"], 5000);
+  const details = pollError(refused, 100).details;
+  assert.equal(details.exit, 9);
+  assert.equal(details.transport, "ECONNREFUSED");
+  assert.doesNotMatch(JSON.stringify(details), /private/);
+  const signal = await run("/bin/sh", ["-c", "kill -TERM $$"], 5000);
+  assert.equal(pollError(signal, 1).details.reason, "terminated by signal");
+  const missing = await run("/not/a/command", [], 5000);
+  assert.equal(pollError(missing, 1).details.systemCode, "ENOENT");
+});
 test("Orca's tool is found in ORCA_BIN, Orca.app or PATH; null when Orca is not installed", () => {
   const have = (set) => (p) => set.has(p);
   assert.equal(orcaPath({ ORCA_BIN: "/x/orca" }, "/home/u", have(new Set(["/x/orca"]))), "/x/orca");
@@ -767,10 +829,10 @@ test("integration: Orca output this producer cannot read shows an error in the w
     await assert.rejects(poll(t.p), /orca worktree ps/);
     assert.equal(t.doc().tile.value, "Orca error");
     assert.equal(t.doc().tile.level, "bad");
-    assert.match(t.doc().panel.empty, /orca worktree ps/);
+    assert.match(t.doc().panel.note, /orca worktree ps/);
     fs.writeFileSync(path.join(t.dir, "ps.json"), JSON.stringify({ result: { other: [] } }));
     await assert.rejects(poll(t.p), /no worktrees/);
-    assert.match(t.doc().panel.empty, /no worktrees/);
+    assert.match(t.doc().panel.note, /no worktrees/);
     t.setOrca([waiting()]);
     await poll(t.p);
     assert.equal(t.items().length, 1);

@@ -474,9 +474,7 @@ function requireOrca(findOrca = orcaPath) {
   return p;
 }
 
-/// The widget document when Orca's tool runs but its answer cannot be used
-/// (a failure, or output of another format): the tile says so in red and
-/// the panel says what failed. The list comes back at the next good poll.
+/// Only shown before we have a usable snapshot.
 export function orcaErrorWidget(message, now) {
   return {
     format: "freedesk.widget/1",
@@ -487,8 +485,8 @@ export function orcaErrorWidget(message, now) {
     tile: { kind: "text", label: "Agents", value: "Orca error", level: "bad" },
     panel: {
       kind: "list", header: "Orca did not give the list", groups: [],
-      empty: `The list cannot be read: ${message}`,
-      note: "This producer runs \"orca worktree ps --json\". Check that Orca runs and is up to date; the list returns at the next poll that works (every 10 seconds).",
+      empty: "Waiting for the first Orca reading.",
+      note: message + ". Retrying automatically.",
     },
   };
 }
@@ -511,16 +509,80 @@ export function failureLine(r) {
   return (text.split("\n").find((l) => l.trim()) || r.error?.message || `exit ${r.code}`).trim().slice(0, 300);
 }
 
+const PS_TIMEOUT_MS = 8_000;
+
+// Never copy command output into the widget or log. Even stderr can contain
+// private session content. Keep machine codes and known transport symptoms.
+export function pollError(r, elapsedMs, answer) {
+  const code = answer?.error?.code;
+  const safeCode = typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/i.test(code) ? code : null;
+  const signal = r.error?.signal;
+  const reason = r.error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "output too large"
+    : r.error?.killed && signal === "SIGTERM" ? "timeout"
+    : signal ? "terminated by signal"
+    : typeof r.error?.code === "string" ? "launch failed"
+    : answer?.ok === false || answer?.error ? "Orca error"
+    : !r.ok ? "command failed"
+    : answer === undefined ? "answer is not JSON"
+    : !Array.isArray(answer?.result?.worktrees) ? "no worktrees in the answer"
+    : "invalid worktree data";
+  const details = {
+    reason, elapsedMs: Math.round(elapsedMs), timeoutMs: PS_TIMEOUT_MS,
+    exit: typeof r.error?.code === "number" ? r.error.code : r.ok ? 0 : null,
+    signal: signal ?? null, systemCode: typeof r.error?.code === "string" ? r.error.code : null,
+    orcaCode: safeCode, stdoutBytes: Buffer.byteLength(r.stdout), stderrBytes: Buffer.byteLength(r.stderr),
+    transport: (r.stderr + " " + (answer?.error?.message ?? "")).match(/\b(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOENT|EACCES)\b/)?.[0] ?? null,
+  };
+  return Object.assign(new Error("orca worktree ps: " + reason), { details });
+}
+
 async function readOrca(orca) {
-  const r = await run(orca, ["worktree", "ps", "--json", "--limit", "5000"], 8_000);
-  if (!r.ok) throw new Error(`orca worktree ps failed: ${failureLine(r)}`);
+  const start = performance.now();
+  const r = await run(orca, ["worktree", "ps", "--json", "--limit", "5000"], PS_TIMEOUT_MS);
   let answer;
-  try { answer = JSON.parse(r.stdout); } catch {
-    throw new Error("orca worktree ps: the answer is not JSON (another Orca version?)");
-  }
+  try { answer = JSON.parse(r.stdout); } catch {}
   const wts = answer?.result?.worktrees;
-  if (!Array.isArray(wts)) throw new Error("orca worktree ps: no worktrees in the answer (another Orca version?)");
+  if (!r.ok || answer?.ok === false || answer?.error || !Array.isArray(wts) ||
+      wts.some(w => !w || typeof (w.identity?.key || w.worktreeId) !== "string" ||
+        [w.path, w.branch, w.displayName, w.repo].some(x => x != null && typeof x !== "string") ||
+        (w.childWorktreeIds != null && !Array.isArray(w.childWorktreeIds)) ||
+        (w.agents != null && (!Array.isArray(w.agents) || w.agents.some(a => !a || typeof a !== "object"))))) {
+    throw pollError(r, performance.now() - start, answer);
+  }
   return wts;
+}
+
+function snapshotWidget(p, state, now) {
+  const doc = buildWidget(state.last, state, readConfig(p.config).hide, state.lastGoodAt ?? now);
+  if (state.failures >= 2) {
+    doc.staleAfter = 1; // Use FreeDesk's native age indicator, anchored to the last successful poll.
+    doc.panel.header = doc.tile.value + " · reconnecting";
+    doc.panel.note = "Orca is unavailable. Showing the last list while retrying. " + doc.panel.note;
+  }
+  return doc;
+}
+
+// Caller holds the state lock. Read again after the command so a concurrent
+// Clear is reflected even when Orca is unavailable.
+function missedPoll(p, error, now) {
+  const state = loadState(p);
+  const failures = (state.failures ?? 0) + 1;
+  if (!state.lastGoodAt && state.snapshotVersion === SNAPSHOT_VERSION) {
+    const saved = readJson(p.widget, null);
+    if (saved?.panel?.groups?.[0]?.items && Number.isFinite(Date.parse(saved.asOf))) {
+      state.lastGoodAt = Date.parse(saved.asOf);
+    }
+  }
+  log("poll failed " + JSON.stringify({ ...error.details, failures, lastGoodAt: state.lastGoodAt ? iso(state.lastGoodAt) : null }));
+  const missing = error.details.reason === "tool missing";
+  if (state.lastGoodAt || !missing) {
+    state.failures = failures;
+    writeJsonAtomic(p.state, state);
+  }
+  const doc = state.lastGoodAt ? snapshotWidget(p, state, now)
+    : missing ? noOrcaWidget(now) : orcaErrorWidget(error.message, now);
+  publish(p, doc, true);
+  return doc;
 }
 
 function loadState(p) {
@@ -548,9 +610,7 @@ export async function poll(p = paths(), { force = true, findOrca = orcaPath } = 
     const orca = findOrca();
     if (!orca) {
       return withLock(p.lock, () => {
-        const doc = noOrcaWidget(Date.now());
-        publish(p, doc, force);
-        return doc;
+        return missedPoll(p, { details: { reason: "tool missing" } }, Date.now());
       });
     }
     const first = await pollOnce(p, orca, force);
@@ -572,15 +632,19 @@ async function pollOnce(p, orca, force) {
   try {
     worktrees = await readOrca(orca);
   } catch (e) {
-    await withLock(p.lock, () => publish(p, orcaErrorWidget(e.message, Date.now()), true));
+    if (!e.details) throw e;
+    await withLock(p.lock, () => missedPoll(p, e, Date.now()));
     throw e;
   }
   return withLock(p.lock, () => {
     const now = Date.now();
-    const state = advance(loadState(p), worktrees, seq, now);
+    const previous = loadState(p);
+    const state = advance(previous, worktrees, seq, now);
+    state.lastGoodAt = now;
+    const doc = snapshotWidget(p, state, now);
     writeJsonAtomic(p.state, state);
-    const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
-    publish(p, doc, force);
+    publish(p, doc, force || !!previous.failures);
+    if (previous.failures) log("poll recovered " + JSON.stringify({ failures: previous.failures, lastGoodAt: iso(now) }));
     const overlap = state.last.some((w) => w.status === "working" && state.sessions[keyOf(w)]?.clear?.seq > seq);
     return { doc, overlap };
   });
@@ -627,7 +691,7 @@ export async function clear(key, version, p = paths(), { findOrca = orcaPath } =
     const args = ["worktree", "set", ...workspaceArgs(row), "--read", "--json"];
     const now = Date.now();
     const { state, clear } = recordClear(previous, key, version, now);
-    const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
+    const doc = snapshotWidget(p, state, now);
     writeJsonAtomic(p.state, state);
     try {
       publish(p, doc, true);
@@ -648,7 +712,7 @@ export async function clear(key, version, p = paths(), { findOrca = orcaPath } =
       if (state === current) return;
       writeJsonAtomic(p.state, state);
       const now = Date.now();
-      publish(p, buildWidget(state.last, state, readConfig(p.config).hide, now), true);
+      publish(p, snapshotWidget(p, state, now), true);
     });
     throw e;
   }
@@ -680,7 +744,7 @@ async function watch(p = paths()) {
   log("watching");
   for (;;) {
     const started = performance.now();
-    try { await poll(p, { force: false }); } catch (e) { log(e.message); }
+    try { await poll(p, { force: false }); } catch (e) { if (!e.details) log(e.message); }
     const waitMs = readConfig(p.config).pollSeconds * 1000 - (performance.now() - started);
     await new Promise((r) => setTimeout(r, Math.max(1000, waitMs)));
   }

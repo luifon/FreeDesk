@@ -32,16 +32,29 @@ this fresh reading may stay hidden.
   the job).
 - Node.js 18 or later.
 
-Without Orca (no `orca` tool that can be run) the widget shows "needs Orca"
-and the steps to set it up; the list fills at the first poll after Orca is
-installed. When Orca's tool runs but fails, or answers in a form this
-producer cannot read (another Orca version), the tile shows "Orca error" in
-red and the panel says what failed; the list returns at the next poll that
-works. Clear checks for Orca's tool before recording anything. Several rows can
+Once Orca responds, a failed poll keeps the list and its original timestamp.
+After two consecutive failures the panel says "reconnecting" and FreeDesk shows
+the age of the last reading. A successful poll restores the live display.
+Until the first reading, the widget shows setup help if the tool is missing
+or a brief error if the command failed.
+
+Check `~/Library/Logs/FreeDesk/dev.freedesk.producer.agents.log` for the failure
+count, last success, elapsed time, timeout, exit status, signal, error codes and
+response sizes where available. Poll diagnostics omit raw output. Recovery
+is logged on the next successful reading.
+
+Clear checks for Orca's tool before recording anything. Several rows can
 be cleared while a poll waits for Orca. If marking one workspace read fails,
 its row is restored from the latest reading.
 
 ## Install
+
+The producer runs separately from FreeDesk. After updating the app, run
+the bundled installer to update the producer (adjust the app path if needed).
+
+    bash /Applications/FreeDesk.app/Contents/Resources/agents/install.sh
+
+Or install from a source checkout as follows.
 
 ```sh
 producers/agents/install.sh
