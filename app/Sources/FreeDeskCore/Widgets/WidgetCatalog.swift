@@ -37,10 +37,8 @@ public struct WidgetCatalogEntry: Equatable, Sendable, Identifiable {
 
 public enum WidgetCatalog {
     public static let agentsSetup = """
-        Install Orca from orca.dev and open it once. The Agents producer needs Node.js 18 or later. \
-        To install or update it, use Go to Folder in Finder to locate the file below. In Terminal, type bash followed by a space, drag the file in and press Return.
+        Install Orca and Node.js 18 or later. In Terminal, type bash and a space, drag in this file, then press Return.
         \(Bundle.main.bundlePath)/Contents/Resources/agents/install.sh
-        The first list usually appears within 10 seconds.
         """
 
     public static let entries: [WidgetCatalogEntry] = [

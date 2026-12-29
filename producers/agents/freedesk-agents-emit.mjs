@@ -493,10 +493,21 @@ export function orcaErrorWidget(message, now) {
 
 export function run(program, args, timeoutMs) {
   return new Promise((resolve) => {
-    const deadline = AbortSignal.timeout(timeoutMs);
-    execFile(program, args, { signal: deadline, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, timedOut: err?.code === "ABORT_ERR" && deadline.aborted, code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr), error: err });
+    const child = execFile(program, args, { maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      clearTimeout(timer);
+      resolve({ ok: !err, code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr), error: err });
     });
+    // The tool can exit while a descendant still holds its output pipes.
+    // Bound the entire read, including that wait, without signalling descendants.
+    const timer = setTimeout(() => {
+      const sent = child.exitCode === null && child.signalCode === null && child.kill("SIGTERM");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      const error = Object.assign(new Error("Orca timed out"), {
+        code: "ETIMEDOUT", signal: sent ? "SIGTERM" : child.signalCode,
+      });
+      resolve({ ok: false, timedOut: true, code: error.code, stdout: "", stderr: "", error, exit: child.exitCode });
+    }, timeoutMs);
   });
 }
 
@@ -529,9 +540,9 @@ export function pollError(r, elapsedMs, answer) {
     : "invalid worktree data";
   const details = {
     reason, elapsedMs: Math.round(elapsedMs), timeoutMs: PS_TIMEOUT_MS,
-    exit: typeof r.error?.code === "number" ? r.error.code : r.ok ? 0 : null,
-    signal: signal ?? (r.timedOut ? "SIGTERM" : null), systemCode: typeof r.error?.code === "string" ? r.error.code : null,
-    orcaCode: safeCode, stdoutBytes: Buffer.byteLength(r.stdout), stderrBytes: Buffer.byteLength(r.stderr),
+    exit: r.exit ?? (typeof r.error?.code === "number" ? r.error.code : r.ok ? 0 : null),
+    signal: signal ?? null, systemCode: typeof r.error?.code === "string" ? r.error.code : null,
+    orcaCode: safeCode, stdoutBytes: r.timedOut ? null : Buffer.byteLength(r.stdout), stderrBytes: r.timedOut ? null : Buffer.byteLength(r.stderr),
     transport: (r.stderr + " " + (answer?.error?.message ?? "")).match(/\b(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOENT|EACCES)\b/)?.[0] ?? null,
   };
   return Object.assign(new Error("orca worktree ps: " + reason), { details });

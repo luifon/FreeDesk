@@ -771,6 +771,10 @@ test("poll diagnostics distinguish timeout, signal, exit and launch failure with
   assert.equal(timeout.reason, "timeout");
   assert.equal(timeout.signal, "SIGTERM");
   assert.equal(timeout.elapsedMs, 51);
+  const inherited = await run("/bin/sh", ["-c", "sleep 2 & exit 0"], 400);
+  assert.equal(inherited.timedOut, true);
+  assert.equal(inherited.exit, 0);
+  assert.equal(inherited.error.signal, null);
   const refused = await run("/bin/sh", ["-c", "echo private ECONNREFUSED >&2; exit 9"], 5000);
   const details = pollError(refused, 100).details;
   assert.equal(details.exit, 9);
