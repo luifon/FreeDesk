@@ -40,7 +40,9 @@ or a brief error if the command failed.
 
 Check `~/Library/Logs/FreeDesk/dev.freedesk.producer.agents.log` for the failure
 count, last success, elapsed time, timeout, exit status, signal, error codes and
-response sizes where available. Poll diagnostics omit raw output. Recovery
+response sizes where available. After the first two misses, unchanged failures
+are logged at most once every five minutes. A change in the failure is logged
+immediately. Poll diagnostics omit raw output. Recovery
 is logged on the next successful reading.
 
 Clear checks for Orca's tool before recording anything. Several rows can

@@ -851,3 +851,28 @@ test("integration: Clear without Orca fails before anything is recorded", async 
     assert.equal(t.items().length, 1);
   } finally { t.done(); }
 });
+
+test("integration: log repeated failures sparingly and report a changed cause immediately", async t => {
+  const f = setup();
+  try {
+    const lines = [];
+    t.mock.method(console, "log", line => lines.push(line));
+    for (let i = 0; i < 3; i++) await poll(f.p, { findOrca: () => null });
+    assert.equal(lines.length, 1);
+    f.setOrca([waiting()]);
+    await poll(f.p);
+    lines.length = 0;
+    f.setOrca([null]);
+    for (let i = 0; i < 4; i++) await assert.rejects(poll(f.p), /invalid worktree/);
+    assert.equal(lines.length, 2);
+    assert.equal(f.state().failures, 4);
+    fs.writeFileSync(path.join(f.dir, "ps.json"), "private body");
+    await assert.rejects(poll(f.p), /answer is not JSON/);
+    assert.equal(lines.length, 3);
+    assert.doesNotMatch(lines.join(" "), /private body/);
+    f.setOrca([waiting()]);
+    await poll(f.p);
+    assert.match(lines.at(-1), /poll recovered.*"failures":5/);
+    assert.equal(f.state().failures, undefined);
+  } finally { f.done(); }
+});

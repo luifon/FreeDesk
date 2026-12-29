@@ -64,12 +64,12 @@ mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 cp .build/checkouts/Sparkle/LICENSE "$STAGE/Contents/Resources/Sparkle-LICENSE.txt"
 cp .build/release/FreeDesk "$STAGE/Contents/MacOS/FreeDesk"
 cp .build/release/FreeDeskDockGuard "$STAGE/Contents/MacOS/FreeDeskDockGuard"
-# "Turn off FreeDesk…" runs the bundle's copy of freedesk-off.
 # Ship the optional Agents installer with the signed release.
 agents="$STAGE/Contents/Resources/agents"
 mkdir -p "$agents"
 install -m 0644 ../producers/agents/{freedesk-agents-emit.mjs,freedesk-producer-lock.mjs,dev.freedesk.producer.agents.plist.example,README.md} "$agents/"
 install -m 0755 ../producers/agents/install.sh "$agents/"
+# "Turn off FreeDesk…" runs the bundle's copy of freedesk-off.
 install -m 0755 ../tools/freedesk-off "$STAGE/Contents/Resources/freedesk-off"
 install -m 0755 ../tools/freedesk-on "$STAGE/Contents/Resources/freedesk-on"
 

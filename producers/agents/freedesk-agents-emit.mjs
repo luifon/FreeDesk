@@ -493,8 +493,9 @@ export function orcaErrorWidget(message, now) {
 
 export function run(program, args, timeoutMs) {
   return new Promise((resolve) => {
-    execFile(program, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr), error: err });
+    const deadline = AbortSignal.timeout(timeoutMs);
+    execFile(program, args, { signal: deadline, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({ ok: !err, timedOut: err?.code === "ABORT_ERR" && deadline.aborted, code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr), error: err });
     });
   });
 }
@@ -518,7 +519,7 @@ export function pollError(r, elapsedMs, answer) {
   const safeCode = typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/i.test(code) ? code : null;
   const signal = r.error?.signal;
   const reason = r.error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "output too large"
-    : r.error?.killed && signal === "SIGTERM" ? "timeout"
+    : r.timedOut ? "timeout"
     : signal ? "terminated by signal"
     : typeof r.error?.code === "string" ? "launch failed"
     : answer?.ok === false || answer?.error ? "Orca error"
@@ -529,7 +530,7 @@ export function pollError(r, elapsedMs, answer) {
   const details = {
     reason, elapsedMs: Math.round(elapsedMs), timeoutMs: PS_TIMEOUT_MS,
     exit: typeof r.error?.code === "number" ? r.error.code : r.ok ? 0 : null,
-    signal: signal ?? null, systemCode: typeof r.error?.code === "string" ? r.error.code : null,
+    signal: signal ?? (r.timedOut ? "SIGTERM" : null), systemCode: typeof r.error?.code === "string" ? r.error.code : null,
     orcaCode: safeCode, stdoutBytes: Buffer.byteLength(r.stdout), stderrBytes: Buffer.byteLength(r.stderr),
     transport: (r.stderr + " " + (answer?.error?.message ?? "")).match(/\b(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOENT|EACCES)\b/)?.[0] ?? null,
   };
@@ -538,7 +539,12 @@ export function pollError(r, elapsedMs, answer) {
 
 async function readOrca(orca) {
   const start = performance.now();
-  const r = await run(orca, ["worktree", "ps", "--json", "--limit", "5000"], PS_TIMEOUT_MS);
+  let r;
+  try {
+    r = await run(orca, ["worktree", "ps", "--json", "--limit", "5000"], PS_TIMEOUT_MS);
+  } catch (error) {
+    r = { ok: false, stdout: "", stderr: "", error };
+  }
   let answer;
   try { answer = JSON.parse(r.stdout); } catch {}
   const wts = answer?.result?.worktrees;
@@ -553,7 +559,8 @@ async function readOrca(orca) {
 }
 
 function snapshotWidget(p, state, now) {
-  const doc = buildWidget(state.last, state, readConfig(p.config).hide, state.lastGoodAt ?? now);
+  const doc = buildWidget(state.last, state, readConfig(p.config).hide, now);
+  if (state.lastGoodAt) doc.asOf = iso(state.lastGoodAt);
   if (state.failures >= 2) {
     doc.staleAfter = 1; // Use FreeDesk's native age indicator, anchored to the last successful poll.
     doc.panel.header = doc.tile.value + " · reconnecting";
@@ -562,20 +569,32 @@ function snapshotWidget(p, state, now) {
   return doc;
 }
 
+let missingToolReported = false;
+
 // Caller holds the state lock. Read again after the command so a concurrent
 // Clear is reflected even when Orca is unavailable.
 function missedPoll(p, error, now) {
   const state = loadState(p);
   const failures = (state.failures ?? 0) + 1;
   if (!state.lastGoodAt && state.snapshotVersion === SNAPSHOT_VERSION) {
-    const saved = readJson(p.widget, null);
+    let saved;
+    try { saved = readJson(p.widget, null); } catch { /* Never log a malformed widget's contents. */ }
     if (saved?.panel?.groups?.[0]?.items && Number.isFinite(Date.parse(saved.asOf))) {
       state.lastGoodAt = Date.parse(saved.asOf);
     }
   }
-  log("poll failed " + JSON.stringify({ ...error.details, failures, lastGoodAt: state.lastGoodAt ? iso(state.lastGoodAt) : null }));
   const missing = error.details.reason === "tool missing";
-  if (state.lastGoodAt || !missing) {
+  if (missing && !state.lastGoodAt) {
+    if (!missingToolReported) log("Waiting for the Orca tool to be installed");
+    missingToolReported = true;
+  } else {
+    const signature = JSON.stringify([error.details.reason, error.details.exit, error.details.signal,
+      error.details.systemCode, error.details.orcaCode, error.details.transport]);
+    if (failures <= 2 || state.failureSignature !== signature || now - (state.failureLoggedAt ?? 0) >= 300_000) {
+      log("poll failed " + JSON.stringify({ ...error.details, failures, lastGoodAt: state.lastGoodAt ? iso(state.lastGoodAt) : null }));
+      state.failureLoggedAt = now;
+      state.failureSignature = signature;
+    }
     state.failures = failures;
     writeJsonAtomic(p.state, state);
   }
@@ -613,6 +632,7 @@ export async function poll(p = paths(), { force = true, findOrca = orcaPath } = 
         return missedPoll(p, { details: { reason: "tool missing" } }, Date.now());
       });
     }
+    missingToolReported = false;
     const first = await pollOnce(p, orca, force);
     if (!first.overlap) return first.doc;
     // Confirm a working observation with a read that began after Clear.
@@ -639,9 +659,19 @@ async function pollOnce(p, orca, force) {
   return withLock(p.lock, () => {
     const now = Date.now();
     const previous = loadState(p);
-    const state = advance(previous, worktrees, seq, now);
-    state.lastGoodAt = now;
-    const doc = snapshotWidget(p, state, now);
+    let state, doc;
+    try {
+      state = advance(previous, worktrees, seq, now);
+      state.lastGoodAt = now;
+      doc = snapshotWidget(p, state, now);
+    } catch (cause) {
+      if (!(cause instanceof TypeError || cause instanceof RangeError)) throw cause;
+      const error = Object.assign(new Error("orca worktree ps: invalid worktree data"), {
+        details: { reason: "invalid worktree data", errorType: cause.name },
+      });
+      missedPoll(p, error, now);
+      throw error;
+    }
     writeJsonAtomic(p.state, state);
     publish(p, doc, force || !!previous.failures);
     if (previous.failures) log("poll recovered " + JSON.stringify({ failures: previous.failures, lastGoodAt: iso(now) }));

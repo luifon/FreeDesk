@@ -37,10 +37,10 @@ public struct WidgetCatalogEntry: Equatable, Sendable, Identifiable {
 
 public enum WidgetCatalog {
     public static let agentsSetup = """
-        This widget lists the coding-agent sessions in Orca (orca.dev) that wait for you. It needs Orca and the \
-        agents producer. 1. Install Orca from orca.dev and open it once. 2. In the FreeDesk folder, run \
-        producers/agents/install.sh (it needs Node.js 18 or later). The list appears within 10 seconds. \
-        Details: producers/agents/README.md.
+        Install Orca from orca.dev and open it once. The Agents producer needs Node.js 18 or later. \
+        To install or update it, use Go to Folder in Finder to locate the file below. In Terminal, type bash followed by a space, drag the file in and press Return.
+        \(Bundle.main.bundlePath)/Contents/Resources/agents/install.sh
+        The first list usually appears within 10 seconds.
         """
 
     public static let entries: [WidgetCatalogEntry] = [
@@ -68,7 +68,7 @@ public enum WidgetCatalog {
                            actions: []),
         WidgetCatalogEntry(id: "agents", name: "Agents",
                            summary: "Coding-agent sessions in Orca that wait for you: finished, unread, or asking for approval. A click opens the session; Clear marks it read.",
-                           needs: "Orca (orca.dev) and the agents producer (producers/agents/install.sh)", needsSetup: true,
+                           needs: "Orca and the Agents producer included in FreeDesk", needsSetup: true,
                            sample: .text(label: "AGENTS", value: "2 waiting"),
                            customWidget: CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
                            actions: [
