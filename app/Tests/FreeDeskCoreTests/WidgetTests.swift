@@ -707,12 +707,39 @@ struct WidgetTagTests {
         let r = WidgetDecoder.decode(try widgetExample("example-tags.widget.example.json"), expectedId: "chores")
         let d = try #require(r.document, "\(r.errors)")
         #expect(r.warnings.isEmpty)
-        #expect(d.version == WidgetFormatVersion(major: 1, minor: 1))
+        #expect(d.version == WidgetFormatVersion.current)
         #expect(d.tile == .item(label: "Chores · 3", title: "Pay the example electricity bill", detail: "overdue 1 d", level: .bad))
         guard case .list(let p)? = d.panel else { Issue.record("not a list"); return }
         #expect(p.tagFilter)
         #expect(p.allItems.map(\.tag) == ["Errands", "Home", "Errands"])
         #expect(p.tags == ["Errands", "Home"])
+        #expect(p.allTags == ["Errands", "Garden", "Home"])
+        #expect(p.filterBadges(selected: []).map(\.label) == ["All", "Errands (2)", "Garden (0)", "Home (1)"])
+    }
+
+    @Test("A file without the list of tags has badges for the tags of its items")
+    func olderFile() throws {
+        let r = WidgetDecoder.decode(try widgetExample("example-cards.widget.example.json"), expectedId: "chores")
+        guard case .list(let p)? = r.document?.panel else { Issue.record("not a list"); return }
+        #expect(p.tagFilter && p.allTags.isEmpty)
+        #expect(p.filterBadges(selected: []).compactMap(\.tag) == p.tags)
+    }
+
+    @Test("The list of tags: repeated and blank entries are left out, a wrong type is a warning, and the number is limited")
+    func decodeTags() throws {
+        let some = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "groups": [], "tags": ["B", "A", " ", "B", 3]}"#), expectedId: "w")
+        guard case .list(let p)? = some.document?.panel else { Issue.record("not a list"); return }
+        #expect(p.allTags == ["B", "A"])
+        #expect(some.warnings.map(\.path.description) == ["panel.tags[4]"])
+
+        let wrong = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "groups": [], "tags": "A"}"#), expectedId: "w")
+        guard case .list(let q)? = wrong.document?.panel else { Issue.record("not a list"); return }
+        #expect(q.allTags.isEmpty && wrong.warnings.map(\.path.description) == ["panel.tags"])
+
+        let names = (0...WidgetLimits.maxTags).map { "\"t\($0)\"" }.joined(separator: ",")
+        let many = WidgetDecoder.decode(widgetText(#""panel": {"kind": "list", "groups": [], "tags": [\#(names)]}"#), expectedId: "w")
+        guard case .list(let m)? = many.document?.panel else { Issue.record("not a list"); return }
+        #expect(m.allTags.count == WidgetLimits.maxTags && many.warnings.count == 1)
     }
 
     @Test("An item tile needs a title; label, detail and level are optional")
@@ -745,27 +772,68 @@ struct WidgetTagTests {
     func filtering() {
         let p = panel()
         #expect(p.tags == ["Home", "Garden"])
-        let garden = p.filtered(byTag: "Garden")
+        let garden = p.filtered(byTags: ["Garden"])
         #expect(garden.groups.map(\.title) == ["Today", "Later"])
         #expect(garden.allItems.map(\.id) == ["2", "3"])
-        #expect(p.filtered(byTag: nil) == p)
+        #expect(p.filtered(byTags: ["Garden", "Home"]).allItems.map(\.id) == ["1", "2", "3"])
+        #expect(p.filtered(byTags: []) == p)
+        var off = p
+        off.tagFilter = false
+        #expect(off.filtered(byTags: ["Garden"]) == off && off.filterBadges(selected: ["Garden"]).isEmpty)
     }
 
-    @Test("A remembered filter applies only while its tag is listed and the panel has the filter")
-    func activeFilter() {
+    @Test("Badges: All first, the file's tags in its order, then other item tags; the numbers do not follow the selection")
+    func badges() {
         var p = panel()
-        #expect(p.activeFilter("Garden") == "Garden")
-        #expect(p.activeFilter("Gone") == nil)
-        #expect(p.activeFilter(nil) == nil)
-        p.tagFilter = false
-        #expect(p.activeFilter("Garden") == nil)
+        p.allTags = ["Admin", "Home"]
+        let all = p.filterBadges(selected: [])
+        #expect(all.map(\.label) == ["All", "Admin (0)", "Home (1)", "Garden (2)"])
+        #expect(all.map(\.isSelected) == [true, false, false, false])
+        let two = p.filterBadges(selected: ["Admin", "Garden"])
+        #expect(two.map(\.label) == all.map(\.label))
+        #expect(two.map(\.isSelected) == [false, true, false, true])
+        #expect(ListPanel(groups: [], tagFilter: true).filterBadges(selected: ["Home"]).isEmpty)
+        #expect(ListPanel(groups: [.init(items: [.init(id: "1", title: "A")])], tagFilter: true).filterBadges(selected: []).isEmpty)
     }
 
-    @Test("A click on the selected tag clears the filter; another tag replaces it")
+    @Test("A selected tag without an item stays selected and never shows every item")
+    func emptySelection() {
+        var p = panel()
+        p.empty = "Nothing open"
+        p.allTags = ["Admin", "Home", "Garden"]
+        #expect(p.filtered(byTags: ["Admin"]).allItems.isEmpty)
+        #expect(p.emptyMessage(selected: ["Admin"]) == "Nothing in Admin")
+        #expect(p.emptyMessage(selected: ["Admin", "Home"]) == "Nothing in Admin")
+        #expect(p.emptyMessage(selected: ["Home"]) == nil && p.emptyMessage(selected: []) == nil)
+        // The tag is no longer in the file: its badge stays while selected.
+        #expect(p.filterBadges(selected: ["Gone"]).last == .init(tag: "Gone", count: 0, isSelected: true))
+        #expect(p.filtered(byTags: ["Gone"]).allItems.isEmpty && p.emptyMessage(selected: ["Gone"]) == "Nothing in Gone")
+        // A list without any item says why itself.
+        #expect(ListPanel(empty: "Offline", groups: [], tagFilter: true, allTags: ["Admin"]).emptyMessage(selected: ["Admin"]) == "Offline")
+        #expect(ListPanel(groups: []).emptyMessage(selected: []) == "Nothing listed")
+    }
+
+    @Test("Clicks: a tag from All is the only one, more tags are added, a selected tag is removed, the last one gives All")
     func toggle() {
-        #expect(ListPanel.toggledFilter(current: nil, clicked: "Home") == "Home")
-        #expect(ListPanel.toggledFilter(current: "Home", clicked: "Home") == nil)
-        #expect(ListPanel.toggledFilter(current: "Home", clicked: "Garden") == "Garden")
+        #expect(ListPanel.toggledFilter([], clicked: "Home") == ["Home"])
+        #expect(ListPanel.toggledFilter(["Home"], clicked: "Garden") == ["Home", "Garden"])
+        #expect(ListPanel.toggledFilter(["Home", "Garden"], clicked: "Home") == ["Garden"])
+        #expect(ListPanel.toggledFilter(["Home"], clicked: "Home") == [])
+        #expect(ListPanel.toggledFilter(["Home", "Garden"], clicked: nil) == [])
+        #expect(ListPanel.toggledFilter([], clicked: nil) == [])
+    }
+
+    @Test("Badges continue on the next rows with their full size, after the panel's buttons")
+    func badgeRows() {
+        func place(_ sizes: [CGSize], firstX: CGFloat) -> [CGRect] {
+            FilterBadgeLayout.place(sizes, firstX: firstX, width: 100, gap: 6, rowGap: 6, firstRowHeight: 22)
+        }
+        let r = place([40, 40, 40, 100, 30].map { CGSize(width: $0, height: 22) }, firstX: 0)
+        #expect(r.map(\.origin) == [CGPoint(x: 0, y: 0), CGPoint(x: 46, y: 0), CGPoint(x: 0, y: 28), CGPoint(x: 0, y: 56), CGPoint(x: 0, y: 84)])
+        #expect(r.map(\.width) == [40, 40, 40, 100, 30])
+        // The first badge does not fit after the buttons; a badge with two lines makes its row higher.
+        let s = place([CGSize(width: 100, height: 36), CGSize(width: 10, height: 22)], firstX: 50)
+        #expect(s.map(\.minY) == [28, 70])
     }
 
     @Test("A new tag gets the first palette color that is not used")

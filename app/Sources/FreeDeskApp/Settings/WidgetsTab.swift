@@ -311,7 +311,7 @@ private struct TagColorsEditor: View {
             }
             ForEach(model.issues(under: base), id: \.self) { FieldMessage(text: $0.message) }
             if !c.wrappedValue.tagColors.isEmpty || !missing.isEmpty {
-                Note(text: "A list item's tag is drawn at the start of its row in this color, and the panel's filter tags use it too. A tag without a color is gray.")
+                Note(text: "A list item's tag is drawn at the start of its row in this color, and the panel's filter badges use it too. A tag without a color is gray.")
             }
         }
         .onAppear(perform: loadTags)
@@ -343,7 +343,7 @@ private struct TagColorsEditor: View {
         let id = w.id
         DispatchQueue.global(qos: .userInitiated).async {
             var tags: [String] = []
-            if case .list(let p)? = WidgetDecoder.load(contentsOf: url, expectedId: id).document?.panel { tags = p.tags }
+            if case .list(let p)? = WidgetDecoder.load(contentsOf: url, expectedId: id).document?.panel { tags = p.knownTags }
             DispatchQueue.main.async { fileTags = tags }
         }
     }

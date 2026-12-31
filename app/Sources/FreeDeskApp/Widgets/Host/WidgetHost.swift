@@ -378,10 +378,12 @@ final class WidgetPanelWindow: NSPanel {
     /// with expanded cards and scrolls when it reaches the screen's top.
     static func maxHeight(widgetId: String, view: NSView) -> CGFloat {
         if let list = view as? ListPanelView, list.style == .cards { return .greatestFiniteMagnitude }
+        // More rows of filter badges do not take height from the list.
+        let badges = (view as? ListPanelView)?.extraFilterHeight(width: width(for: view) - PanelChromeView.padX * 2) ?? 0
         switch widgetId {
-        case "needs-me": return 420
-        case "agents": return 380
-        default: return maxHeight
+        case "needs-me": return 420 + badges
+        case "agents": return 380 + badges
+        default: return maxHeight + badges
         }
     }
     static let gapAboveDock: CGFloat = 12

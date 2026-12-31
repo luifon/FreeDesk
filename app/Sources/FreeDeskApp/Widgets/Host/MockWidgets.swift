@@ -15,9 +15,33 @@ enum MockWidgets {
         CustomWidget(id: "weather", file: "weather.widget.json", surfaces: [.notch]),
         CustomWidget(id: "finance", file: "finance.widget.json", surfaces: [.notch]),
         CustomWidget(id: "tasks", file: "tasks.widget.json", surfaces: [.dock], dismissUntilChanged: true),
-        CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock], tagColors: DemoMode.needsMeTagColors),
+        CustomWidget(id: "needs-me", file: "needs-me.widget.json", surfaces: [.dock], tagColors: needsMeTagColors),
         CustomWidget(id: "agents", file: "agents.widget.json", surfaces: [.dock], dismissUntilChanged: true),
     ]
+
+    /// The invented categories of "What needs me": the ones its tasks have,
+    /// then others without a task.
+    private static let categories = [
+        "Admin", "Garden", "Health", "Home", "Travel", "Book Club", "Bicycle Repair", "Choir", "Cooking Class", "Photography",
+        "Neighbourhood Party", "Language Course", "Model Trains", "Allotment", "Birdwatching", "Chess", "Pottery", "Sailing",
+        "Family Archive", "Board Games", "Running", "Volunteering", "Woodwork", "Astronomy", "Music Festival",
+    ]
+
+    /// The categories of the list; `FREEDESK_MOCK_TAGS` sets how many.
+    static let needsMeTags: [String] = {
+        let wanted = ProcessInfo.processInfo.environment["FREEDESK_MOCK_TAGS"].flatMap { Int($0) } ?? 5
+        return categories.prefix(max(5, wanted)).sorted()
+    }()
+
+    /// The demo's colors, then colors for the other categories, a white, a
+    /// black and a dark blue included.
+    private static let needsMeTagColors: [TagColor] = {
+        let more = ["#ffb454", "#f2f2f2", "#000000", "#1a2a6c", "#ff7a59", "#d4e157", "#2ec4b6"]
+        let known = Set(DemoMode.needsMeTagColors.map(\.tag))
+        return DemoMode.needsMeTagColors + categories.filter { !known.contains($0) }.enumerated().map {
+            TagColor(tag: $0.element, color: more[$0.offset % more.count])
+        }
+    }()
 
     static func documents(now: Date = Date()) -> [WidgetDocument] {
         [news(now), weather(now), finance(now), tasks(now), needsMe(now), agents(now)]
@@ -221,7 +245,7 @@ enum MockWidgets {
                                           detail: "overdue 2 d", level: .bad),
                               panel: .list(ListPanel(header: "11 open · 1 urgent · 1 overdue · 1 waiting · 1 deferred", empty: "Nothing open",
                                                      groups: [.init(items: items)], note: "Synthetic example data.", tagFilter: true,
-                                                     style: .cards, groupsBySchedule: true)))
+                                                     style: .cards, groupsBySchedule: true, allTags: needsMeTags)))
     }
 
     /// "Agents": coding sessions that wait for an answer or still work.

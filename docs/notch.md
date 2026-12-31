@@ -160,6 +160,8 @@ on amber is shown as a dark yellow-brown.
 - `FREEDESK_MOCK_LONG_TEXT=1` adds a meeting at the same time as the next
   one, with a long title in a calendar with a long name, to check the text
   fit on the cards, the tile and the panel.
+- `FREEDESK_MOCK_TAGS=<number>` gives the "What needs me" list that many
+  categories (up to 25, most without a task), to check the filter badges.
 - `FREEDESK_MOCK_EXPAND=1` opens the panel; `FREEDESK_MOCK_PAGE=<meetings|news|weather|finance>`
   selects its page.
 

@@ -15,17 +15,20 @@ enum WidgetItemStatus: Equatable {
 /// `config.json`). `cards`: one full-width card per item (`ListCardLayout`);
 /// a click on a card shows or hides its body, and an expanded card has an
 /// "Open" button for the open target. Cards stay expanded while this view
-/// lives (one open Dock panel) or until `panelClosed()`. With `tagFilter`, a
-/// row of filter tags stays above the list. The list scrolls when it is
-/// taller than the panel.
+/// lives (one open Dock panel) or until `panelClosed()`. With `tagFilter`,
+/// the filter badges (`TagFilterBar`) stay above the list. The list scrolls
+/// when it is taller than the panel.
 final class ListPanelView: NSView, WidgetPanelContent {
     var onOpen: ((ListPanel.Item, URL) -> Void)?
     var onAction: ((ListPanel.Item, WidgetItemAction) -> Void)?
     /// Save in an inline editor: run the action for the item (with the
     /// version the editor opened with) and the edited values.
     var onEditSave: ((ListPanel.Item, WidgetItemAction, [String: String]) -> Void)?
-    /// A filter tag was clicked.
-    var onFilter: ((String) -> Void)?
+    /// A filter badge was clicked: a tag, or `nil` for "All".
+    var onFilter: ((String?) -> Void)?
+    /// `preferredHeight` stays the height of the whole list while a filter
+    /// leaves out items.
+    var keepsHeightWhileFiltered = false
     /// A panel button (version 1.4 `actions`) was clicked.
     var onPanelAction: ((WidgetItemAction) -> Void)?
     /// True while a scroll gesture runs.
@@ -38,6 +41,8 @@ final class ListPanelView: NSView, WidgetPanelContent {
     private let scrollView = OverlayScrollView()
     private let document = ListDocumentView()
     private let filterBar = TagFilterBar()
+    /// The list without the filter.
+    private var wholePanel = ListPanel(groups: [])
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -98,25 +103,25 @@ final class ListPanelView: NSView, WidgetPanelContent {
 
     /// Sets the items (dismissed items already removed), the status of each
     /// item with a running or failed action, the color of each row tag, and
-    /// the tag filter (`nil`: every item). `panel` is the whole list; the
+    /// the selected tags (empty: every item). `panel` is the whole list; the
     /// view leaves out the items the filter does not select. `foldingId`:
     /// the widget whose folded groups are remembered (`GroupFoldingStore`);
     /// `nil`: the groups cannot be folded. `foldedByDefault`: group keys.
     func show(_ panel: ListPanel, configured: Set<String>, dismissEnabled: Bool, status: [String: WidgetItemStatus],
-              tagColors: [String: NSColor] = [:], filter: String? = nil, foldingId: String? = nil,
+              tagColors: [String: NSColor] = [:], filter: Set<String> = [], foldingId: String? = nil,
               foldedByDefault: Set<String> = []) {
-        let active = panel.activeFilter(filter)
         document.setFolding(panel.style == .cards ? foldingId : nil, defaults: foldedByDefault)
-        document.panel = panel.filtered(byTag: active)
+        wholePanel = panel
+        document.panel = panel.filtered(byTags: filter)
+        document.message = panel.emptyMessage(selected: filter)
         document.tagColumnWidth = ListDocumentView.tagColumnWidth(panel.tags)
         document.tagColors = tagColors
         document.configured = configured
         document.dismissEnabled = dismissEnabled
         document.status = status
-        filterBar.tags = panel.tagFilter ? panel.tags : []
+        filterBar.badges = panel.filterBadges(selected: filter)
         filterBar.buttons = panel.actions
         filterBar.colors = tagColors
-        filterBar.selected = active
         document.reconcileEditor()
         needsLayout = true
         layoutDocument()
@@ -140,7 +145,14 @@ final class ListPanelView: NSView, WidgetPanelContent {
     }
 
     func preferredHeight(width: CGFloat) -> CGFloat {
-        filterBar.height(width: width) + document.contentHeight(width: width)
+        var list = document.contentHeight(width: width)
+        if keepsHeightWhileFiltered { list = max(list, document.contentHeight(of: wholePanel, message: nil, width: width)) }
+        return filterBar.height(width: width) + list
+    }
+
+    /// The height of the filter badges after their first row.
+    func extraFilterHeight(width: CGFloat) -> CGFloat {
+        max(0, filterBar.height(width: width) - TagFilterBar.chipH - TagFilterBar.bottom)
     }
 
     override func layout() {
@@ -176,6 +188,9 @@ private final class OverlayScrollView: NSScrollView {
 /// The drawn rows of a list panel (flipped: y grows downward).
 private final class ListDocumentView: NSView {
     var panel = ListPanel(groups: [])
+    /// The text above the items: nothing is listed, or nothing in some of
+    /// the selected tags.
+    var message: String?
     /// Action ids that `config.json` defines.
     var configured: Set<String> = []
     var dismissEnabled = false
@@ -225,11 +240,31 @@ private final class ListDocumentView: NSView {
 
     private func visibleItems(_ group: ListPanel.Group) -> [ListPanel.Item] { isFolded(group) ? [] : group.items }
 
-    private var foldedGroups: [ListPanel.Group] { panel.groups.filter { !$0.items.isEmpty && isFolded($0) } }
+    private var foldedGroups: [ListPanel.Group] { foldedGroups(of: panel) }
+    private func foldedGroups(of p: ListPanel) -> [ListPanel.Group] { p.groups.filter { !$0.items.isEmpty && isFolded($0) } }
 
     /// The height of the line that says how many items are folded; 0 when
     /// none is.
-    private var foldedLineHeight: CGFloat { foldedGroups.isEmpty ? 0 : Self.foldedLineH }
+    private func foldedLineHeight(_ p: ListPanel) -> CGFloat { foldedGroups(of: p).isEmpty ? 0 : Self.foldedLineH }
+
+    // MARK: Message
+
+    private static func messageLines(_ text: String?, width: CGFloat) -> [String] {
+        text.map { PanelDrawing.wrapped($0, width: width, font: titleFont, maxLines: .max) } ?? []
+    }
+
+    private static func messageHeight(_ text: String?, width: CGFloat) -> CGFloat {
+        let count = messageLines(text, width: width).count
+        return count == 0 ? 0 : CGFloat(count) * titleLine + 12
+    }
+
+    /// Draws `message` at the top; returns its height.
+    private func drawMessage(width: CGFloat) -> CGFloat {
+        for (i, line) in Self.messageLines(message, width: width).enumerated() {
+            PanelDrawing.text(line, NSPoint(x: 0, y: 6 + CGFloat(i) * Self.titleLine), Self.titleFont, Theme.faint)
+        }
+        return Self.messageHeight(message, width: width)
+    }
 
     private func changeFolding(_ change: (inout GroupFolding) -> Void) {
         guard let foldingId else { return }
@@ -320,11 +355,10 @@ private final class ListDocumentView: NSView {
     func placeEditor() {
         guard let v = editorView else { return }
         let w = bounds.width
-        var y: CGFloat = 0
+        var y = Self.messageHeight(message, width: w)
         var frame: NSRect?
         if panel.style == .cards {
-            if panel.allItems.isEmpty { y += 28 }
-            y += foldedLineHeight
+            y += foldedLineHeight(panel)
             outer: for g in panel.groups where !g.items.isEmpty {
                 if g.title != nil { y += Self.groupH }
                 if isFolded(g), g.items.contains(where: { $0.id == v.session.itemId }) {
@@ -342,8 +376,7 @@ private final class ListDocumentView: NSView {
                 }
             }
         } else {
-            let groups = layoutRows(width: w)
-            if groups.allSatisfy({ $0.rows.isEmpty }) { y += 28 }
+            let groups = layoutRows(panel, width: w)
             outer: for g in groups where !g.rows.isEmpty {
                 if g.title != nil { y += Self.groupH }
                 for row in g.rows {
@@ -414,7 +447,7 @@ private final class ListDocumentView: NSView {
         return w
     }
 
-    private func layoutRows(width: CGFloat) -> [(title: String?, detail: String?, rows: [Row])] {
+    private func layoutRows(_ panel: ListPanel, width: CGFloat) -> [(title: String?, detail: String?, rows: [Row])] {
         panel.groups.map { g in
             (g.title, g.detail, g.items.map { item in
                 let right = rightWidth(item)
@@ -428,12 +461,12 @@ private final class ListDocumentView: NSView {
         }
     }
 
-    func contentHeight(width: CGFloat) -> CGFloat {
-        if panel.style == .cards { return cardsHeight(width: width) }
-        let groups = layoutRows(width: width)
-        let count = groups.reduce(0) { $0 + $1.rows.count }
-        var h: CGFloat = 0
-        if count == 0 { h += 28 }
+    func contentHeight(width: CGFloat) -> CGFloat { contentHeight(of: panel, message: message, width: width) }
+
+    func contentHeight(of panel: ListPanel, message: String?, width: CGFloat) -> CGFloat {
+        if panel.style == .cards { return cardsHeight(panel, message: message, width: width) }
+        let groups = layoutRows(panel, width: width)
+        var h = Self.messageHeight(message, width: width)
         for g in groups where !g.rows.isEmpty {
             if g.title != nil { h += Self.groupH }
             h += g.rows.reduce(0) { $0 + $1.height }
@@ -453,12 +486,8 @@ private final class ListDocumentView: NSView {
         rows.removeAll()
         if panel.style == .cards { drawCards(); return }
         let w = bounds.width
-        var y: CGFloat = 0
-        let groups = layoutRows(width: w)
-        if groups.allSatisfy({ $0.rows.isEmpty }) {
-            PanelDrawing.text(panel.empty ?? "Nothing listed", NSPoint(x: 0, y: y + 6), Theme.mono(12), Theme.faint)
-            y += 28
-        }
+        var y = drawMessage(width: w)
+        let groups = layoutRows(panel, width: w)
         for g in groups where !g.rows.isEmpty {
             if let title = g.title {
                 PanelDrawing.text(title.uppercased(), NSPoint(x: 0, y: y + 8), Theme.mono(10), Theme.faint, kern: 0.8)
@@ -617,9 +646,8 @@ private final class ListDocumentView: NSView {
                             measure: Self.measure)
     }
 
-    private func cardsHeight(width: CGFloat) -> CGFloat {
-        var h: CGFloat = foldedLineHeight
-        if panel.allItems.isEmpty { h += 28 }
+    private func cardsHeight(_ panel: ListPanel, message: String?, width: CGFloat) -> CGFloat {
+        var h = Self.messageHeight(message, width: width) + foldedLineHeight(panel)
         for g in panel.groups where !g.items.isEmpty {
             if g.title != nil { h += Self.groupH }
             for item in visibleItems(g) { h += cardLayout(item, width: width).height + ListCardLayout.Metrics.cardGap }
@@ -632,11 +660,7 @@ private final class ListDocumentView: NSView {
 
     private func drawCards() {
         let w = bounds.width
-        var y: CGFloat = 0
-        if panel.allItems.isEmpty {
-            PanelDrawing.text(panel.empty ?? "Nothing listed", NSPoint(x: 0, y: y + 6), Theme.mono(12), Theme.faint)
-            y += 28
-        }
+        var y = drawMessage(width: w)
         let folded = foldedGroups
         if !folded.isEmpty { drawFoldedLine(folded, y: y, width: w); y += Self.foldedLineH }
         for g in panel.groups where !g.items.isEmpty {
@@ -882,128 +906,5 @@ private final class ListDocumentView: NSView {
         } else if let open = item.openActionButton {
             onAction?(item, open)
         }
-    }
-}
-
-/// The filter tags above a list (flipped). Each tag is a chip in its color; a
-/// click selects it, a click on the selected tag clears the filter. While a
-/// filter is set, the other tags are dimmed.
-private final class TagFilterBar: NSView {
-    var tags: [String] = [] { didSet { if tags != oldValue { needsDisplay = true } } }
-    var colors: [String: NSColor] = [:] { didSet { needsDisplay = true } }
-    var selected: String? { didSet { if selected != oldValue { needsDisplay = true } } }
-    var onClick: ((String) -> Void)?
-    /// The panel's own buttons (version 1.4 `actions`), before the tags.
-    var buttons: [WidgetItemAction] = [] { didSet { if buttons != oldValue { needsDisplay = true } } }
-    var onButton: ((WidgetItemAction) -> Void)?
-    static let buttonFont = Theme.mono(11)
-    private var buttonHits: [(rect: NSRect, action: WidgetItemAction)] = []
-    private var hoverButton: String?
-
-    override var isFlipped: Bool { true }
-
-    static let font = Theme.mono(10)
-    static let chipH: CGFloat = 20
-    static let gap: CGFloat = 6
-    static let rowGap: CGFloat = 6
-    /// Space between the last chip row and the list.
-    static let bottom: CGFloat = 8
-
-    private var hits: [(rect: NSRect, tag: String)] = []
-    private var hover: String?
-    private var trackingArea: NSTrackingArea?
-
-    private static func chipWidth(_ tag: String) -> CGFloat { ceil(PanelDrawing.width(tag, font)) + 18 }
-
-    /// The chip rectangles at `width`, wrapped onto more rows when needed.
-    private static func buttonWidth(_ label: String) -> CGFloat { ceil(PanelDrawing.width(label, buttonFont)) + 20 }
-
-    /// The panel buttons, on the first row from the left.
-    private func layoutButtons(width: CGFloat) -> [(rect: NSRect, action: WidgetItemAction)] {
-        var x: CGFloat = 0
-        return buttons.map { a in
-            let w = min(Self.buttonWidth(a.label), width)
-            defer { x += w + Self.gap }
-            return (NSRect(x: x, y: 0, width: w, height: Self.chipH), a)
-        }
-    }
-
-    private func layoutChips(width: CGFloat) -> [(rect: NSRect, tag: String)] {
-        var out: [(NSRect, String)] = []
-        var x: CGFloat = layoutButtons(width: width).last.map { $0.rect.maxX + Self.gap * 2 } ?? 0
-        var y: CGFloat = 0
-        for tag in tags {
-            let w = min(Self.chipWidth(tag), width)
-            if x > 0 && x + w > width { x = 0; y += Self.chipH + Self.rowGap }
-            out.append((NSRect(x: x, y: y, width: w, height: Self.chipH), tag))
-            x += w + Self.gap
-        }
-        return out
-    }
-
-    func height(width: CGFloat) -> CGFloat {
-        let bottom = max(layoutChips(width: width).last?.rect.maxY ?? 0, layoutButtons(width: width).last?.rect.maxY ?? 0)
-        return bottom > 0 ? bottom + Self.bottom : 0
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        buttonHits = layoutButtons(width: bounds.width)
-        for (r, a) in buttonHits {
-            let hovering = hoverButton == a.id
-            let path = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
-            (hovering ? Theme.amber.withAlphaComponent(0.12) : NSColor(hex: 0x1b1b1b)).setFill()
-            path.fill()
-            path.lineWidth = 1
-            (hovering ? Theme.amber : Theme.amber.withAlphaComponent(0.5)).setStroke()
-            path.stroke()
-            let s = NSAttributedString(string: a.label, attributes: [.font: Self.buttonFont, .foregroundColor: Theme.amber])
-            let size = s.size()
-            s.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
-        }
-        hits = layoutChips(width: bounds.width)
-        for (r, tag) in hits {
-            let color = colors[tag] ?? Theme.muted
-            let isSelected = selected == tag
-            let dimmed = selected != nil && !isSelected
-            let hovering = hover == tag
-            let ink = dimmed && !hovering ? color.withAlphaComponent(0.5) : color
-            let border = isSelected || hovering ? color : color.withAlphaComponent(dimmed ? 0.25 : 0.5)
-            let fill = isSelected ? color.withAlphaComponent(0.22) : (hovering ? color.withAlphaComponent(0.10) : nil)
-            let text = PanelDrawing.truncate(tag, r.width - 12, Self.font)
-            PanelDrawing.drawChip(text, in: r.insetBy(dx: 0.5, dy: 0.5), font: Self.font, ink: ink, border: border, fill: fill)
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = trackingArea { removeTrackingArea(t) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        trackingArea = t
-    }
-
-    private func tag(at p: NSPoint) -> String? { hits.first { $0.rect.contains(p) }?.tag }
-
-    private func button(at p: NSPoint) -> WidgetItemAction? { buttonHits.first { $0.rect.contains(p) }?.action }
-
-    override func mouseMoved(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        let b = button(at: p)?.id
-        let t = b == nil ? tag(at: p) : nil
-        if t != hover || b != hoverButton { hover = t; hoverButton = b; needsDisplay = true }
-        toolTip = t.map { selected == $0 ? "Show every item" : "Show only \($0)" }
-        (t == nil && b == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
-    }
-
-    override func mouseExited(with e: NSEvent) {
-        hover = nil; hoverButton = nil; toolTip = nil; needsDisplay = true
-        NSCursor.arrow.set()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        if let b = button(at: p) { onButton?(b); return }
-        if let t = tag(at: p) { onClick?(t) }
     }
 }

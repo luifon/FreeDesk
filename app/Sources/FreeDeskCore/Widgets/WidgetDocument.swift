@@ -45,7 +45,7 @@ public struct WidgetFormatVersion: Equatable, Sendable, CustomStringConvertible 
     public var minor: Int
 
     public static let prefix = "freedesk.widget/"
-    public static let current = WidgetFormatVersion(major: 1, minor: 2)
+    public static let current = WidgetFormatVersion(major: 1, minor: 6)
     /// The major versions this FreeDesk reads.
     public static let supportedMajors = [1]
 
@@ -194,10 +194,12 @@ public struct ListPanel: Equatable, Sendable {
     public var groups: [Group]
     /// A short text below the list.
     public var note: String?
-    /// Show a row of filter tags above the list: one per distinct item
-    /// `tag`. A click on a tag shows only its items; a second click shows
-    /// every item again.
+    /// Show filter badges above the list: "All" and one per tag
+    /// (`filterBadges`). Several tags can be selected at once.
     public var tagFilter: Bool
+    /// Every tag the producer has (`tags`, version 1.6), also those without
+    /// an item now. Empty in a file without the key.
+    public var allTags: [String]
     /// How the items are drawn (version 1.2).
     public var style: Style
     /// The text an expanded card shows when its item has no `body`
@@ -306,12 +308,13 @@ public struct ListPanel: Equatable, Sendable {
 
     public init(header: String? = nil, empty: String? = nil, groups: [Group], note: String? = nil,
                 tagFilter: Bool = false, style: Style = .rows, bodyEmpty: String? = nil,
-                actions: [WidgetItemAction] = [], groupsBySchedule: Bool = false) {
+                actions: [WidgetItemAction] = [], groupsBySchedule: Bool = false, allTags: [String] = []) {
         self.header = header
         self.empty = empty
         self.groups = groups
         self.note = note
         self.tagFilter = tagFilter
+        self.allTags = allTags
         self.style = style
         self.bodyEmpty = bodyEmpty
         self.actions = actions
@@ -327,32 +330,6 @@ public struct ListPanel: Equatable, Sendable {
     public var tags: [String] {
         var seen = Set<String>()
         return allItems.compactMap(\.tag).filter { seen.insert($0).inserted }
-    }
-
-    /// The filter that applies: `selected` when the panel has the tag
-    /// filter and an item with that tag; otherwise `nil` (every item). A
-    /// remembered filter whose tag left the list therefore shows every item
-    /// until the tag returns.
-    public func activeFilter(_ selected: String?) -> String? {
-        guard tagFilter, let selected, tags.contains(selected) else { return nil }
-        return selected
-    }
-
-    /// The panel with only the items tagged `tag`; groups without such an
-    /// item are left out. `nil` returns the panel unchanged.
-    public func filtered(byTag tag: String?) -> ListPanel {
-        guard let tag else { return self }
-        var p = self
-        p.groups = groups.compactMap { g in
-            let items = g.items.filter { $0.tag == tag }
-            return items.isEmpty ? nil : Group(id: g.id, title: g.title, detail: g.detail, items: items)
-        }
-        return p
-    }
-
-    /// The filter after a click on `clicked`: the same tag again clears it.
-    public static func toggledFilter(current: String?, clicked: String) -> String? {
-        current == clicked ? nil : clicked
     }
 
     /// The expanded cards after a click on the card of item `id`: an

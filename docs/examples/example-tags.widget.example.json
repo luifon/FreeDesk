@@ -1,5 +1,5 @@
 {
-  "format": "freedesk.widget/1.1",
+  "format": "freedesk.widget/1.6",
   "id": "chores",
   "title": "Chores",
   "asOf": "2026-12-04T09:00:00-03:00",
@@ -10,6 +10,7 @@
     "header": "3 open · 1 overdue",
     "empty": "Nothing open",
     "tagFilter": true,
+    "tags": ["Errands", "Garden", "Home"],
     "groups": [
       {
         "title": "Overdue",

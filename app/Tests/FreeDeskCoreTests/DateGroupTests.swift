@@ -236,7 +236,7 @@ struct DateGroupListTests {
         b.tag = "Work"
         var p = panel([a, b])
         p.tagFilter = true
-        let home = p.grouped(by: plan()).filtered(byTag: "Home")
+        let home = p.grouped(by: plan()).filtered(byTags: ["Home"])
         #expect(home.groups.map(\.id) == ["range-1"] && home.groups[0].detail == "26–31 Dec" && home.allItems.map(\.id) == ["a"])
         p.groupsBySchedule = false
         #expect(p.grouped(by: plan()) == p)

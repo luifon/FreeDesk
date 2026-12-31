@@ -52,7 +52,7 @@ data".
 
 | Key | Required | Meaning |
 |---|---|---|
-| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.5`. |
+| `format` | yes | `freedesk.widget/<major>` or `freedesk.widget/<major>.<minor>`. FreeDesk reads every minor version of major 1; a new minor version only adds optional keys. Another major version is rejected with an error on the tile. The current version is `freedesk.widget/1.6`. |
 | `id` | yes | Must be the `id` of the `widgets.custom` entry. |
 | `title` | yes | The panel header (in capitals) and the tile label when the tile has none. |
 | `asOf` | no | ISO 8601 time of the data. |
@@ -75,12 +75,12 @@ normal text color.
 ### Panels
 
 **`list`**: `header` (text at the right of the panel header), `empty` (text
-when nothing is listed), `note` (text below the list), `tagFilter`, `style`,
+when nothing is listed), `note` (text below the list), `tagFilter`, `tags`, `style`,
 `bodyEmpty`, `actions`, and `groups`: each `{ "title", "items": [...] }`.
 
 `actions` (version 1.4): up to 3 buttons above the list that belong to no
 item, for example `{ "id": "freedesk.list.add", "label": "+ Add" }`. They
-are drawn in amber before the filter tags and run like an item's button,
+are drawn in amber before the filter badges and run like an item's button,
 with an empty `{itemId}` and `{itemVersion}`. FreeDesk shows the groups and
 items in the file's order, so the producer decides the grouping and the
 order, unless the file has `groupBy`.
@@ -91,13 +91,28 @@ Widgets › Date groups (`docs/needs-me.md`). The file still needs `groups`: an
 older FreeDesk shows them, and an item without a `schedule` stays in its
 group, after the date groups.
 
-`tagFilter: true` shows a row of filter tags above the list, one per
-distinct item `tag` in the order of their first item, in the tags' colors.
-A click on a tag shows only the items with that tag (groups without one are
-left out); a click on the selected tag shows every item again. FreeDesk
-keeps the selected tag per widget while it runs (the Dock panel and the
-notch page share it) and forgets it when it quits. While the selected tag
-has no item in the file, every item is shown.
+`tagFilter: true` shows filter badges above the list: first `All`, then one
+badge per tag in the tag's color, with its number of listed items, for
+example `Garden (3)`. The numbers do not depend on the selection. The badges
+continue on the next rows; no text is cut.
+
+`tags` (version 1.6): every tag the producer has, for example
+`["Errands", "Garden", "Home"]`. Each one has a badge in this order, also
+with no item (`Garden (0)`). The tags of items that are not in `tags` follow
+in the order of their first item. A file without `tags` has badges only for
+the tags of its items. An older FreeDesk ignores the key.
+
+`All` is selected at first and shows every item. Several tags can be
+selected at once; the list then shows the items of all of them (groups
+without one are left out). A click on a tag while `All` is selected selects
+only that tag; a click on a selected tag removes it, and without a selected
+tag `All` is selected again. A selected tag without an item stays selected
+and the list says "Nothing in Garden"; when the tag leaves the file, its badge
+stays until it is no longer selected. A selected badge is filled with its
+color. FreeDesk keeps the selection per widget while it runs (the Dock panel
+and the notch page share it) and forgets it when it quits. The panel above
+the Dock keeps its height while a selection leaves out items, so the badges
+stay under the pointer.
 
 `style` (version 1.2) selects how the items are drawn:
 
@@ -199,7 +214,7 @@ bounded work. FreeDesk reads and checks widget files off its main thread.
 Temperatures outside -150 to 150 are refused (the current temperature) or
 ignored with a warning (feels-like, high, low, an hour). Over the other
 limits FreeDesk keeps
-the first values and logs a warning: 500 items, 50 groups, 1,000 characters
+the first values and logs a warning: 500 items, 50 groups, 100 `tags`, 1,000 characters
 per text (4,000 for `brief` and `note`), 1,000 `series` values (the latest are
 kept), 20 movers, 48 hours, 12 reasons, 4 actions per item.
 

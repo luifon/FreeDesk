@@ -116,6 +116,9 @@ final class WidgetPanelBinder {
         let isNew = !(view is ListPanelView)
         let v: ListPanelView = reuse { ListPanelView(frame: .zero) }
         if isNew {
+            // Above the Dock the panel's bottom edge is fixed: a lower panel
+            // would move the badges away from the pointer after each click.
+            v.keepsHeightWhileFiltered = surface == .dock
             v.onOpen = { [weak self] _, url in self?.open(url) }
             v.onAction = { [weak self] item, action in
                 guard let self else { return }
@@ -146,7 +149,7 @@ final class WidgetPanelBinder {
         let groups = w?.dateGroups ?? DateGroupSettings()
         v.show(library.visibleList(widgetId, p).grouped(by: DateGroupPlan(groups, now: Date())), configured: configured,
                dismissEnabled: w?.dismissUntilChanged == true, status: library.itemStatus[widgetId] ?? [:],
-               tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId],
+               tagColors: library.tagColors(widgetId), filter: library.tagFilters[widgetId] ?? [],
                foldingId: p.groupsBySchedule || widgetId == "needs-me" ? widgetId : nil,
                foldedByDefault: p.groupsBySchedule ? groups.collapsedKeys : [])
     }

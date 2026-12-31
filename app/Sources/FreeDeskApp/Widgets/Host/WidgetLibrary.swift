@@ -45,8 +45,8 @@ final class WidgetLibrary {
     private(set) var notices: [String: String] = [:]
     /// The tag filter of each list widget (`tagFilter`). Kept while FreeDesk
     /// runs, so the notch page and the Dock panel show the same filter and
-    /// a panel opens with the filter it had.
-    private(set) var tagFilters: [String: String] = [:]
+    /// a panel opens with the filter it had. No entry or an empty set: "All".
+    private(set) var tagFilters: [String: Set<String>] = [:]
 
     let changes = PassthroughSubject<String, Never>()
 
@@ -295,10 +295,9 @@ final class WidgetLibrary {
 
     // MARK: List
 
-    /// A filter tag was clicked: select it, or clear the filter when it was
-    /// already selected.
-    func toggleTagFilter(_ tag: String, widget id: String) {
-        tagFilters[id] = ListPanel.toggledFilter(current: tagFilters[id], clicked: tag)
+    /// A filter badge was clicked: a tag, or `nil` for "All".
+    func toggleTagFilter(_ tag: String?, widget id: String) {
+        tagFilters[id] = ListPanel.toggledFilter(tagFilters[id] ?? [], clicked: tag)
         changes.send(id)
     }
 

@@ -8,6 +8,8 @@ public enum WidgetLimits {
     /// Items of a list or ranked list, over all groups.
     public static let maxItems = 500
     public static let maxGroups = 50
+    /// The `tags` of a list (its filter badges).
+    public static let maxTags = 100
     /// Titles, labels, values, URLs and every other single-line text.
     public static let maxTextLength = 1_000
     /// `brief` and `note`.
@@ -249,6 +251,7 @@ private final class WidgetReading {
         let empty = o.string("empty")
         let note = o.string("note", limit: WidgetLimits.maxLongTextLength)
         let tagFilter = o.bool("tagFilter") ?? false
+        let allTags = tagList(o)
         let style = listStyle(o)
         let bodyEmpty = o.string("bodyEmpty")
         let panelActions = actionList(o, limit: ListPanel.maxPanelActions)
@@ -286,7 +289,32 @@ private final class WidgetReading {
         }
         guard o.has("groups") else { return nil }
         return ListPanel(header: header, empty: empty, groups: groups, note: note, tagFilter: tagFilter,
-                         style: style, bodyEmpty: bodyEmpty, actions: panelActions, groupsBySchedule: groupBy == "schedule")
+                         style: style, bodyEmpty: bodyEmpty, actions: panelActions, groupsBySchedule: groupBy == "schedule",
+                         allTags: allTags)
+    }
+
+    /// A list's `tags` (version 1.6): every tag of the producer, each once,
+    /// in the file's order. An entry that is not a text is left out with a
+    /// warning; a blank one is no tag, as for an item.
+    func tagList(_ o: Obj) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for (p, v) in o.list("tags") ?? [] {
+            guard case .string(let s) = v else {
+                warn(p, "expected a string, found \(v.typeName); ignored")
+                continue
+            }
+            guard !s.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            // The same limit as an item's `tag`, so that both stay equal.
+            let tag = String(s.prefix(WidgetLimits.maxTextLength))
+            guard seen.insert(tag).inserted else { continue }
+            guard out.count < WidgetLimits.maxTags else {
+                warn(o.path.appending("tags"), "has more than \(WidgetLimits.maxTags) tags; FreeDesk reads the first \(WidgetLimits.maxTags)")
+                break
+            }
+            out.append(tag)
+        }
+        return out
     }
 
     /// A list's `style`: `rows` (the default) or `cards`. Another value is

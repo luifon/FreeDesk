@@ -3,7 +3,7 @@
 A list widget of tasks with a "Do on" day, a deadline, a tag, a description,
 and the states open, waiting, deferred (until a day) and done. The panel
 uses the `cards` style of `docs/widgets.md`: one card per task, grouped by
-when it is due, with filter tags; a click on a card shows its description.
+when it is due, with filter badges (several can be selected); a click on a card shows its description.
 
 ## Date groups
 
