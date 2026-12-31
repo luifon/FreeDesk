@@ -41,7 +41,6 @@ extension ListPanel {
     public func filterBadges(selected: Set<String>) -> [FilterBadge] {
         guard tagFilter else { return [] }
         var names = knownTags
-        if names.isEmpty && allItems.isEmpty { return [] }
         names += selected.subtracting(names).sorted()
         guard !names.isEmpty else { return [] }
         let items = allItems
@@ -103,5 +102,12 @@ public enum FilterBadgeLayout {
             rowHeight = max(rowHeight, s.height)
         }
         return out
+    }
+
+    /// The height the badges get in a panel of height `panel`: all rows, but
+    /// at most what leaves `list` for the list (the rows then scroll), and at
+    /// least one row.
+    public static func visibleHeight(allRows: CGFloat, oneRow: CGFloat, panel: CGFloat, list: CGFloat) -> CGFloat {
+        min(allRows, max(oneRow, panel - list))
     }
 }

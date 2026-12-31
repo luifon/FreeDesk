@@ -94,7 +94,8 @@ group, after the date groups.
 `tagFilter: true` shows filter badges above the list: first `All`, then one
 badge per tag in the tag's color, with its number of listed items, for
 example `Garden (3)`. The numbers do not depend on the selection. The badges
-continue on the next rows; no text is cut.
+continue on the next rows; no text is cut. When all rows would leave less
+than 200 points for the list, the badges scroll on their own.
 
 `tags` (version 1.6): every tag the producer has, for example
 `["Errands", "Garden", "Home"]`. Each one has a badge in this order, also

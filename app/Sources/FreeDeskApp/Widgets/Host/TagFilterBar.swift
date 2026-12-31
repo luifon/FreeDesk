@@ -10,6 +10,7 @@ final class TagFilterBar: NSView {
     var badges: [ListPanel.FilterBadge] = [] {
         didSet {
             guard badges != oldValue else { return }
+            badgeLayout = nil
             needsDisplay = true
             updateAccessibility(old: oldValue)
         }
@@ -18,7 +19,7 @@ final class TagFilterBar: NSView {
     /// A tag, or `nil` for "All".
     var onClick: ((String?) -> Void)?
     /// The panel's own buttons (version 1.4 `actions`), before the badges.
-    var buttons: [WidgetItemAction] = [] { didSet { if buttons != oldValue { needsDisplay = true } } }
+    var buttons: [WidgetItemAction] = [] { didSet { if buttons != oldValue { badgeLayout = nil; needsDisplay = true } } }
     var onButton: ((WidgetItemAction) -> Void)?
     private var buttonHits: [(rect: NSRect, action: WidgetItemAction)] = []
     private var hoverButton: String?
@@ -59,7 +60,18 @@ final class TagFilterBar: NSView {
         return PanelDrawing.wrapped(label, width: width - padX * 2, font: font, maxLines: .max)
     }
 
-    private func layoutBadges(width: CGFloat) -> [(rect: NSRect, badge: ListPanel.FilterBadge, lines: [String])] {
+    private typealias PlacedBadge = (rect: NSRect, badge: ListPanel.FilterBadge, lines: [String])
+    /// The last layout: a pointer movement does not measure the texts again.
+    private var badgeLayout: (width: CGFloat, badges: [PlacedBadge])?
+
+    private func layoutBadges(width: CGFloat) -> [PlacedBadge] {
+        if let l = badgeLayout, l.width == width { return l.badges }
+        let badges = placeBadges(width: width)
+        badgeLayout = (width, badges)
+        return badges
+    }
+
+    private func placeBadges(width: CGFloat) -> [PlacedBadge] {
         guard width > Self.padX * 2 else { return [] }
         let lines = badges.map { Self.lines($0.label, width: width) }
         let sizes = lines.map { l in

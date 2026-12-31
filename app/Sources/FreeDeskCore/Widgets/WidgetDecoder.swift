@@ -306,6 +306,9 @@ private final class WidgetReading {
             }
             guard !s.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             // The same limit as an item's `tag`, so that both stay equal.
+            if s.count > WidgetLimits.maxTextLength {
+                warn(p, "is \(s.count) characters long; FreeDesk shows the first \(WidgetLimits.maxTextLength)")
+            }
             let tag = String(s.prefix(WidgetLimits.maxTextLength))
             guard seen.insert(tag).inserted else { continue }
             guard out.count < WidgetLimits.maxTags else {

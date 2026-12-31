@@ -41,22 +41,26 @@ final class ListPanelView: NSView, WidgetPanelContent {
     private let scrollView = OverlayScrollView()
     private let document = ListDocumentView()
     private let filterBar = TagFilterBar()
-    /// The list without the filter.
-    private var wholePanel = ListPanel(groups: [])
+    /// The badges scroll on their own when all their rows would leave the
+    /// list less than `minListHeight`.
+    private let filterScroll = OverlayScrollView()
+    private static let minListHeight: CGFloat = 200
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
+        for (s, content) in [(scrollView, document), (filterScroll, filterBar)] as [(NSScrollView, NSView)] {
+            s.drawsBackground = false
+            s.hasVerticalScroller = true
+            s.scrollerStyle = .overlay
+            s.autohidesScrollers = true
+            s.borderType = .noBorder
+            s.horizontalScrollElasticity = .none
+            s.documentView = content
+            addSubview(s)
+        }
         scrollView.verticalScrollElasticity = .allowed
-        scrollView.horizontalScrollElasticity = .none
-        scrollView.documentView = document
+        filterScroll.verticalScrollElasticity = .none
         scrollView.frame = bounds
-        addSubview(scrollView)
-        addSubview(filterBar)
         filterBar.onClick = { [weak self] in self?.onFilter?($0) }
         filterBar.onButton = { [weak self] in self?.onPanelAction?($0) }
         document.onOpen = { [weak self] in self?.onOpen?($0, $1) }
@@ -89,8 +93,10 @@ final class ListPanelView: NSView, WidgetPanelContent {
             self.onContentHeightChanged?()
         }
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
-        nc.addObserver(self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        for s in [scrollView, filterScroll] {
+            nc.addObserver(self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification, object: s)
+            nc.addObserver(self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification, object: s)
+        }
         nc.addObserver(self, selector: #selector(foldingChanged), name: GroupFoldingStore.changed, object: nil)
     }
 
@@ -111,7 +117,7 @@ final class ListPanelView: NSView, WidgetPanelContent {
               tagColors: [String: NSColor] = [:], filter: Set<String> = [], foldingId: String? = nil,
               foldedByDefault: Set<String> = []) {
         document.setFolding(panel.style == .cards ? foldingId : nil, defaults: foldedByDefault)
-        wholePanel = panel
+        document.wholePanel = panel
         document.panel = panel.filtered(byTags: filter)
         document.message = panel.emptyMessage(selected: filter)
         document.tagColumnWidth = ListDocumentView.tagColumnWidth(panel.tags)
@@ -145,9 +151,15 @@ final class ListPanelView: NSView, WidgetPanelContent {
     }
 
     func preferredHeight(width: CGFloat) -> CGFloat {
-        var list = document.contentHeight(width: width)
-        if keepsHeightWhileFiltered { list = max(list, document.contentHeight(of: wholePanel, message: nil, width: width)) }
-        return filterBar.height(width: width) + list
+        filterBar.height(width: width) + listHeight(width: width)
+    }
+
+    /// The height the list asks for: with `keepsHeightWhileFiltered` the same
+    /// for every selection.
+    private func listHeight(width: CGFloat) -> CGFloat {
+        guard keepsHeightWhileFiltered else { return document.contentHeight(width: width) }
+        let whole = document.wholePanel
+        return document.contentHeight(of: whole, message: whole.emptyMessage(selected: []), width: width)
     }
 
     /// The height of the filter badges after their first row.
@@ -161,10 +173,14 @@ final class ListPanelView: NSView, WidgetPanelContent {
     }
 
     private func layoutDocument() {
-        let barH = filterBar.height(width: bounds.width)
+        let allRows = filterBar.height(width: bounds.width)
+        let barH = FilterBadgeLayout.visibleHeight(allRows: allRows, oneRow: TagFilterBar.chipH + TagFilterBar.bottom,
+                                                   panel: bounds.height,
+                                                   list: min(Self.minListHeight, listHeight(width: bounds.width)))
         // Not flipped: the bar is at the top of the view.
-        filterBar.frame = NSRect(x: 0, y: bounds.height - barH, width: bounds.width, height: barH)
-        filterBar.isHidden = barH == 0
+        filterScroll.frame = NSRect(x: 0, y: bounds.height - barH, width: bounds.width, height: barH)
+        filterScroll.isHidden = barH == 0
+        filterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: allRows)
         filterBar.needsDisplay = true
         scrollView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - barH))
         let w = scrollView.contentSize.width
@@ -187,7 +203,11 @@ private final class OverlayScrollView: NSScrollView {
 
 /// The drawn rows of a list panel (flipped: y grows downward).
 private final class ListDocumentView: NSView {
+    /// The items to draw.
     var panel = ListPanel(groups: [])
+    /// The list without the filter. An open editor stays while its item is in
+    /// it.
+    var wholePanel = ListPanel(groups: [])
     /// The text above the items: nothing is listed, or nothing in some of
     /// the selected tags.
     var message: String?
@@ -340,7 +360,7 @@ private final class ListDocumentView: NSView {
         let running: Bool = { if case .running? = st { return true }; return false }()
         if editorSaved {
             if running { v.busy = true; return }
-            if case .failed? = st, v.session.survives(panel) {
+            if case .failed? = st, v.session.survives(wholePanel) {
                 editorSaved = false
                 v.busy = false
                 return
@@ -348,12 +368,19 @@ private final class ListDocumentView: NSView {
             closeEditor(notify: false)
             return
         }
-        if !v.session.survives(panel) { closeEditor(notify: false) }
+        if !v.session.survives(wholePanel) { closeEditor(notify: false) }
     }
 
     /// The editor's frame in this view, from the same layout as `draw`.
     func placeEditor() {
         guard let v = editorView else { return }
+        if !panel.allItems.contains(where: { $0.id == v.session.itemId }),
+           wholePanel.allItems.contains(where: { $0.id == v.session.itemId }) {
+            // The selected tags leave the item out: keep unsaved edits until
+            // it shows again.
+            v.isHidden = true
+            return
+        }
         let w = bounds.width
         var y = Self.messageHeight(message, width: w)
         var frame: NSRect?

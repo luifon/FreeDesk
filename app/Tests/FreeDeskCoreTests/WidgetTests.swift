@@ -792,7 +792,9 @@ struct WidgetTagTests {
         let two = p.filterBadges(selected: ["Admin", "Garden"])
         #expect(two.map(\.label) == all.map(\.label))
         #expect(two.map(\.isSelected) == [false, true, false, true])
-        #expect(ListPanel(groups: [], tagFilter: true).filterBadges(selected: ["Home"]).isEmpty)
+        #expect(ListPanel(groups: [], tagFilter: true).filterBadges(selected: []).isEmpty)
+        // The last item left the list: the selection can still be seen and cleared.
+        #expect(ListPanel(groups: [], tagFilter: true).filterBadges(selected: ["Home"]).map(\.label) == ["All", "Home (0)"])
         #expect(ListPanel(groups: [.init(items: [.init(id: "1", title: "A")])], tagFilter: true).filterBadges(selected: []).isEmpty)
     }
 
@@ -834,6 +836,18 @@ struct WidgetTagTests {
         // The first badge does not fit after the buttons; a badge with two lines makes its row higher.
         let s = place([CGSize(width: 100, height: 36), CGSize(width: 10, height: 22)], firstX: 50)
         #expect(s.map(\.minY) == [28, 70])
+    }
+
+    @Test("Many rows of badges leave the list its height; a panel that fits everything shows all rows")
+    func badgeHeight() {
+        func h(_ allRows: CGFloat, panel: CGFloat, list: CGFloat) -> CGFloat {
+            FilterBadgeLayout.visibleHeight(allRows: allRows, oneRow: 30, panel: panel, list: list)
+        }
+        #expect(h(198, panel: 800, list: 200) == 198)
+        #expect(h(702, panel: 678, list: 200) == 478)
+        #expect(h(100, panel: 128, list: 28) == 100)
+        #expect(h(100, panel: 60, list: 200) == 30)
+        #expect(h(0, panel: 300, list: 200) == 0)
     }
 
     @Test("A new tag gets the first palette color that is not used")
