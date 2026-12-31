@@ -142,9 +142,10 @@ final class ListPanelView: NSView, WidgetPanelContent {
         layoutDocument()
     }
 
-    /// Esc closes an open editor first.
+    /// Esc closes an open editor first; not one that is hidden because its
+    /// group is folded or its item is filtered out.
     func handleCancel() -> Bool {
-        guard document.closeEditor(notify: false) else { return false }
+        guard document.showsEditor, document.closeEditor(notify: false) else { return false }
         layoutDocument()
         onContentHeightChanged?()
         return true
@@ -307,6 +308,7 @@ private final class ListDocumentView: NSView {
 
     /// The open inline editor (at most one per list).
     private var editorView: ItemEditorView?
+    var showsEditor: Bool { editorView.map { !$0.isHidden } ?? false }
     /// True after Save until the action's result arrives.
     private var editorSaved = false
 

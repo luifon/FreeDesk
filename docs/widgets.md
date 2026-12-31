@@ -95,7 +95,8 @@ group, after the date groups.
 badge per tag in the tag's color, with its number of listed items, for
 example `Garden (3)`. The numbers do not depend on the selection. The badges
 continue on the next rows; no text is cut. When all rows would leave less
-than 200 points for the list, the badges scroll on their own.
+than 200 points for the list (or less than a shorter list needs), the badges
+scroll on their own.
 
 `tags` (version 1.6): every tag the producer has, for example
 `["Errands", "Garden", "Home"]`. Each one has a badge in this order, also
@@ -108,7 +109,8 @@ selected at once; the list then shows the items of all of them (groups
 without one are left out). A click on a tag while `All` is selected selects
 only that tag; a click on a selected tag removes it, and without a selected
 tag `All` is selected again. A selected tag without an item stays selected
-and the list says "Nothing in Garden"; when the tag leaves the file, its badge
+and the list says "Nothing in Garden" (or `empty`, when the file has no item
+at all); when the tag leaves the file, its badge
 stays until it is no longer selected. A selected badge is filled with its
 color. FreeDesk keeps the selection per widget while it runs (the Dock panel
 and the notch page share it) and forgets it when it quits. The panel above
